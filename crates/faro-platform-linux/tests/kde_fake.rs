@@ -175,15 +175,24 @@ fn a_screen_that_fails_is_reported_and_never_black() {
             one_display: true,
         }]
     );
+    assert_eq!(tamper.poll_restored(), []);
     // It works again, and then a third screen is plugged in.
     kwin.behave(1, Behaviour::Paint);
     assert_eq!(frames(&mut c).len(), 2);
+    assert_eq!(
+        tamper.poll_restored(),
+        [TamperSignal::CaptureFailing {
+            consecutive_failures: 0,
+            one_display: true,
+        }]
+    );
     kwin.with(|s| {
         s.screens
             .push(FakeScreen::new("DP-2", (2880, 0), (800, 600), RED))
     });
     assert_eq!(frames(&mut c).len(), 3);
     assert!(tamper.poll().is_empty());
+    assert_eq!(tamper.poll_restored(), []);
 }
 
 #[test]

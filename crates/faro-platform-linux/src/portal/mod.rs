@@ -102,7 +102,7 @@ mod backend {
     use faro_platform::screen_cast::ASKING_AFTER_CHANGE;
     use faro_platform::{
         DisplayHealth, Frame, PermissionState, PixelFormat, PlatformError, RestoreTokens,
-        ScreenCapture, TamperSignal, TamperSignals,
+        Round as HealthRound, ScreenCapture, TamperSignal, TamperSignals,
     };
     use tokio::sync::watch;
 
@@ -273,6 +273,11 @@ mod backend {
         /// Why there is no share, for the capture's error.
         why: String,
         signals: Vec<TamperSignal>,
+        /// `left_out` is all there is: the desktop has said which monitors
+        /// there are.
+        monitors_known: bool,
+        /// What was reported and is over, later than `signals`.
+        restored: Vec<TamperSignal>,
     }
 
     struct Shared {
@@ -323,7 +328,8 @@ mod backend {
     }
 
     /// The portal backend's tamper signals: `wayland_token_lost`, and a
-    /// monitor whose stream keeps giving nothing as `capture_failing`.
+    /// monitor whose stream keeps giving nothing as `capture_failing`; and
+    /// that either is over.
     pub struct PortalTamper {
         shared: Arc<Shared>,
         health: DisplayHealth,
@@ -348,6 +354,8 @@ mod backend {
                 left_out: Vec::new(),
                 why: "the screen has not been shared yet".into(),
                 signals: Vec::new(),
+                monitors_known: false,
+                restored: Vec::new(),
             }),
             changed: Condvar::new(),
             wanted: watch::channel(0).0,
@@ -459,7 +467,12 @@ mod backend {
             // A monitor the share leaves out is a display that fails
             // (LINUX.md §6.6), so it is reported like one.
             failed.extend(state.left_out.iter().filter(|id| !ok.contains(id)));
-            self.health.record(&ok, &failed);
+            self.health.record_round(HealthRound {
+                ok: &ok,
+                failed: &failed,
+                unasked: &[],
+                partial: !state.monitors_known,
+            });
             Ok(frames)
         }
 
@@ -473,6 +486,12 @@ mod backend {
             let mut signals = std::mem::take(&mut self.shared.lock().signals);
             signals.extend(self.health.take_signals());
             signals
+        }
+
+        fn poll_restored(&mut self) -> Vec<TamperSignal> {
+            let mut restored = std::mem::take(&mut self.shared.lock().restored);
+            restored.extend(self.health.take_restored());
+            restored
         }
     }
 
@@ -933,7 +952,10 @@ mod backend {
                     if s.why != why {
                         s.why = why.into();
                     }
-                    s.signals.extend(lost);
+                    if let Some(lost) = lost {
+                        s.restored.retain(|back| *back != lost);
+                        s.signals.push(lost);
+                    }
                 });
                 if first {
                     tracing::warn!(
@@ -1020,10 +1042,14 @@ mod backend {
             open.shown = Shown::of(&proto::usable(&share.streams), self.known.outputs());
             let left_out = self.compare(&mut open);
             say_left_out(&left_out);
+            let back = self.rules.found_again();
+            let monitors_known = self.known.outputs().is_some();
             self.shared.update(|s| {
                 s.open = Some(open);
                 s.left_out = left_out;
+                s.monitors_known = monitors_known;
                 s.restoring = false;
+                s.restored.extend(back);
             });
             self.remember(self.known.setup(portal));
             let mut since = Instant::now();
@@ -1126,6 +1152,7 @@ mod backend {
                         break Over::Stop;
                     }
                     let mut state = self.shared.lock();
+                    state.monitors_known = self.known.outputs().is_some();
                     if let Some(open) = state.open.as_mut() {
                         let left_out = self.compare(open);
                         if left_out != state.left_out {

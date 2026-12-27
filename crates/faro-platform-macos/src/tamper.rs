@@ -270,6 +270,12 @@ impl TamperSignals for MacTamper {
         out.extend(self.display_signals());
         out
     }
+
+    /// Only a display that can be captured again. The service itself sees the
+    /// two permissions come back.
+    fn poll_restored(&mut self) -> Vec<TamperSignal> {
+        self.displays.take_restored()
+    }
 }
 
 #[cfg(test)]

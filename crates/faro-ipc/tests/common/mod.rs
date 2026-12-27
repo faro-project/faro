@@ -146,6 +146,9 @@ pub fn all_agent_msgs() -> Vec<AgentMsg> {
     v.push(AgentMsg::ScreenCastToken {
         token: Some("0b9c3a5e-7a1e-4a53-9a5d-2f1c1f0e7d11".into()),
     });
+    for t in all_tamper_signals() {
+        v.push(AgentMsg::Restored(t));
+    }
     v
 }
 
@@ -479,6 +482,7 @@ pub fn arb_agent_msg() -> impl Strategy<Value = AgentMsg> {
                 accessibility
             }),
         arb_tamper().prop_map(AgentMsg::Tamper),
+        arb_tamper().prop_map(AgentMsg::Restored),
         text().prop_map(|reason| AgentMsg::CaptureFailed { reason }),
         any::<u64>().prop_map(|nonce| AgentMsg::Pong { nonce }),
         proptest::strategy::LazyJust::new(|| AgentMsg::Goodbye),

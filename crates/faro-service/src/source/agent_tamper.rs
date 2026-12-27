@@ -25,6 +25,14 @@
 //!   real agent reports edges, a handful an hour. Beyond that signals are
 //!   dropped, with one warning per connection.
 //!
+//! **A condition that ended** ([`TamperGate::admit_restored`]) comes under
+//! the same budget, and only for what an agent itself can see come back
+//! ([`restored_from_agent`]): GNOME's extension, macOS's Accessibility
+//! permission, one monitor, a lost screen share. Whether that was ever
+//! reported for the account is the core's to know: an agent says it also of
+//! what the agent before it may have reported, and the core passes on only
+//! what allies were told of.
+//!
 //! The core then dedupes on the variant and account, not the text.
 
 use faro_ipc::limits::tamper_text;
@@ -97,6 +105,25 @@ pub fn from_agent(sig: TamperSignal) -> Option<TamperSignal> {
     })
 }
 
+/// `sig`, whose condition an agent says has ended, or `None` if it isn't an
+/// agent's to say. The rest is seen by the service itself: captures of the
+/// whole screen that work again, the capture permission.
+pub fn restored_from_agent(sig: TamperSignal) -> Option<TamperSignal> {
+    use TamperSignal as T;
+    match &sig {
+        T::PermissionRevoked { permission, .. }
+            if permission != crate::runtime::SCREEN_RECORDING =>
+        {
+            from_agent(sig)
+        }
+        T::CaptureFailing {
+            one_display: true, ..
+        }
+        | T::WaylandTokenLost => Some(sig),
+        _ => None,
+    }
+}
+
 /// Per-connection state: the rate budget and what was already noted.
 #[derive(Debug)]
 pub struct TamperGate {
@@ -116,6 +143,17 @@ impl TamperGate {
         }
     }
 
+    /// The signal whose end is to be forwarded, if any. One that isn't an
+    /// agent's to say is dropped: nothing is reported that is worse than
+    /// what allies know already.
+    pub fn admit_restored(&mut self, sig: TamperSignal, now: Instant) -> Option<TamperSignal> {
+        let Some(sig) = restored_from_agent(sig) else {
+            tracing::debug!("agent said that something ended which isn't its to say; dropped");
+            return None;
+        };
+        self.take_one(now).then_some(sig)
+    }
+
     /// What to forward for `sig` from this connection, if anything.
     pub fn admit(&mut self, sig: TamperSignal, now: Instant) -> Option<TamperSignal> {
         let Some(sig) = from_agent(sig) else {
@@ -129,6 +167,11 @@ impl TamperGate {
                 component: REFUSED_COMPONENT.to_owned(),
             });
         };
+        self.take_one(now).then_some(sig)
+    }
+
+    /// Whether the budget has room for one more, which it then takes.
+    fn take_one(&mut self, now: Instant) -> bool {
         self.refill(now);
         if self.tokens == 0 {
             tracing::debug!("agent tamper signal over the rate limit; dropped");
@@ -138,10 +181,10 @@ impl TamperGate {
                     "agent is sending tamper signals faster than allowed; dropping the excess"
                 );
             }
-            return None;
+            return false;
         }
         self.tokens -= 1;
-        Some(sig)
+        true
     }
 
     fn refill(&mut self, now: Instant) {
@@ -244,6 +287,45 @@ mod tests {
         };
         assert!(app.starts_with("Viewer"));
         assert_eq!(app.len(), MAX_TAMPER_TEXT_BYTES);
+    }
+
+    #[test]
+    fn an_agent_may_end_only_what_it_sees_itself() {
+        let permission = |p: &str| TamperSignal::PermissionRevoked {
+            permission: p.into(),
+            never_granted: false,
+        };
+        let failing = |one_display| TamperSignal::CaptureFailing {
+            consecutive_failures: 0,
+            one_display,
+        };
+        for s in [
+            permission("gnome_shell_extension"),
+            permission("gnome_shell_extension_unavailable"),
+            permission("accessibility"),
+            failing(true),
+            TamperSignal::WaylandTokenLost,
+        ] {
+            assert_eq!(restored_from_agent(s.clone()), Some(s));
+        }
+        let now = Instant::now();
+        let mut g = TamperGate::new(now);
+        for s in service_only().into_iter().chain([
+            permission("screen_recording"),
+            permission("screen_cast"),
+            failing(false),
+            TamperSignal::VpnActive,
+            TamperSignal::WindowHiddenFromCapture { app: "a".into() },
+        ]) {
+            assert_eq!(g.admit_restored(s.clone(), now), None, "{s:?}");
+        }
+        // Under one budget with the signals themselves.
+        for _ in 0..BURST / 2 {
+            assert!(g.admit(failing(true), now).is_some());
+            assert!(g.admit_restored(failing(true), now).is_some());
+        }
+        assert_eq!(g.admit_restored(failing(true), now), None);
+        assert_eq!(g.admit(failing(true), now), None);
     }
 
     #[test]

@@ -782,6 +782,11 @@ impl Runtime {
             }
             self.pending.push(Signal::Tamper(t));
         }
+        // Behind the signals they end.
+        for t in obs.restored.drain(..) {
+            tracing::debug!(signal = ?t, "reported condition not there, or no longer");
+            self.pending.push(Signal::Restored(t));
+        }
     }
 
     async fn flush_pending(&mut self, conn: &mut AgentConnection<UnixStream>) -> Result<(), Fail> {
@@ -789,6 +794,7 @@ impl Runtime {
             let msg = match sig {
                 Signal::Session(c) => AgentMsg::SessionChanged(*c),
                 Signal::Tamper(t) => AgentMsg::Tamper(t.clone()),
+                Signal::Restored(t) => AgentMsg::Restored(t.clone()),
             };
             // Pop only once sent: a signal must survive a failed send.
             send(conn, self.config.send_timeout, &msg).await?;

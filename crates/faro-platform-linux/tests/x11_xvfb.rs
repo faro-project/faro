@@ -16,9 +16,11 @@ use std::time::{Duration, Instant};
 use common::lock::Lock;
 use common::{app_window, atom, fill, pixel, rgb24, set_active, sync, Xvfb};
 use faro_platform::{
-    ForegroundInfo, PermissionState, PlatformError, ScreenCapture, SessionChange, SessionState,
+    DisplayHealth, ForegroundInfo, PermissionState, PlatformError, ScreenCapture, SessionChange,
+    SessionState, TamperSignal, TamperSignals, DISPLAY_FAIL_AFTER,
 };
-use faro_platform_linux::x11::{Display, X11Capture, X11Foreground, X11Session};
+use faro_platform_linux::x11::monitors::MAX_MONITORS;
+use faro_platform_linux::x11::{Display, X11Capture, X11Foreground, X11Session, X11Tamper};
 use faro_platform_linux::xdg::apps::DesktopFiles;
 use x11rb::connection::{Connection, RequestConnection};
 use x11rb::protocol::composite::{ConnectionExt as _, Redirect};
@@ -179,14 +181,8 @@ fn a_redefined_monitor_takes_nothing_out_of_the_picture() {
     assert!(frames[0].pixels() == whole[0].pixels());
 }
 
-/// More than the CRTC shows is on the root window: a monitor someone sees
-/// through VNC, say.
-#[test]
-fn a_monitor_beside_the_screen_is_a_frame_of_its_own() {
-    let Some((server, conn, root)) = two_colours() else {
-        return;
-    };
-    // The screen itself becomes 1000 by 900; the root window stays.
+/// The screen itself becomes 1000 by 900; the root window stays as it is.
+fn narrow_the_screen(conn: &RustConnection, root: u32) {
     let r = conn
         .randr_get_screen_resources_current(root)
         .unwrap()
@@ -228,6 +224,16 @@ fn a_monitor_beside_the_screen_is_a_frame_of_its_own() {
         .reply()
         .expect("the mode is set");
     assert_eq!(set.status, SetConfig::SUCCESS);
+}
+
+/// More than the CRTC shows is on the root window: a monitor someone sees
+/// through VNC, say.
+#[test]
+fn a_monitor_beside_the_screen_is_a_frame_of_its_own() {
+    let Some((server, conn, root)) = two_colours() else {
+        return;
+    };
+    narrow_the_screen(&conn, root);
     define(&conn, root, "FARO-BESIDE", (1000, 0, 600, 900), vec![]);
 
     let mut capture = X11Capture::new(display(&server));
@@ -242,6 +248,61 @@ fn a_monitor_beside_the_screen_is_a_frame_of_its_own() {
     assert_eq!(pixel(screen, 767, 690), RED);
     assert_eq!(pixel(beside, 0, 0), BLUE);
     assert_eq!(pixel(beside, 511, 767), BLUE);
+}
+
+/// More monitors than are ever captured: one is lost, the others are seen,
+/// and allies are told of one monitor. It goes, and that is over.
+#[test]
+fn a_monitor_that_is_lost_is_reported_and_so_is_its_end() {
+    let Some((server, conn, root)) = two_colours() else {
+        return;
+    };
+    narrow_the_screen(&conn, root);
+    let health = DisplayHealth::default();
+    let mut capture = X11Capture::new(display(&server)).with_health(health.clone());
+    let mut tamper = X11Tamper::new(health);
+    let one = |consecutive_failures| TamperSignal::CaptureFailing {
+        consecutive_failures,
+        one_display: true,
+    };
+    let mut rounds = |n: u32| -> usize {
+        (0..n)
+            .map(|_| capture.capture_all_displays().expect("capture").len())
+            .last()
+            .unwrap()
+    };
+    // The agent before this one may have lost one.
+    assert_eq!(rounds(1), 1);
+    assert_eq!(
+        (tamper.poll(), tamper.poll_restored()),
+        (vec![], vec![one(0)])
+    );
+
+    let strips: Vec<String> = (0..MAX_MONITORS).map(|i| format!("FARO-{i}")).collect();
+    for (i, name) in strips.iter().enumerate() {
+        define(&conn, root, name, (1000, i as i16 * 50, 600, 50), vec![]);
+    }
+    for _ in 0..2 {
+        assert_eq!(rounds(DISPLAY_FAIL_AFTER - 1), MAX_MONITORS);
+        assert_eq!((tamper.poll(), tamper.poll_restored()), (vec![], vec![]));
+        rounds(1);
+        assert_eq!(tamper.poll(), [one(DISPLAY_FAIL_AFTER)]);
+        rounds(5);
+        assert_eq!((tamper.poll(), tamper.poll_restored()), (vec![], vec![]));
+
+        let last = atom(&conn, &strips[MAX_MONITORS - 1]);
+        conn.randr_delete_monitor(root, last)
+            .unwrap()
+            .check()
+            .unwrap();
+        assert_eq!(rounds(1), MAX_MONITORS);
+        assert_eq!(
+            (tamper.poll(), tamper.poll_restored()),
+            (vec![], vec![one(0)])
+        );
+        let rect = (1000, (MAX_MONITORS as i16 - 1) * 50, 600, 50);
+        define(&conn, root, &strips[MAX_MONITORS - 1], rect, vec![]);
+    }
 }
 
 /// A window manager on a session bus of its own, stopped with everything it

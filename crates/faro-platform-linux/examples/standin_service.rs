@@ -79,6 +79,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 AgentMsg::CaptureFailed { reason } => println!("standin: capture failed: {reason}"),
                 AgentMsg::Permission { screen, .. } => println!("standin: permission {screen:?}"),
                 AgentMsg::Tamper(t) => println!("standin: tamper {t:?}"),
+                AgentMsg::Restored(t) => println!("standin: over {t:?}"),
                 AgentMsg::Foreground { app, title } => {
                     println!("standin: in front: {app:?}, title {title:?}");
                 }

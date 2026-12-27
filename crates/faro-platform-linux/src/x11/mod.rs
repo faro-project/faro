@@ -50,7 +50,8 @@ use faro_platform::{DisplayHealth, TamperSignal, TamperSignals};
 
 /// The agent's own tamper signals on X11: a monitor that has failed to
 /// capture [`faro_platform::DISPLAY_FAIL_AFTER`] times in a row while
-/// another captured, reported once as `capture_failing` for one monitor.
+/// another captured, reported once as `capture_failing` for one monitor,
+/// and that it is back.
 /// Everything else
 /// that can be observed on Linux is the service's to observe (LINUX.md
 /// §8.1).
@@ -69,6 +70,10 @@ impl X11Tamper {
 impl TamperSignals for X11Tamper {
     fn poll(&mut self) -> Vec<TamperSignal> {
         self.displays.take_signals()
+    }
+
+    fn poll_restored(&mut self) -> Vec<TamperSignal> {
+        self.displays.take_restored()
     }
 }
 

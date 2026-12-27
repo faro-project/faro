@@ -51,6 +51,8 @@ pub struct Observation {
     /// Tamper/context signals since the previous observation (the platform
     /// edge-triggers them).
     pub tamper: Vec<TamperSignal>,
+    /// Signals whose condition has ended since then, later than `tamper`.
+    pub restored: Vec<TamperSignal>,
     pub permission: PermissionState,
     pub accessibility: Option<bool>,
 }
@@ -67,6 +69,7 @@ impl std::fmt::Debug for Observation {
             .field("display_asleep", &self.display_asleep)
             .field("changes", &self.changes)
             .field("tamper", &self.tamper)
+            .field("restored", &self.restored)
             .field("permission", &self.permission)
             .field("accessibility", &self.accessibility)
             .finish()
@@ -264,6 +267,7 @@ fn serve(
                     display_asleep: p.session.display_asleep(),
                     changes: p.session.poll_changes(),
                     tamper: p.tamper.poll(),
+                    restored: p.tamper.poll_restored(),
                     permission: p.capture.permission_state(),
                     accessibility: accessibility(),
                 };
@@ -274,6 +278,7 @@ fn serve(
                     tracing::warn!(
                         changes = lost.changes.len(),
                         tamper = lost.tamper.len(),
+                        restored = lost.restored.len(),
                         "observation requester went away; signals in it are lost"
                     );
                 }
@@ -306,6 +311,7 @@ mod tests {
         script.with(|s| {
             s.displays = 2;
             s.tamper.push(TamperSignal::VpnActive);
+            s.restored.push(TamperSignal::WaylandTokenLost);
             s.browser = Some(BrowserContext {
                 url: Some("https://example.test/".into()),
                 title: None,
@@ -321,6 +327,7 @@ mod tests {
 
         let obs = w.observe().unwrap().await.unwrap();
         assert_eq!(obs.tamper, vec![TamperSignal::VpnActive]);
+        assert_eq!(obs.restored, vec![TamperSignal::WaylandTokenLost]);
         assert!(obs.browser.is_some());
         let debug = format!("{obs:?}");
         assert!(!debug.contains("Untitled"), "title redacted");

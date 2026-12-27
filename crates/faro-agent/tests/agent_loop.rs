@@ -633,6 +633,7 @@ async fn reconnects_after_service_restart_and_delivers_queued_signals() {
             permission: "screen_recording".into(),
             never_granted: false,
         });
+        s.restored.push(TamperSignal::WaylandTokenLost);
     });
     // Let a few failed reconnects (and polls) go by.
     tokio::time::sleep(Duration::from_millis(300)).await;
@@ -651,6 +652,11 @@ async fn reconnects_after_service_restart_and_delivers_queued_signals() {
             permission: "screen_recording".into(),
             never_granted: false,
         })
+    })
+    .await;
+    // What ended comes behind what began.
+    recv_until(&mut conn, |m| {
+        *m == AgentMsg::Restored(TamperSignal::WaylandTokenLost)
     })
     .await;
     // Full state is resent to the new service, and capture works.

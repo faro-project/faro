@@ -293,11 +293,30 @@ fn a_dialog_that_comes_back_is_a_lost_token_once() {
         Err(PlatformError::Unavailable(_))
     ));
 
+    assert_eq!(b.tamper.poll_restored(), []);
     portal.answer(true);
     b.wait_for(PermissionState::Granted);
     assert_eq!(reds(&b.frames()), vec![41]);
     assert_eq!(b.tokens.take_outgoing(), Some(Some("token-1".to_owned())));
     assert!(b.tamper.poll().is_empty());
+    assert_eq!(b.tamper.poll_restored(), [TamperSignal::WaylandTokenLost]);
+    assert_eq!(b.tamper.poll_restored(), [], "said once");
+}
+
+/// The agent before may have reported the share lost: only the service
+/// knows. A dialog nobody has answered, and a no, are no share.
+#[test]
+fn the_first_share_says_that_a_lost_one_is_back() {
+    let Some(bus) = Bus::start() else { return };
+    let portal = FakePortal::start(&bus, &[LEFT]);
+    portal.with(|s| s.dialog = Dialog::Wait);
+    let mut b = backend(&bus, None, |_| ());
+    portal.wait_for_dialog();
+    assert_eq!(b.tamper.poll_restored(), []);
+    portal.answer(true);
+    b.wait_for(PermissionState::Granted);
+    assert_eq!(reds(&b.frames()), vec![41]);
+    assert_eq!(b.tamper.poll_restored(), [TamperSignal::WaylandTokenLost]);
 }
 
 #[test]
@@ -397,6 +416,29 @@ fn a_monitor_left_out_of_the_share_is_a_display_that_fails() {
         captures_until_failing(&mut b),
         "the right monitor is reported"
     );
+    assert_eq!(restored(&mut b), [], "it is still left out");
+    // It is unplugged: every monitor there is, is captured.
+    shell.with(|s| s.monitors = vec![LEFT.position]);
+    wait_until("the monitor is no longer missed", || {
+        let _ = b.capture.capture_all_displays();
+        restored(&mut b) == [monitor_back()]
+    });
+    assert!(!captures_until_failing(&mut b));
+    assert_eq!(restored(&mut b), []);
+}
+
+fn monitor_back() -> TamperSignal {
+    TamperSignal::CaptureFailing {
+        consecutive_failures: 0,
+        one_display: true,
+    }
+}
+
+/// What is said to be over, but for the share itself.
+fn restored(b: &mut Backend) -> Vec<TamperSignal> {
+    let mut r = b.tamper.poll_restored();
+    r.retain(|s| *s != TamperSignal::WaylandTokenLost);
+    r
 }
 
 #[test]
@@ -431,6 +473,8 @@ fn monitors_nobody_trusted_lists_are_not_guessed() {
     });
     assert_eq!(reds(&b.frames_soon()), vec![41]);
     assert!(!captures_until_failing(&mut b));
+    // Nor that one the last agent missed is back.
+    assert_eq!(restored(&mut b), []);
 }
 
 #[test]
@@ -657,6 +701,12 @@ fn a_monitor_that_gives_nothing_is_reported_and_the_others_still_captured() {
             );
         }
     }
+    assert_eq!(restored(&mut b), []);
+    b.reading.dark.lock().unwrap().clear();
+    assert_eq!(reds(&b.frames()), vec![41, 42]);
+    assert_eq!(b.tamper.poll(), []);
+    assert_eq!(restored(&mut b), [monitor_back()]);
+    b.reading.dark.lock().unwrap().push(42);
     // Every monitor dark is a failed capture, not an empty one.
     b.reading.dark.lock().unwrap().push(41);
     assert!(matches!(

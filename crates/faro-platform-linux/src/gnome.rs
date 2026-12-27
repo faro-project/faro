@@ -40,6 +40,11 @@
 //!   (refusing the agent, not loaded yet, or impossible to switch on): the
 //!   same signal with [`UNAVAILABLE`], which blames nobody. Each once, until
 //!   the extension answers again.
+//! * **"Back on"** ([`OffRule::take_back`]), for what was reported, when the
+//!   extension answers again. A new agent says it of both the first time that
+//!   the extension answers it: the agent before it may have reported either,
+//!   and only the service knows. The service tells allies only of what they
+//!   were told is off. A lock is neither off nor on again.
 //! * **A lock or a blank screen is not "off".** GNOME Shell switches
 //!   extensions like this one off while its lock screen is up, and on again
 //!   after. It is up behind a lock, and also when GNOME blanks the screen
@@ -71,9 +76,6 @@
 //!
 //! # Not done
 //!
-//! * "Back on" is not reported: the agent has no message for it, so the
-//!   ally's notice stays until the next revoked permission of this name
-//!   is cleared some other way.
 //! * The member is told nothing but in the agent's log, for there is no
 //!   status window on Linux yet: that they must log out and in (a shell
 //!   that doesn't know the extension yet, or that runs an older version than
@@ -154,6 +156,10 @@ pub struct OffRule {
     silent: Option<Duration>,
     told_off: bool,
     told_unavailable: bool,
+    /// It has answered, and nothing was reported since.
+    known_on: bool,
+    /// The permissions that are back, until they are taken.
+    back: Vec<&'static str>,
 }
 
 impl OffRule {
@@ -166,7 +172,18 @@ impl OffRule {
             silent: None,
             told_off: false,
             told_unavailable: false,
+            known_on: false,
+            back: Vec::new(),
         }
+    }
+
+    /// What has been reported, or may have been by an agent before this one,
+    /// and is over: once each.
+    pub fn take_back(&mut self) -> Vec<TamperSignal> {
+        std::mem::take(&mut self.back)
+            .into_iter()
+            .map(revoked)
+            .collect()
     }
 
     /// The signal to send, if it is time. `at` is a clock that runs only
@@ -174,7 +191,20 @@ impl OffRule {
     pub fn look(&mut self, at: Duration, in_use: bool, sight: Sight) -> Option<TamperSignal> {
         let (since, after, told, permission) = match sight {
             Sight::On => {
-                *self = OffRule::new(self.off_after, self.silent_after);
+                let mut back = std::mem::take(&mut self.back);
+                for (told, permission) in [
+                    (self.told_off, PERMISSION),
+                    (self.told_unavailable, UNAVAILABLE),
+                ] {
+                    if (told || !self.known_on) && !back.contains(&permission) {
+                        back.push(permission);
+                    }
+                }
+                *self = OffRule {
+                    known_on: true,
+                    back,
+                    ..OffRule::new(self.off_after, self.silent_after)
+                };
                 return None;
             }
             Sight::Unknown => {
@@ -223,10 +253,16 @@ impl OffRule {
         if told {
             return None;
         }
-        Some(TamperSignal::PermissionRevoked {
-            permission: permission.into(),
-            never_granted: false,
-        })
+        // Off again before "back on" was taken.
+        self.back.retain(|p| *p != permission);
+        Some(revoked(permission))
+    }
+}
+
+fn revoked(permission: &str) -> TamperSignal {
+    TamperSignal::PermissionRevoked {
+        permission: permission.into(),
+        never_granted: false,
     }
 }
 
@@ -380,17 +416,25 @@ mod backend {
     /// without end costs ten looks a second.
     const SETTLE: Duration = Duration::from_millis(100);
 
-    /// The signals the agent hasn't taken yet.
-    type Signals = Arc<Mutex<Vec<TamperSignal>>>;
+    /// What the agent hasn't taken yet.
+    #[derive(Default)]
+    struct Untaken {
+        off: Vec<TamperSignal>,
+        /// Over since, and later than what is in `off`.
+        back: Vec<TamperSignal>,
+    }
 
-    fn lock(signals: &Signals) -> MutexGuard<'_, Vec<TamperSignal>> {
+    type Signals = Arc<Mutex<Untaken>>;
+
+    fn lock(signals: &Signals) -> MutexGuard<'_, Untaken> {
         signals.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// [`faro_platform::ForegroundInfo`] for GNOME on Wayland.
     pub type GnomeForeground = FrontWindow;
 
-    /// `permission_revoked` when the extension is off or can't run.
+    /// `permission_revoked` when the extension is off or can't run, and when
+    /// that is over.
     pub struct GnomeTamper {
         signals: Signals,
         _worker: Arc<Worker>,
@@ -417,7 +461,11 @@ mod backend {
 
     impl TamperSignals for GnomeTamper {
         fn poll(&mut self) -> Vec<TamperSignal> {
-            std::mem::take(&mut lock(&self.signals))
+            std::mem::take(&mut lock(&self.signals).off)
+        }
+
+        fn poll_restored(&mut self) -> Vec<TamperSignal> {
+            std::mem::take(&mut lock(&self.signals).back)
         }
     }
 
@@ -784,7 +832,13 @@ mod backend {
                 if let TamperSignal::PermissionRevoked { permission, .. } = &s {
                     tracing::warn!(%permission, "Faro's GNOME Shell extension: reported");
                 }
-                lock(signals).push(s);
+                let mut signals = lock(signals);
+                signals.back.retain(|back| *back != s);
+                signals.off.push(s);
+            }
+            let back = rule.take_back();
+            if !back.is_empty() {
+                lock(signals).back.extend(back);
             }
             tokio::time::sleep(tick).await;
         }
@@ -1231,6 +1285,63 @@ mod tests {
         assert_eq!(rule.at(61, true, Sight::On), None);
         assert_eq!(rule.at(62, true, OFF), None);
         assert_eq!(rule.at(72, true, OFF).as_deref(), Some(PERMISSION));
+    }
+
+    /// The permissions that are said to be back.
+    fn back(rule: &mut Case) -> Vec<String> {
+        let permission = |s| match s {
+            TamperSignal::PermissionRevoked { permission, .. } => permission,
+            other => panic!("{other:?}"),
+        };
+        rule.0.take_back().into_iter().map(permission).collect()
+    }
+
+    #[test]
+    fn what_was_reported_is_said_to_be_back_once() {
+        let mut rule = Case::new();
+        // A new agent doesn't know what the one before it reported.
+        assert_eq!(rule.at(0, true, Sight::On), None);
+        assert_eq!(back(&mut rule), [PERMISSION, UNAVAILABLE]);
+        rule.at(1, true, Sight::On);
+        assert_eq!(back(&mut rule), [""; 0]);
+        // Gone too shortly to be reported.
+        rule.at(2, true, OFF);
+        rule.at(5, true, Sight::On);
+        assert_eq!(back(&mut rule), [""; 0]);
+        for (sight, permission) in [
+            (OFF, PERMISSION),
+            (SWITCHED_OFF, PERMISSION),
+            (Sight::CannotRun, UNAVAILABLE),
+        ] {
+            rule.at(10, true, sight);
+            assert_eq!(rule.at(20, true, sight).as_deref(), Some(permission));
+            assert_eq!(back(&mut rule), [""; 0]);
+            rule.at(21, true, Sight::On);
+            rule.at(22, true, Sight::On);
+            assert_eq!(back(&mut rule), [permission], "{sight:?}");
+        }
+        // On, and off for long, before anyone took the "on".
+        rule.at(30, true, OFF);
+        assert!(rule.at(40, true, OFF).is_some());
+        rule.at(41, true, Sight::On);
+        rule.at(42, true, OFF);
+        assert!(rule.at(52, true, OFF).is_some());
+        assert_eq!(back(&mut rule), [""; 0]);
+    }
+
+    #[test]
+    fn a_lock_is_neither_off_nor_back_on() {
+        let mut rule = Case::new();
+        rule.at(0, true, Sight::On);
+        rule.0.take_back();
+        // Shut off a moment before the lock is known, for an hour.
+        assert_eq!(rule.at(1, true, OFF), None);
+        for _ in 0..3600 {
+            assert_eq!(rule.at(2, false, OFF), None);
+        }
+        assert_eq!(rule.at(3, true, OFF), None);
+        rule.at(4, true, Sight::On);
+        assert_eq!(back(&mut rule), [""; 0]);
     }
 
     #[test]

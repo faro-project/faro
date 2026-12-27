@@ -144,6 +144,40 @@ fn signal_key(sig: &TamperSignal, account: &Option<String>) -> SignalKey {
     (std::mem::discriminant(sig), detail, account.clone())
 }
 
+/// The conditions only an agent sees begin and end, under the names they
+/// are remembered by for an account ([`SeenPermissions::conditions`]) from
+/// when they are reported until they are over.
+const AGENT_CONDITIONS: [(&str, fn() -> TamperSignal); 5] = [
+    ("accessibility", || permission_off("accessibility")),
+    ("gnome_shell_extension", || {
+        permission_off("gnome_shell_extension")
+    }),
+    ("gnome_shell_extension_unavailable", || {
+        permission_off("gnome_shell_extension_unavailable")
+    }),
+    ("one_display", || TamperSignal::CaptureFailing {
+        consecutive_failures: 0,
+        one_display: true,
+    }),
+    ("wayland_token_lost", || TamperSignal::WaylandTokenLost),
+];
+
+fn permission_off(permission: &str) -> TamperSignal {
+    TamperSignal::PermissionRevoked {
+        permission: permission.into(),
+        never_granted: false,
+    }
+}
+
+/// The name of `sig`'s condition in [`AGENT_CONDITIONS`], if it is one.
+fn agent_condition(sig: &TamperSignal) -> Option<&'static str> {
+    let key = signal_key(sig, &None);
+    AGENT_CONDITIONS
+        .iter()
+        .find(|(_, signal)| signal_key(&signal(), &None) == key)
+        .map(|(name, _)| *name)
+}
+
 /// Events whose commit failed wait in memory for the next tick, at most
 /// this many (flags carry a thumbnail). Past it the least urgent are
 /// dropped, and the count is logged.
@@ -387,6 +421,13 @@ struct SeenPermissions {
     /// [`ASKING_SAVE_MS`]; none for one that has all of it.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     asked_ms: BTreeMap<String, u64>,
+    /// For each account, the [`AGENT_CONDITIONS`] allies were told of and
+    /// not yet that they are over. `true`: seen over, which is said once
+    /// the report is [`SIGNAL_DEDUPE_MS`] old ([`Core::say_over`]). Kept
+    /// here because it outlives the agent: one started at the next login
+    /// finds GNOME's extension on and can't know that it was ever off.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    conditions: BTreeMap<String, BTreeMap<String, bool>>,
 }
 
 impl SeenPermissions {
@@ -675,9 +716,6 @@ pub struct Core {
     /// source forwarded, so a forged one cannot silence later reports.
     screen_off_reported: bool,
     accessibility: Option<bool>,
-    /// The optional Accessibility permission was reported off, and hasn't
-    /// been seen on since.
-    accessibility_off_reported: bool,
     seen_permissions: SeenPermissions,
     recent_signals: HashMap<SignalKey, u64>,
     /// The latest `tamper` events this run committed, oldest first.
@@ -837,7 +875,6 @@ impl Core {
             screen_permission: None,
             screen_off_reported: false,
             accessibility: None,
-            accessibility_off_reported: false,
             seen_permissions,
             recent_signals: HashMap::new(),
             sent_tamper: VecDeque::new(),
@@ -1226,6 +1263,9 @@ impl Core {
                     .any(|q| matches!(&q.follow, Follow::Tamper { key: k, .. } if *k == key));
                 if self.recent_signals.contains_key(&key) || waiting {
                     tracing::debug!(signal = ?sig, "duplicate tamper signal suppressed");
+                    // It began again before its end was said, which it then
+                    // isn't.
+                    self.condition_reported(&sig, account.as_deref());
                     return;
                 }
                 // Off again before "back on" could be committed: that
@@ -1242,8 +1282,15 @@ impl Core {
                     account: account.clone(),
                 };
                 let seq_ts = match self.emit_queued(body, follow).await {
-                    Emitted::Committed(seq, ts) => Some((seq, ts)),
-                    Emitted::Queued | Emitted::Dropped => None,
+                    Emitted::Committed(seq, ts) => {
+                        self.condition_reported(&sig, account.as_deref());
+                        Some((seq, ts))
+                    }
+                    Emitted::Queued => {
+                        self.condition_reported(&sig, account.as_deref());
+                        None
+                    }
+                    Emitted::Dropped => None,
                 };
                 let ts = seq_ts.map_or(wall, |(_, ts)| ts);
                 self.journal
@@ -1265,6 +1312,82 @@ impl Core {
             return;
         }
         let _ = self.emit_queued(body, Follow::Seq).await;
+    }
+
+    /// Allies are told that `sig`'s condition holds for `account`: if it is
+    /// one of [`AGENT_CONDITIONS`], remember it until it is over.
+    fn condition_reported(&mut self, sig: &TamperSignal, account: Option<&str>) {
+        let Some(condition) = agent_condition(sig) else {
+            return;
+        };
+        let conditions = &mut self.seen_permissions.conditions;
+        let of_account = conditions
+            .entry(account.unwrap_or_default().to_owned())
+            .or_default();
+        if of_account.insert(condition.to_owned(), false) != Some(false) {
+            self.persist_permissions();
+        }
+    }
+
+    /// `account`'s `condition` was seen not to hold. Said to allies only if
+    /// they were told that it did.
+    async fn condition_over(&mut self, condition: &str, account: Option<&str>) {
+        let over = self
+            .seen_permissions
+            .conditions
+            .get_mut(account.unwrap_or_default())
+            .and_then(|c| c.get_mut(condition));
+        match over {
+            Some(over) if !*over => *over = true,
+            _ => return,
+        }
+        self.persist_permissions();
+        self.say_over().await;
+    }
+
+    /// Say of each condition that is over that it is (`restored`), once its
+    /// report has gone out and is [`SIGNAL_DEDUPE_MS`] old. Within that time
+    /// the same report again would be left out as a duplicate, and "back on"
+    /// would be the last word on something that is off. One that comes and
+    /// goes makes at most one of each in that time.
+    async fn say_over(&mut self) {
+        let now = self.clock.mono_ms();
+        let mut said = Vec::new();
+        for (account, conditions) in &self.seen_permissions.conditions {
+            for (name, _) in conditions.iter().filter(|(_, over)| **over) {
+                let Some((_, signal)) = AGENT_CONDITIONS.iter().find(|(n, _)| n == name) else {
+                    continue;
+                };
+                let account = Some(account.clone()).filter(|a| !a.is_empty());
+                let key = signal_key(&signal(), &account);
+                let recent = self
+                    .recent_signals
+                    .get(&key)
+                    .is_some_and(|t| now.saturating_sub(*t) < SIGNAL_DEDUPE_MS);
+                let waiting = self
+                    .queued
+                    .iter()
+                    .any(|q| matches!(&q.follow, Follow::Tamper { key: k, .. } if *k == key));
+                if !recent && !waiting {
+                    said.push((account, name.clone(), signal()));
+                }
+            }
+        }
+        if said.is_empty() {
+            return;
+        }
+        for (account, name, signal) in said {
+            let conditions = &mut self.seen_permissions.conditions;
+            let key = account.clone().unwrap_or_default();
+            if let Some(c) = conditions.get_mut(&key) {
+                c.remove(&name);
+                if c.is_empty() {
+                    conditions.remove(&key);
+                }
+            }
+            self.restored(&signal, account).await;
+        }
+        self.persist_permissions();
     }
 
     /// Remember that `account`'s capture permission was reported off, so
@@ -2039,6 +2162,7 @@ impl Core {
         self.check_agent_absence(awake).await;
         self.check_capture_stall(awake).await;
         self.count_asking(awake);
+        self.say_over().await;
         if self.sleeping {
             self.asleep_awake_ms = self.asleep_awake_ms.saturating_add(awake);
             if self.asleep_awake_ms > SLEEP_CLAIM_MAX_AWAKE_MS {
@@ -2799,7 +2923,11 @@ impl Core {
         };
         if !continuation && !origin.peer {
             if self.screen_permission == Some(PermissionState::NotRequired) {
-                self.capture_permission_back(self.target_account()).await;
+                let account = self.target_account();
+                self.capture_permission_back(account.clone()).await;
+                // Nor is a share needed that was lost in another session.
+                self.condition_over("wayland_token_lost", account.as_deref())
+                    .await;
             }
             let in_window = self.note_capture_outcome(false);
             // Re-armed once the window no longer holds enough failures.
@@ -3084,15 +3212,12 @@ impl Core {
                 self.status.update(|s| s.permissions = reported);
                 if let Some(now) = accessibility {
                     let was = self.accessibility.replace(now);
-                    let sig = TamperSignal::PermissionRevoked {
-                        permission: "accessibility".into(),
-                        never_granted: false,
-                    };
                     if was == Some(true) && !now {
-                        self.accessibility_off_reported = true;
-                        self.signal_for(sig, account).await;
-                    } else if now && std::mem::take(&mut self.accessibility_off_reported) {
-                        self.restored(&sig, account).await;
+                        self.signal_for(permission_off("accessibility"), account)
+                            .await;
+                    } else if now {
+                        self.condition_over("accessibility", account.as_deref())
+                            .await;
                     }
                 }
             }
@@ -3102,7 +3227,10 @@ impl Core {
             }
             SourceEvent::Restored { signal, account } => {
                 let account = account.as_deref().and_then(label);
-                self.restored(&signal, account).await
+                match agent_condition(&signal) {
+                    Some(c) => self.condition_over(c, account.as_deref()).await,
+                    None => self.restored(&signal, account).await,
+                }
             }
         }
     }

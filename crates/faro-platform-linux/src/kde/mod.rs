@@ -107,7 +107,7 @@ mod backend {
     use std::time::{Duration, Instant};
 
     use faro_platform::{
-        DisplayHealth, Frame, PermissionState, PixelFormat, PlatformError, RestoreTokens,
+        DisplayHealth, Frame, PermissionState, PixelFormat, PlatformError, RestoreTokens, Round,
         ScreenCapture, TamperSignal, TamperSignals,
     };
 
@@ -252,11 +252,11 @@ mod backend {
             let started = Instant::now();
             let (mut frames, mut ok, mut failed) = (Vec::new(), Vec::new(), Vec::new());
             let mut first_error = None;
-            let mut dark = 0;
+            let mut dark = Vec::new();
             for (screen, id) in screens.iter().zip(proto::display_ids(&screens)) {
                 // KWin draws nothing on it, so asking only costs time.
                 if self.is_dark(screen) {
-                    dark += 1;
+                    dark.push(id);
                     continue;
                 }
                 let limit = o
@@ -276,7 +276,7 @@ mod backend {
                     // It is this program KWin refuses, not this screen.
                     Err(e @ KwinError::Unusable(_)) if frames.is_empty() => return Err(e),
                     // It went dark while it was asked for.
-                    Err(_) if self.is_dark(screen) => dark += 1,
+                    Err(_) if self.is_dark(screen) => dark.push(id),
                     Err(e) => {
                         tracing::debug!(monitor = id, screen = %screen.name, error = %e, "no picture of a monitor");
                         failed.push(id);
@@ -284,12 +284,18 @@ mod backend {
                     }
                 }
             }
-            self.health.record(&ok, &failed);
+            // A screen that goes dark is neither lost nor back.
+            self.health.record_round(Round {
+                ok: &ok,
+                failed: &failed,
+                unasked: &dark,
+                partial: false,
+            });
             match first_error {
                 Some(e) if frames.is_empty() => Err(e),
                 // The service learns that the display is off within seconds,
                 // and stops asking.
-                None if frames.is_empty() && dark > 0 => {
+                None if frames.is_empty() && !dark.is_empty() => {
                     Err(KwinError::Failed("every screen is off".into()))
                 }
                 _ => Ok(frames),
@@ -381,6 +387,14 @@ mod backend {
                 signals.extend(portal.poll());
             }
             signals
+        }
+
+        fn poll_restored(&mut self) -> Vec<TamperSignal> {
+            let mut restored = self.health.take_restored();
+            if let Some(portal) = lock(&self.portal_signals).as_mut() {
+                restored.extend(portal.poll_restored());
+            }
+            restored
         }
     }
 }

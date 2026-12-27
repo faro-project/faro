@@ -190,7 +190,9 @@ pub enum SourceEvent {
         account: Option<String>,
     },
     /// The condition of `signal`, reported earlier, has ended (Android's
-    /// web filter on again): a `restored` event (PROTOCOL.md §3.7).
+    /// web filter on again): a `restored` event (PROTOCOL.md §3.7). Of the
+    /// conditions the core keeps account of (`runtime::core`'s
+    /// `agent_condition`), it passes on only one that was reported.
     Restored {
         signal: TamperSignal,
         account: Option<String>,

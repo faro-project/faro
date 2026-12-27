@@ -2241,6 +2241,13 @@ fn handle_msg(a: &mut Agent, msg: AgentMsg, window: Duration, target: bool) -> H
             }),
             None => Handled::Nothing,
         },
+        AgentMsg::Restored(t) => match a.tamper.admit_restored(t, Instant::now()) {
+            Some(signal) => Handled::Forward(SourceEvent::Restored {
+                signal,
+                account: Some(a.account.clone()).filter(|s| !s.is_empty()),
+            }),
+            None => Handled::Nothing,
+        },
         AgentMsg::CaptureFailed { reason } => {
             a.capture = None;
             if !target {
@@ -3293,6 +3300,35 @@ mod tests {
             h.until(|e| target_is(e, Some("s1"))).await;
         }
         drop(agent);
+        h.stop().await;
+    }
+
+    /// What an agent says is over reaches the core with its account, whether
+    /// or not it is the capture target, and only what is an agent's to say.
+    #[tokio::test]
+    async fn the_end_of_a_condition_is_taken_from_any_agent() {
+        use faro_proto::body::TamperSignal;
+        let logins = Logins::with(&[("s1", true), ("s2", false)]);
+        let mut h = Harness::start(&logins, Duration::from_secs(30)).await;
+        let mut a1 = h.connect("s1").await;
+        h.until(|e| target_is(e, Some("s1"))).await;
+        let mut a2 = h.connect("s2").await;
+        let whole_screen = TamperSignal::CaptureFailing {
+            consecutive_failures: 0,
+            one_display: false,
+        };
+        for (agent, account) in [(&mut a1, "acct-s1"), (&mut a2, "acct-s2")] {
+            for over in [whole_screen.clone(), TamperSignal::WaylandTokenLost] {
+                agent.send(&AgentMsg::Restored(over)).await.unwrap();
+            }
+            match h.until(|e| !matches!(e, SourceEvent::Sessions(_))).await {
+                SourceEvent::Restored { signal, account: a } => {
+                    assert_eq!(signal, TamperSignal::WaylandTokenLost);
+                    assert_eq!(a.as_deref(), Some(account));
+                }
+                other => panic!("unexpected {other:?}"),
+            }
+        }
         h.stop().await;
     }
 

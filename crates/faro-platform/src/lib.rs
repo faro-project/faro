@@ -32,7 +32,7 @@ pub mod zipw;
 pub use block_screen::{
     Art, BlockScreen, BrowserWindow, Chosen, NoBlockScreen, Placement, ScreenRect, Words,
 };
-pub use display_health::{DisplayHealth, DISPLAY_FAIL_AFTER};
+pub use display_health::{DisplayHealth, Round, DISPLAY_FAIL_AFTER};
 pub use faro_proto::body::{AppInfo, BrowserContext, TamperSignal};
 pub use frame::{fit_within, Frame, FrameError, PixelFormat, MAX_FRAME_SIDE};
 pub use lock_belief::LockBelief;
@@ -119,9 +119,14 @@ pub trait SessionState: Send {
 pub trait TamperSignals: Send {
     fn poll(&mut self) -> Vec<TamperSignal>;
     /// Signals whose condition, raised earlier by [`Self::poll`], has ended
-    /// since the last call (Android's web filter on again). Only fields
-    /// that name the condition matter (a `permission`); the rest are
-    /// ignored. Most platforms have none.
+    /// since the last call (Android's web filter on again, a monitor that
+    /// can be seen again). Only fields that name the condition matter (a
+    /// `permission`, `one_display`); the rest are ignored. Called right
+    /// after [`Self::poll`], and taken as later than what that gave.
+    ///
+    /// An agent also gives, once, a condition it finds not to hold when it
+    /// starts, since the agent before it may have reported it. The service
+    /// passes on only what was reported.
     fn poll_restored(&mut self) -> Vec<TamperSignal> {
         Vec::new()
     }

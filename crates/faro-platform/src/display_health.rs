@@ -14,6 +14,12 @@
 //! Capture and tamper are separate objects in an `AgentPlatform`, so the
 //! platform creates one [`DisplayHealth`] and hands a clone to each.
 //!
+//! It also says when that is over: when every display it reported gives
+//! frames again or is gone ([`DisplayHealth::take_restored`]). A new agent
+//! doesn't know what the one before it reported, so the first time it sees
+//! that nothing is wrong it says so too. The service passes that on only
+//! where allies were told of one.
+//!
 //! The macOS, Windows and Linux platforms all use this.
 
 use std::collections::{HashMap, HashSet};
@@ -31,6 +37,26 @@ struct HealthState {
     failing: HashMap<u32, u32>,
     /// Displays already reported, until they capture again or go away.
     reported: HashSet<u32>,
+    /// Something was said, or is about to be: that a display fails, or that
+    /// none does.
+    spoke: bool,
+    /// Every reported display is back, and that hasn't been said yet.
+    back: bool,
+}
+
+/// One round of captures in which at least one display captured.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Round<'a> {
+    /// The displays that gave a frame.
+    pub ok: &'a [u32],
+    /// The displays that should have, and didn't.
+    pub failed: &'a [u32],
+    /// Displays that are there and weren't asked (switched off): what was
+    /// known of them stands.
+    pub unasked: &'a [u32],
+    /// There may be displays that this round knows nothing of, so it can't
+    /// say that all is well.
+    pub partial: bool,
 }
 
 /// Shared between a platform's capture (writer) and its tamper source
@@ -43,13 +69,29 @@ impl DisplayHealth {
     /// One round in which at least one display captured. `ok` and `failed`
     /// are display ids; displays in neither (unplugged) are forgotten.
     pub fn record(&self, ok: &[u32], failed: &[u32]) {
+        self.record_round(Round {
+            ok,
+            failed,
+            ..Round::default()
+        });
+    }
+
+    /// [`Self::record`] for a platform that can say more about the round.
+    pub fn record_round(&self, round: Round<'_>) {
+        let Round {
+            ok,
+            failed,
+            unasked,
+            partial,
+        } = round;
         if ok.is_empty() {
             // Nothing captured at all: that is an error the caller already
             // reports; it says nothing about one display.
             return;
         }
         let mut st = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        let gone = |id: &u32| !ok.contains(id) && !failed.contains(id);
+        let gone = |id: &u32| !ok.contains(id) && !failed.contains(id) && !unasked.contains(id);
+        let was_reported = !st.reported.is_empty();
         st.failing.retain(|id, _| !gone(id));
         st.reported.retain(|id| !gone(id));
         for id in ok {
@@ -59,6 +101,11 @@ impl DisplayHealth {
         for id in failed {
             let n = st.failing.entry(*id).or_insert(0);
             *n = n.saturating_add(1);
+        }
+        let all_well = st.failing.is_empty() && unasked.is_empty() && !partial;
+        if st.reported.is_empty() && (was_reported || !st.spoke && all_well) {
+            st.back = true;
+            st.spoke = true;
         }
     }
 
@@ -75,6 +122,9 @@ impl DisplayHealth {
         out.sort_unstable();
         for (id, _) in &out {
             st.reported.insert(*id);
+            st.spoke = true;
+            // Another one is failing now: not all is well after all.
+            st.back = false;
         }
         out
     }
@@ -89,6 +139,22 @@ impl DisplayHealth {
                 one_display: true,
             })
             .collect()
+    }
+
+    /// The end of what [`Self::take_signals`] gave, once: every display that
+    /// was reported gives frames again or is gone. One of several coming
+    /// back is not said, since allies aren't told how many there are. Call it
+    /// after `take_signals`.
+    pub fn take_restored(&self) -> Vec<TamperSignal> {
+        let mut st = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if std::mem::take(&mut st.back) {
+            vec![TamperSignal::CaptureFailing {
+                consecutive_failures: 0,
+                one_display: true,
+            }]
+        } else {
+            Vec::new()
+        }
     }
 }
 
@@ -131,6 +197,75 @@ mod tests {
         h.record(&[1], &[]);
         h.record(&[1], &[2]);
         assert!(h.take_edges().is_empty());
+    }
+
+    /// Capture rounds, and whether what came of them is "off" or "back on".
+    fn told(h: &DisplayHealth, rounds: u32, ok: &[u32], failed: &[u32]) -> (usize, usize) {
+        for _ in 0..rounds {
+            h.record(ok, failed);
+        }
+        let off = h.take_signals().len();
+        (off, h.take_restored().len())
+    }
+
+    #[test]
+    fn a_reported_display_that_is_back_or_gone_is_said_once() {
+        for (ok, how) in [(&[1, 2][..], "gives frames"), (&[1][..], "unplugged")] {
+            let h = DisplayHealth::default();
+            assert_eq!(told(&h, DISPLAY_FAIL_AFTER, &[1], &[2]), (1, 0));
+            assert_eq!(told(&h, 5, &[1], &[2]), (0, 0));
+            assert_eq!(told(&h, 1, ok, &[]), (0, 1), "{how}");
+            assert_eq!(told(&h, 5, ok, &[]), (0, 0));
+            assert_eq!(told(&h, DISPLAY_FAIL_AFTER, &[1], &[2]), (1, 0));
+            assert_eq!(told(&h, 1, ok, &[]), (0, 1));
+        }
+    }
+
+    #[test]
+    fn back_only_when_all_of_them_are() {
+        let h = DisplayHealth::default();
+        assert_eq!(told(&h, DISPLAY_FAIL_AFTER, &[1], &[2, 3]), (2, 0));
+        assert_eq!(told(&h, 1, &[1, 2], &[3]), (0, 0));
+        assert_eq!(told(&h, 1, &[1, 2, 3], &[]), (0, 1));
+        // Back, and off again before anyone asked: the last word is "off".
+        assert_eq!(told(&h, DISPLAY_FAIL_AFTER, &[1], &[2]), (1, 0));
+        h.record(&[1, 2], &[]);
+        assert_eq!(told(&h, DISPLAY_FAIL_AFTER, &[1], &[3]), (1, 0));
+    }
+
+    #[test]
+    fn a_new_agent_says_once_that_nothing_is_wrong() {
+        let h = DisplayHealth::default();
+        // Not while a display fails, nor when not all is known.
+        assert_eq!(told(&h, 1, &[1], &[2]), (0, 0));
+        h.record_round(Round {
+            ok: &[1],
+            partial: true,
+            ..Round::default()
+        });
+        h.record_round(Round {
+            ok: &[1],
+            unasked: &[2],
+            ..Round::default()
+        });
+        assert_eq!(h.take_restored(), []);
+        assert_eq!(told(&h, 1, &[1, 2], &[]), (0, 1));
+        assert_eq!(told(&h, 5, &[1, 2], &[]), (0, 0));
+    }
+
+    #[test]
+    fn a_display_that_is_switched_off_stays_as_it_was() {
+        let h = DisplayHealth::default();
+        assert_eq!(told(&h, DISPLAY_FAIL_AFTER, &[1], &[2]), (1, 0));
+        let dark = Round {
+            ok: &[1],
+            unasked: &[2],
+            ..Round::default()
+        };
+        h.record_round(dark);
+        assert_eq!((h.take_signals(), h.take_restored()), (vec![], vec![]));
+        assert_eq!(told(&h, 5, &[1], &[2]), (0, 0), "still the same report");
+        assert_eq!(told(&h, 1, &[1, 2], &[]), (0, 1));
     }
 
     #[test]

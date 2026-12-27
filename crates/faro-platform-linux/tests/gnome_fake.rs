@@ -59,6 +59,23 @@ fn reported(tamper: &mut GnomeTamper) -> Vec<TamperSignal> {
     signals
 }
 
+/// What is said to be back, once anything is.
+fn said_back(tamper: &mut GnomeTamper) -> Vec<TamperSignal> {
+    let mut back = Vec::new();
+    wait_until("something is back", || {
+        back.extend(tamper.poll_restored());
+        !back.is_empty()
+    });
+    back
+}
+
+/// What a new agent says once the extension has answered it: the one before
+/// it may have reported either.
+fn first_word(tamper: &mut GnomeTamper) {
+    let both = ["gnome_shell_extension", "gnome_shell_extension_unavailable"];
+    assert_eq!(said_back(tamper), both.map(revoked));
+}
+
 fn me() -> String {
     let exe = std::env::current_exe().expect("this program");
     exe.file_name().unwrap().to_string_lossy().into_owned()
@@ -167,19 +184,25 @@ fn turning_it_off_is_reported_once_and_it_is_not_switched_back_on() {
     shell.focus("zenity", "", "Shopping list", 0);
     let (front, mut tamper) = backend(&bus);
     wait_until("the window is known", || title(&front).is_some());
+    first_word(&mut tamper);
 
     shell.turn_off();
     wait_until("the window is forgotten", || title(&front).is_none());
     assert_eq!(front.active_app(), None);
     assert_eq!(reported(&mut tamper), [revoked("gnome_shell_extension")]);
+    assert_eq!(tamper.poll_restored(), []);
     // The member's choice stands: the agent doesn't switch it back on.
     assert_eq!(shell.with(|s| s.enable_calls), 0);
 
     // On again, the window is followed again; off again is a new report.
     shell.turn_on();
     wait_until("the window is known again", || title(&front).is_some());
+    assert_eq!(said_back(&mut tamper), [revoked("gnome_shell_extension")]);
+    settle();
+    assert_eq!(tamper.poll_restored(), [], "said once");
     shell.turn_off();
     wait_until("it is reported again", || !tamper.poll().is_empty());
+    assert_eq!(tamper.poll_restored(), []);
 }
 
 #[test]
@@ -264,6 +287,7 @@ fn a_lock_is_not_the_extension_turned_off() {
             ..options(&bus)
         });
         wait_until("the window is known", || title(&front).is_some());
+        first_word(&mut tamper);
         for _ in 0..2 {
             hint(true);
             shell.lock();
@@ -288,6 +312,7 @@ fn a_lock_is_not_the_extension_turned_off() {
         wait_until("the window is known again", || title(&front).is_some());
         settle();
         assert_eq!(tamper.poll(), []);
+        assert_eq!(tamper.poll_restored(), [], "nor is an unlock 'back on'");
         // Turned off behind the lock: told once somebody is there.
         hint(true);
         shell.lock();

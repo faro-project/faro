@@ -164,8 +164,8 @@ fn pixel_buffer_over_frame_cap_rejected() {
 
 #[test]
 fn unknown_variant_index_rejected() {
-    // One past the last variant of each (`ScreenCastToken` and `LockBelieved`).
-    for idx in [15u8, 0x7F] {
+    // One past the last variant of each (`Restored` and `LockBelieved`).
+    for idx in [16u8, 0x7F] {
         let bytes = frame_bytes(PROTOCOL_VERSION, &[idx]);
         assert!(matches!(
             decode::<AgentMsg>(&bytes),

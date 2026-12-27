@@ -23,6 +23,8 @@ pub(crate) const MAX_PENDING: usize = 1024;
 pub(crate) enum Signal {
     Session(WireSessionChange),
     Tamper(TamperSignal),
+    /// The condition of this signal, sent earlier, has ended.
+    Restored(TamperSignal),
 }
 
 #[derive(Debug, Default)]
@@ -41,6 +43,7 @@ impl Pending {
                 .unwrap_or(0);
             let what = match self.queue.remove(victim) {
                 Some(Signal::Session(_)) => "session edge",
+                Some(Signal::Restored(_)) => "end of a tamper signal",
                 _ => "tamper signal",
             };
             self.dropped += 1;

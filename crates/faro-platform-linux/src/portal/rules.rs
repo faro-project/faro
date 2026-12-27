@@ -249,6 +249,10 @@ pub struct Rules {
     waited_before: Duration,
     /// `wayland_token_lost` was raised since the last answer.
     lost_reported: bool,
+    /// The same, since a share was last open.
+    lost: bool,
+    /// A share has been open.
+    shared: bool,
 }
 
 /// How long the dialog may wait, with a token held, before the token counts
@@ -277,6 +281,8 @@ impl Default for Rules {
             short_shares: 0,
             waited_before: Duration::ZERO,
             lost_reported: false,
+            lost: false,
+            shared: false,
         }
     }
 }
@@ -313,7 +319,17 @@ impl Rules {
         if !lost || std::mem::replace(&mut self.lost_reported, true) {
             return None;
         }
+        self.lost = true;
         Some(TamperSignal::WaylandTokenLost)
+    }
+
+    /// A share is open: whether to say that a lost one is back. After it was
+    /// reported lost, and at the first share, since the agent before this one
+    /// may have reported it (the service knows). The approval alone doesn't
+    /// count: what comes after it can still fail.
+    pub fn found_again(&mut self) -> Option<TamperSignal> {
+        let first = !std::mem::replace(&mut self.shared, true);
+        (std::mem::take(&mut self.lost) || first).then_some(TamperSignal::WaylandTokenLost)
     }
 
     /// Whether the person still has time to answer before anyone is told

@@ -1242,6 +1242,191 @@ async fn a_restart_of_the_service_gives_no_more_time() {
     s.dev.shutdown().await;
 }
 
+fn permission_off(permission: &str) -> TamperSignal {
+    TamperSignal::PermissionRevoked {
+        permission: permission.into(),
+        never_granted: false,
+    }
+}
+
+fn monitor_off() -> TamperSignal {
+    TamperSignal::CaptureFailing {
+        consecutive_failures: 3,
+        one_display: true,
+    }
+}
+
+impl Setup {
+    /// An agent of `account` says that something is off, or that it isn't.
+    fn says(&self, signal: TamperSignal, off: bool, account: &str) {
+        let account = Some(account.to_owned());
+        self.send(if off {
+            SourceEvent::Tamper { signal, account }
+        } else {
+            SourceEvent::Restored { signal, account }
+        });
+    }
+
+    /// The service stops, and starts again with nothing left in memory.
+    async fn restart(&mut self) {
+        self.dev.shutdown().await;
+        let permission = faro_service::screen_cast::PERMISSION;
+        let (source, tx, end) = scripted(permission, self.fails.clone(), self.asked.clone());
+        self.dev.start_with(quiet_classifier(), source);
+        (self.tx, self.end) = (tx, Some(end));
+        self.dev
+            .wait("running again", |st| st.phase == Phase::Running)
+            .await;
+    }
+}
+
+fn off_of(signal: TamperSignal, account: &str) -> EventBody {
+    EventBody::Tamper {
+        signal,
+        account: Some(account.to_owned()),
+    }
+}
+
+fn on_of(signal: TamperSignal, account: &str) -> EventBody {
+    EventBody::restored(&signal, Some(account.to_owned()))
+}
+
+/// What only an agent sees come back is passed on, once, for the account
+/// that was told of, and only when it was.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn back_on_is_said_only_of_what_was_reported() {
+    let mut s = setup_screen_cast().await;
+    let extension = || permission_off("gnome_shell_extension");
+    // A new agent says what it finds; nobody was told of any of it.
+    for signal in [
+        extension(),
+        permission_off("gnome_shell_extension_unavailable"),
+        permission_off("accessibility"),
+        monitor_off(),
+        TamperSignal::WaylandTokenLost,
+    ] {
+        s.says(signal, false, "alex");
+    }
+    settle().await;
+    advance(&s.dev, 2_000, |_| false).await;
+    assert_eq!(off_and_on(&s.w, &s.dev).await, []);
+
+    s.says(extension(), true, "alex");
+    s.says(monitor_off(), true, "alex");
+    s.dev.wait("both", |st| st.tamper_events == 2).await;
+    // Another account's agent, and another condition, end nothing.
+    s.says(extension(), false, "bea");
+    s.says(
+        permission_off("gnome_shell_extension_unavailable"),
+        false,
+        "alex",
+    );
+    settle().await;
+    advance(&s.dev, 61_000, |_| false).await;
+    let mut told = vec![off_of(extension(), "alex"), off_of(monitor_off(), "alex")];
+    assert_eq!(off_and_on(&s.w, &s.dev).await, told);
+
+    s.says(monitor_off(), false, "alex");
+    s.says(monitor_off(), false, "alex");
+    settle().await;
+    told.push(on_of(monitor_off(), "alex"));
+    assert_eq!(off_and_on(&s.w, &s.dev).await, told);
+    assert!(!told.contains(&on_of(extension(), "alex")));
+    s.dev.shutdown().await;
+}
+
+/// The last word allies get is the true one, however fast it comes and goes,
+/// and it doesn't become one event for every change.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn what_comes_and_goes_ends_with_the_truth() {
+    let mut s = setup_screen_cast().await;
+    let extension = || permission_off("gnome_shell_extension");
+    for _ in 0..5 {
+        s.says(extension(), true, "alex");
+        s.says(extension(), false, "alex");
+    }
+    s.says(extension(), true, "alex");
+    s.dev.wait("off", |st| st.tamper_events == 1).await;
+    settle().await;
+    advance(&s.dev, 61_000, |_| false).await;
+    let off = || off_of(extension(), "alex");
+    let on = || on_of(extension(), "alex");
+    assert_eq!(off_and_on(&s.w, &s.dev).await, [off()], "still off");
+
+    // Off and on again, both within the time a repeat is left out in.
+    s.says(extension(), true, "alex");
+    s.dev.wait("off again", |st| st.tamper_events == 2).await;
+    s.says(extension(), false, "alex");
+    settle().await;
+    advance(&s.dev, 30_000, |_| false).await;
+    assert_eq!(off_and_on(&s.w, &s.dev).await, [off(), off()], "not yet");
+    advance(&s.dev, 31_000, |_| false).await;
+    settle().await;
+    assert_eq!(off_and_on(&s.w, &s.dev).await, [off(), off(), on()]);
+    // And off at once: no longer a repeat.
+    s.says(extension(), true, "alex");
+    s.dev
+        .wait("off once more", |st| st.tamper_events == 3)
+        .await;
+    assert_eq!(off_and_on(&s.w, &s.dev).await, [off(), off(), on(), off()]);
+    s.dev.shutdown().await;
+}
+
+/// The agent that reported it is gone, and so is the service that heard it:
+/// the next agent finds the extension on, and the alert is cleared.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_condition_outlives_the_agent_and_the_service() {
+    let mut s = setup_screen_cast().await;
+    let extension = || permission_off("gnome_shell_extension");
+    s.says(extension(), true, "alex");
+    s.says(TamperSignal::WaylandTokenLost, true, "alex");
+    s.dev.wait("both", |st| st.tamper_events == 2).await;
+    // Seen on again, too soon to be said.
+    s.says(extension(), false, "alex");
+    settle().await;
+    s.restart().await;
+    s.log_in("logind:9", "alex").await;
+    advance(&s.dev, 2_000, |_| false).await;
+    s.says(TamperSignal::WaylandTokenLost, false, "alex");
+    settle().await;
+    advance(&s.dev, 2_000, |_| false).await;
+    assert_eq!(
+        off_and_on(&s.w, &s.dev).await,
+        [
+            off_of(extension(), "alex"),
+            off_of(TamperSignal::WaylandTokenLost, "alex"),
+            on_of(extension(), "alex"),
+            on_of(TamperSignal::WaylandTokenLost, "alex"),
+        ]
+    );
+    // Said, so forgotten.
+    s.restart().await;
+    s.log_in("logind:10", "alex").await;
+    s.says(extension(), false, "alex");
+    settle().await;
+    assert_eq!(off_and_on(&s.w, &s.dev).await.len(), 4);
+    s.dev.shutdown().await;
+}
+
+/// A lost share is made up for by a session that needs none and is captured.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_capture_that_needs_no_share_ends_a_lost_one() {
+    let mut s = setup_screen_cast().await;
+    let lost = || TamperSignal::WaylandTokenLost;
+    s.says(lost(), true, "alex");
+    s.dev.wait("lost", |st| st.tamper_events == 1).await;
+    s.new_agent().await;
+    s.permission(PermissionState::NotRequired).await;
+    advance(&s.dev, 61_000, |_| false).await;
+    s.capture().await;
+    settle().await;
+    assert_eq!(
+        off_and_on(&s.w, &s.dev).await,
+        [off_of(lost(), "alex"), on_of(lost(), "alex")]
+    );
+    s.dev.shutdown().await;
+}
+
 /// #255: an agent killed again and again (each time it comes back within
 /// seconds, so no absence is long enough to report) is urgent
 /// `agent_killed_repeatedly` once the kill-loop threshold is reached, once.

@@ -769,6 +769,12 @@ impl TamperSignals for WinTamper {
         out.extend(self.displays.take_signals());
         out
     }
+
+    /// Only a display that can be captured again: the other signals are
+    /// moments, or the service's to end.
+    fn poll_restored(&mut self) -> Vec<TamperSignal> {
+        self.displays.take_restored()
+    }
 }
 
 #[cfg(test)]

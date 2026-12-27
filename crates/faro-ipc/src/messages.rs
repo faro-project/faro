@@ -111,6 +111,14 @@ pub enum AgentMsg {
     /// never logged, on either side. At most
     /// [`MAX_SCREEN_CAST_TOKEN`] bytes, with no control characters.
     ScreenCastToken { token: Option<String> },
+    /// The condition of this signal, which an agent of the account sent as
+    /// [`AgentMsg::Tamper`] earlier, has ended: GNOME's extension is on again,
+    /// a monitor can be seen again (PROTOCOL.md §3.7). Only the fields that
+    /// name the condition count. An agent doesn't know what the one before it
+    /// sent, so it may say this of a condition nobody reported. The service
+    /// passes it on only when one was, and takes only a few
+    /// (`faro_service::source::agent_tamper`).
+    Restored(#[serde(with = "compat::tamper_signal")] TamperSignal),
 }
 
 /// Messages the service sends to the agent.
@@ -365,6 +373,7 @@ impl AgentMsg {
             AgentMsg::BlockScreenShown => "BlockScreenShown",
             AgentMsg::BlockScreenWentBack => "BlockScreenWentBack",
             AgentMsg::ScreenCastToken { .. } => "ScreenCastToken",
+            AgentMsg::Restored(_) => "Restored",
         }
     }
 
@@ -984,6 +993,10 @@ mod tests {
             });
             assert_eq!(postcard::to_allocvec(&failing).unwrap(), vec![7, index, 3]);
         }
+        assert_eq!(
+            postcard::to_allocvec(&AgentMsg::Restored(TamperSignal::WaylandTokenLost)).unwrap(),
+            vec![15, 4]
+        );
     }
 
     #[test]
