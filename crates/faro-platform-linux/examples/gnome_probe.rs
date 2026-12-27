@@ -144,6 +144,11 @@ mod probe {
             for signal in tamper.poll() {
                 println!("  tamper signal: {signal:?}");
             }
+            for signal in tamper.poll_restored() {
+                if let faro_platform::TamperSignal::PermissionRevoked { permission, .. } = signal {
+                    println!("  back on: {permission}");
+                }
+            }
         }
         Ok(())
     }

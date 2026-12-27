@@ -182,6 +182,7 @@ unknown_token)
     frames 10 "approved again: the screen is captured"
     [ "$(grep -c 'tamper WaylandTokenLost' "$standin")" = 1 ] || bad "reported once"
     ok "reported once"
+    says "$standin" "over WaylandTokenLost" 5 "and said to be over"
     ;;
 docked)
     use 0
@@ -223,6 +224,7 @@ left_out)
     mark
     frames 5 "a monitor is captured"
     both 10 "both monitors are captured"
+    says "$standin" "over CaptureFailing" 10 "none is missing any more, and that is said"
     ;;
 plugged)
     use 0

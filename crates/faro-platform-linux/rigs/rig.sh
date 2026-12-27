@@ -18,7 +18,8 @@
 # xdg-desktop-portal-gnome pipewire wireplumber at-spi2-core python3-pyatspi;
 # gjs, for GNOME's notifications (gnome-share.sh);
 # and zenity, for a window to look at (faro-service's tests/linux_session.rs
-# and the example in docs/DEVELOPMENT.md open one).
+# and the example in docs/DEVELOPMENT.md open one); weston and
+# x11-xserver-utils, for that test alone.
 #
 # It all happens in sandbox.sh: read that first. Settings besides its own:
 #   RIG_FILES       more files to copy into $R (the user can't read root's)

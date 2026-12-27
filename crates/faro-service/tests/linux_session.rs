@@ -35,6 +35,7 @@ mod login1;
 
 use e2e_support::*;
 use faro_proto::body::{EventBody, TamperSignal};
+use faro_proto::report::DailyReport;
 use faro_proto::EventKind;
 use futures_util::StreamExt as _;
 use login1::{FakeLogind, Session};
@@ -62,6 +63,11 @@ const FALSE_LOCK: Duration = Duration::from_secs(13 * 60);
 /// An absence is reported after 90 s; the rest is for noticing it, sealing
 /// the event and uploading it.
 const ABSENT: Duration = Duration::from_secs(120);
+/// A monitor is reported after three captures without it, of which the first
+/// may have been on its way.
+const FOUR_CAPTURES: Duration = Duration::from_secs(4 * 280);
+/// "Back on" waits until what it ends is a minute old.
+const BACK_ON: Duration = Duration::from_secs(90);
 /// How long logind still lists a session whose desktop is gone, here: more
 /// than the ten seconds after which the agent reports that GNOME's
 /// extension is off, and the service that an agent left.
@@ -72,6 +78,21 @@ enum Desktop {
     X11,
     Kwin,
     Gnome,
+    /// Weston, with the name of another compositor at logind: a Wayland
+    /// desktop that Faro has no way to capture.
+    Hyprland,
+}
+
+impl Desktop {
+    /// As allies and `faro-service status` name it.
+    fn words(self) -> &'static str {
+        match self {
+            Desktop::X11 => "X11",
+            Desktop::Kwin => "KDE on Wayland",
+            Desktop::Gnome => "GNOME on Wayland",
+            Desktop::Hyprland => "Hyprland on Wayland",
+        }
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -90,6 +111,56 @@ async fn kwin() {
 #[ignore = "run by tests/linux_session.sh"]
 async fn gnome() {
     the_service_watches_a_session(Desktop::Gnome).await;
+}
+
+/// A desktop Faro can't see: allies are told so, once, and hear nothing of the
+/// captures that go on failing. The next login is to one that it can, which
+/// ends it, and the report says which was which.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "run by tests/linux_session.sh"]
+async fn hyprland() {
+    let mut rig = Rig::here(Desktop::Hyprland);
+    let _bus = rig.start_system_bus();
+    let address = format!("unix:path={SYSTEM_BUS}");
+    let logind = FakeLogind::start(&address).await;
+    let _systemd = Systemd::start(&address).await;
+    let w = World::new().await;
+    let _clock = keep_time(&w);
+    let (mut service, dev) = rig.enroll(&w).await;
+
+    step("someone logs in to a desktop that can't be captured");
+    let mut session = rig.log_in(&logind).await;
+    let first = rig.agent_after(0, SOON).await;
+    rig.assert_is_the_accounts(first);
+    let mut told = vec![format!("off: unsupported_desktop Hyprland ({})", rig.user)];
+    w.until_told(&dev, &told, SOON).await;
+    until("the status says which", SOON, || rig.status_names_it()).await;
+
+    step("captures go on failing, more than are ever reported, and nothing is added");
+    until("captures fail", 5 * NEXT_CAPTURE, || rig.failures() >= 5).await;
+    assert_eq!(rig.captures(), 0);
+    assert_eq!(rig.agent(), Some(first), "the same agent all along");
+    assert_eq!(w.told(&dev).await, told, "one cause, one signal");
+
+    step("they log out, and in to an X11 desktop, which can be seen");
+    logind.log_out(rig.session).await;
+    rig.end_desktop(&mut session).await;
+    rig.assert_ended_quietly(first, &w, &dev, &told).await;
+    (rig.desktop, rig.session) = (Desktop::X11, "c2");
+    let mut session = rig.log_in(&logind).await;
+    rig.agent_after(first, SOON).await;
+    told.push(format!("back: unsupported_desktop ({})", rig.user));
+    w.until_told(&dev, &told, NEXT_CAPTURE).await;
+    until("the status counts it", SOON, || rig.captures() > 0).await;
+
+    service.stop();
+    let mut service = rig.start_service();
+    let report = w.report(&dev, SOON).await;
+    let kinds = kinds(&report, &rig.user);
+    assert_eq!(kinds, [Desktop::Hyprland.words(), Desktop::X11.words()]);
+    logind.log_out(rig.session).await;
+    rig.end_desktop(&mut session).await;
+    service.stop();
 }
 
 /// One command of the member's makes logind say "locked" while they work.
@@ -265,9 +336,11 @@ async fn the_service_watches_a_session(desktop: Desktop) {
     }
     let report = w.report(&dev, SOON).await;
     assert!(report.counts.low >= 1, "the title: {:?}", report.counts);
-    let apps = report.top_apps.expect("shared");
+    let apps = report.top_apps.as_ref().expect("shared");
     assert!(apps.iter().any(|a| a.name == "zenity"), "{apps:?}");
     assert_eq!(report.health.agent_restarts, 1);
+    assert_eq!(kinds(&report, &rig.user), [desktop.words()]);
+    assert!(rig.status_names_it());
     assert_eq!(w.tampers(&dev).await, [], "stopping is no tamper");
 
     step("the service is killed; the next one replaces the agent it left");
@@ -289,10 +362,8 @@ async fn the_service_watches_a_session(desktop: Desktop) {
     step("the agent's file can't be run; the allies hear of it");
     run(Command::new("chmod").args(["0644", AGENT]));
     signal(fourth, libc::SIGKILL);
-    let user = rig.user.clone();
-    let unmonitored = TamperSignal::UnmonitoredUserSession { user };
-    w.until_tampers(&dev, std::slice::from_ref(&unmonitored), ABSENT)
-        .await;
+    let mut told = vec![format!("off: unmonitored_user_session {}", rig.user)];
+    w.until_told(&dev, &told, ABSENT).await;
     run(Command::new("chmod").args(["0755", AGENT]));
     let fifth = rig.agent_after(fourth, SOON).await;
     let before = rig.captures();
@@ -301,11 +372,17 @@ async fn the_service_watches_a_session(desktop: Desktop) {
     })
     .await;
 
+    match desktop {
+        Desktop::X11 => a_monitor_is_lost_and_back(&rig, &w, &dev, &mut told).await,
+        Desktop::Gnome => the_extension_is_off_and_on(&rig, &w, &dev, &mut told).await,
+        // KWin's virtual screens can't be taken away.
+        Desktop::Kwin | Desktop::Hyprland => {}
+    }
+
     step("they log out; the agent stops, and nobody is alarmed");
     logind.log_out(rig.session).await;
     rig.end_desktop(&mut session).await;
-    rig.assert_ended_quietly(fifth, &w, &dev, &unmonitored)
-        .await;
+    rig.assert_ended_quietly(fifth, &w, &dev, &told).await;
 
     step("they log in again; the screen is shared with no question");
     rig.session = "c2";
@@ -319,6 +396,10 @@ async fn the_service_watches_a_session(desktop: Desktop) {
     .await;
     if desktop == Desktop::Gnome {
         rig.python("act.py", &["none", "3"]).await;
+        // It is on in the new session, and the new agent, which knows
+        // nothing of the time before, says so.
+        told.push(back_on(&rig));
+        w.until_told(&dev, &told, SOON).await;
     }
 
     step("they log out, and the desktop is gone well before logind says so");
@@ -326,9 +407,74 @@ async fn the_service_watches_a_session(desktop: Desktop) {
     tokio::time::sleep(LOGIND_LATE).await;
     logind.log_out(rig.session).await;
     // The agent that saw it, or one started in the meantime.
-    rig.assert_ended_quietly(sixth, &w, &dev, &unmonitored)
-        .await;
+    rig.assert_ended_quietly(sixth, &w, &dev, &told).await;
     service.stop();
+}
+
+/// More monitors than are ever captured (`x11::monitors::MAX_MONITORS`), of
+/// which one is so not seen. The screen is made narrower than the root window,
+/// and strips of the rest are called monitors.
+async fn a_monitor_is_lost_and_back(rig: &Rig, w: &World, dev: &Device, told: &mut Vec<String>) {
+    step("one monitor of several can't be seen; the allies hear that it is one");
+    let xrandr = |args: &str| {
+        let all: Vec<&str> = std::iter::once("xrandr").chain(args.split(' ')).collect();
+        let done = rig.as_the_user(&all).0.wait().unwrap();
+        assert!(done.success(), "{args}: see user.log");
+    };
+    xrandr("--newmode FARO 60 1000 1010 1020 1030 720 730 740 750");
+    xrandr("--addmode screen FARO");
+    xrandr("--fb 1280x720 --output screen --mode FARO");
+    for i in 0..16 {
+        let y = i * 44;
+        xrandr(&format!("--setmonitor FARO-{i} 280/70x40/10+1000+{y} none"));
+    }
+    told.push(format!("off: capture_failing one_display ({})", rig.user));
+    w.until_told(dev, told, FOUR_CAPTURES).await;
+
+    step("it is gone, and all that is there is seen");
+    xrandr("--delmonitor FARO-15");
+    told.push(format!("back: capture_failing one_display ({})", rig.user));
+    w.until_told(dev, told, BACK_ON + NEXT_CAPTURE).await;
+}
+
+/// Off and on again; and off, to be on again in the next session.
+async fn the_extension_is_off_and_on(rig: &Rig, w: &World, dev: &Device, told: &mut Vec<String>) {
+    let off = format!(
+        "off: permission_revoked gnome_shell_extension ({})",
+        rig.user
+    );
+    step("the member turns Faro's extension off; the allies hear of it");
+    rig.extension("DisableExtension");
+    told.push(off.clone());
+    w.until_told(dev, told, SOON).await;
+    step("and on, which they hear of too");
+    rig.extension("EnableExtension");
+    told.push(back_on(rig));
+    w.until_told(dev, told, BACK_ON).await;
+    step("and off again");
+    rig.extension("DisableExtension");
+    told.push(off);
+    w.until_told(dev, told, SOON).await;
+}
+
+fn back_on(rig: &Rig) -> String {
+    format!(
+        "back: permission_revoked gnome_shell_extension ({})",
+        rig.user
+    )
+}
+
+/// The kinds of session the ally reads that `user` was in, in their order.
+fn kinds(report: &DailyReport, user: &str) -> Vec<String> {
+    let mut kinds: Vec<String> = report
+        .timeline
+        .iter()
+        .filter(|t| t.account.as_deref() == Some(user))
+        .filter_map(|t| t.session.as_ref())
+        .map(ToString::to_string)
+        .collect();
+    kinds.dedup();
+    kinds
 }
 
 // ----- the computer -------------------------------------------------------
@@ -384,6 +530,11 @@ impl Rig {
                   heartbeat_secs = 60\n[member_settings]\ncapture_mean_secs = 30\n\
                   urgency = { low = \"none\", medium = \"urgent\", high = \"urgent\" }\n\
                   share_top_apps = true\n";
+        let config = match self.desktop {
+            // Where every capture fails, the second is reported, if any is.
+            Desktop::Hyprland => format!("{config}[capture]\ncapture_failure_threshold = 2\n"),
+            _ => config.to_owned(),
+        };
         std::fs::write("/etc/faro/service.toml", config).unwrap();
         install_a_domain_list();
         let service = self.start_service();
@@ -483,6 +634,7 @@ impl Rig {
             Desktop::X11 => "Xorg",
             Desktop::Kwin => "kwin_wayland",
             Desktop::Gnome => "gnome-shell",
+            Desktop::Hyprland => "weston",
         };
         let before = running();
         assert!(before.iter().any(|n| n == server), "{before:?}");
@@ -498,15 +650,9 @@ impl Rig {
     }
 
     /// The session is over: so is its agent, `last` or a later one, with
-    /// its helpers, and the allies hear no more than the one thing they had
-    /// heard `before`.
-    async fn assert_ended_quietly(
-        &self,
-        last: u32,
-        w: &World,
-        dev: &Device,
-        before: &TamperSignal,
-    ) {
+    /// its helpers, and the allies hear no more than what they had heard
+    /// `before`.
+    async fn assert_ended_quietly(&self, last: u32, w: &World, dev: &Device, before: &[String]) {
         until("the agent stops", SOON, || {
             !is_running(last) && agents().is_empty()
         })
@@ -520,8 +666,7 @@ impl Rig {
         })
         .await;
         tokio::time::sleep(ABSENT).await;
-        let tampers = w.tampers(dev).await;
-        assert_eq!(tampers, std::slice::from_ref(before), "no more than before");
+        assert_eq!(w.told(dev).await, before, "no more than before");
         let left = pids(&self.scope());
         assert!(left.is_empty(), "the agent's helpers too: {left:?}");
     }
@@ -544,6 +689,7 @@ impl Rig {
             Desktop::X11 => ("xfce", "x11"),
             Desktop::Kwin => ("plasma", "wayland"),
             Desktop::Gnome => ("gnome", "wayland"),
+            Desktop::Hyprland => ("Hyprland", "wayland"),
         };
         let mut c = Command::new("setpriv");
         c.args(["--reuid", &self.user, "--regid", &self.gid.to_string()]);
@@ -553,6 +699,7 @@ impl Rig {
             Desktop::X11 => "xvfb",
             Desktop::Kwin => "kwin",
             Desktop::Gnome => "gnome",
+            Desktop::Hyprland => "weston",
         });
         c.args(["sleep", "infinity"]);
         let home = run(Command::new("getent").args(["passwd", &self.user]));
@@ -600,6 +747,34 @@ impl Rig {
         assert!(status.unwrap().success(), "{all:?}: see user.log");
     }
 
+    /// The member switches Faro's extension, at the shell itself.
+    fn extension(&self, method: &str) {
+        let method = format!("org.gnome.Shell.Extensions.{method}");
+        let done = self
+            .as_the_user(&[
+                "gdbus",
+                "call",
+                "--session",
+                "--dest",
+                "org.gnome.Shell",
+                "--object-path",
+                "/org/gnome/Shell",
+                "--method",
+                &method,
+                "faro@faro-project.org",
+            ])
+            .0
+            .wait();
+        assert!(done.unwrap().success(), "{method}: see user.log");
+    }
+
+    /// `faro-service status` says beside the account which desktop it is.
+    fn status_names_it(&self) -> bool {
+        let out = Command::new(SERVICE).arg("status").output().unwrap();
+        let line = format!("{}: {}, at the screen", self.user, self.desktop.words());
+        String::from_utf8_lossy(&out.stdout).contains(&line)
+    }
+
     /// `faro-service status --json`, once the service answers.
     fn status(&self) -> Option<serde_json::Value> {
         let mut c = Command::new(SERVICE);
@@ -612,6 +787,13 @@ impl Rig {
     fn captures(&self) -> u64 {
         self.status()
             .and_then(|s| s["service"]["health"]["captures"].as_u64())
+            .unwrap_or(0)
+    }
+
+    /// Captures that failed.
+    fn failures(&self) -> u64 {
+        self.status()
+            .and_then(|s| s["service"]["health"]["capture_failures"].as_u64())
             .unwrap_or(0)
     }
 
@@ -963,14 +1145,57 @@ impl World {
         .collect()
     }
 
-    async fn until_tampers(&self, dev: &Device, wanted: &[TamperSignal], wait: Duration) {
+    /// What went off and came back, in a line each, with the account it was
+    /// said of.
+    async fn told(&self, dev: &Device) -> Vec<String> {
+        let mut out = Vec::new();
+        for b in self.bodies(dev).await {
+            let (what, account) = match b {
+                EventBody::Tamper { signal, account } => {
+                    let what = format!("off: {}", signal.name());
+                    let more = match signal {
+                        TamperSignal::PermissionRevoked { permission, .. } => permission,
+                        TamperSignal::UnsupportedDesktop { desktop } => desktop,
+                        TamperSignal::UnmonitoredUserSession { user } => {
+                            // It names the account itself.
+                            out.push(format!("{what} {user}"));
+                            continue;
+                        }
+                        TamperSignal::CaptureFailing {
+                            one_display: true, ..
+                        } => "one_display".to_owned(),
+                        _ => String::new(),
+                    };
+                    (format!("{what} {more}"), account)
+                }
+                EventBody::Restored {
+                    signal,
+                    permission,
+                    one_display,
+                    account,
+                } => {
+                    let one = one_display.then(|| "one_display".to_owned());
+                    let more = permission.or(one).unwrap_or_default();
+                    (format!("back: {signal} {more}"), account)
+                }
+                _ => continue,
+            };
+            let account = account.unwrap_or_else(|| "no account".to_owned());
+            out.push(format!("{} ({account})", what.trim_end()));
+        }
+        out
+    }
+
+    /// Until the ally has been told all of `wanted`, and nothing else.
+    async fn until_told(&self, dev: &Device, wanted: &[String], wait: Duration) {
         let start = Instant::now();
         loop {
-            let now = self.tampers(dev).await;
+            let now = self.told(dev).await;
             if now == wanted {
                 return;
             }
-            assert!(now.is_empty() && start.elapsed() < wait, "{now:?}");
+            let so_far = wanted.starts_with(&now);
+            assert!(so_far && start.elapsed() < wait, "{now:?}");
             tokio::time::sleep(Duration::from_secs(1)).await;
         }
     }

@@ -112,9 +112,11 @@ switched)
     says "$OFF" 15 "switched off: reported"
     mark; extension EnableExtension
     says "app zenity" 5 "switched on by the member: known again"
+    says "back on: gnome_shell_extension" 5 "and said to be back on"
     mark; extension DisableExtension
     sleep 5; extension EnableExtension; sleep 12
     never "$OFF" "off for five seconds: not reported"
+    never "back on" "nor said to be back on"
     ;;
 lock)
     window

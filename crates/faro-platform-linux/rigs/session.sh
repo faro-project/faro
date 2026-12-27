@@ -5,7 +5,7 @@
 # desktop with it: when the command is done, or when it is told to
 # (SIGTERM), which is a logout.
 #
-#   session.sh xvfb|kwin|gnome COMMAND [ARGS...]
+#   session.sh xvfb|kwin|gnome|weston COMMAND [ARGS...]
 #
 # Like a real login it has its runtime directory at /run/user/<uid>, the
 # session bus at `bus` in it, and a user manager to ask for the display
@@ -139,6 +139,16 @@ gnome)
     bash "$R/portal.sh" & export PORTAL_PID=$!
     sleep 2
     publish LANG=C.UTF-8 WAYLAND_DISPLAY=wayland-0 XDG_CURRENT_DESKTOP=GNOME
+    ;;
+weston)
+    # A Wayland desktop Faro has no way to capture. The one at logind gives it
+    # its name.
+    export XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=weston XDG_SESSION_DESKTOP=weston
+    weston --backend=headless --no-config --idle-time=0 --socket=wayland-0 > "$L/shell.log" 2>&1 &
+    export SHELL_PID=$!
+    until_there "$XDG_RUNTIME_DIR/wayland-0" || die "no Weston" shell
+    export WAYLAND_DISPLAY=wayland-0
+    publish LANG=C.UTF-8 WAYLAND_DISPLAY=wayland-0
     ;;
 *) echo "session.sh: no desktop called $desktop" >&2; exit 2 ;;
 esac

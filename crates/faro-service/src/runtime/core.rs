@@ -147,7 +147,7 @@ fn signal_key(sig: &TamperSignal, account: &Option<String>) -> SignalKey {
 /// The conditions that begin when an agent says so, under the names they
 /// are remembered by for an account ([`SeenPermissions::conditions`]) from
 /// when they are reported until they are over.
-const AGENT_CONDITIONS: [(&str, fn() -> TamperSignal); 6] = [
+const AGENT_CONDITIONS: [Condition; 6] = [
     ("accessibility", || permission_off("accessibility")),
     ("gnome_shell_extension", || {
         permission_off("gnome_shell_extension")
@@ -168,6 +168,9 @@ const AGENT_CONDITIONS: [(&str, fn() -> TamperSignal); 6] = [
 ];
 
 const UNSUPPORTED_DESKTOP: &str = "unsupported_desktop";
+
+/// A condition's name, and the signal that says it holds.
+type Condition = (&'static str, fn() -> TamperSignal);
 
 fn permission_off(permission: &str) -> TamperSignal {
     TamperSignal::PermissionRevoked {
