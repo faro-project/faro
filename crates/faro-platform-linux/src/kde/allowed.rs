@@ -104,7 +104,9 @@ pub const PERMISSION: &str = "kwin_screenshot";
 const MAX_BYTES: u64 = 16 * 1024 * 1024;
 
 /// How much the folders that are still to be looked at may take, in bytes, for
-/// each folder the search begins with: tens of thousands of them.
+/// each folder the search begins with. That is about 150,000 folders with
+/// short names, and a couple of thousand with paths near the longest there
+/// can be.
 const MAX_WAITING: usize = 16 * 1024 * 1024;
 
 /// Where the system's desktop files are: the directories every KDE session
@@ -1046,6 +1048,29 @@ mod tests {
         let mut files = home.files.clone();
         files.members.push(home.dir.path().join("own2"));
         assert_eq!(files.in_the_way(), Some(InTheWay::AnotherEntry));
+    }
+
+    #[test]
+    fn a_search_forgets_the_folders_it_has_looked_at() {
+        let home = Home::new();
+        let mut deep = home.dir.path().join("own/kde");
+        while deep.as_os_str().len() < 3_500 {
+            deep.push("d".repeat(240));
+        }
+        // Two lots of folders that together are over the limit, and each
+        // alone is under it. The second is four folders further down, so the
+        // first is looked at and forgotten before the second is found.
+        for under in ["a", "b/c/d/e"] {
+            for n in 0..1_500 {
+                std::fs::create_dir_all(deep.join(under).join(format!("{n:0>240}"))).unwrap();
+            }
+        }
+        assert_eq!(home.files.in_the_way(), None);
+        // Side by side they are too many at one time.
+        for n in 0..1_500 {
+            std::fs::create_dir_all(deep.join("f").join(format!("{n:0>240}"))).unwrap();
+        }
+        assert_eq!(home.files.in_the_way(), Some(InTheWay::Endless));
     }
 
     #[test]
