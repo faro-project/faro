@@ -49,6 +49,8 @@
 #                   KWIN_ENV=KWIN_COMPOSE=Q, and KWin then gives no pictures
 #   KWIN_ENV        kwin: VAR=VALUE words for it alone, e.g.
 #                   KWIN_SCREENSHOT_NO_PERMISSION_CHECKS=1
+#   KWIN_HOME       kwin, 1: started in the user's folder, as a session does
+#                   it, and not in /
 #   KDE_PORTAL      1: PipeWire and KDE's portal too. Its dialog needs a QML
 #                   module of plasma-workspace: KDE_QML names a folder with it.
 #                   With that alone (Ubuntu's 5.27, without the rest of
@@ -167,6 +169,6 @@ home=$(getent passwd "$RIG_USER" | cut -d: -f6)
     LOGNAME="$RIG_USER" SHELL=/bin/bash R="$R" RIG_PYTHON="$RIG_PYTHON" \
     RIG_SCREEN="${RIG_SCREEN:-}" GNOME_MONITORS="${GNOME_MONITORS:-1280x720}" \
     KWIN_ARGS="${KWIN_ARGS:---width 1280 --height 720 --output-count 2}" \
-    KWIN_ENV="${KWIN_ENV:-}" KDE_PORTAL="${KDE_PORTAL:-}" KDE_LOCK="${KDE_LOCK:-}" \
+    KWIN_ENV="${KWIN_ENV:-}" KWIN_HOME="${KWIN_HOME:-}" KDE_PORTAL="${KDE_PORTAL:-}" KDE_LOCK="${KDE_LOCK:-}" \
     KDE_XWAYLAND="${KDE_XWAYLAND:-}" KDE_NESTED="${KDE_NESTED:-}" KDE_WRAPPER="${KDE_WRAPPER:-}" \
     "${keep[@]}" bash "$RIGS/session.sh" "$desktop" "$@" )

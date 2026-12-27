@@ -11,7 +11,7 @@
 # xwayland, xterm, x11-utils and zenity.
 set -u
 RIGS=$(cd "$(dirname "$0")" && pwd)
-PARTS=(screens replaced shadowed reworded impostor unloaded gone xwayland)
+PARTS=(screens replaced shadowed reworded linked impostor unloaded gone xwayland)
 if [ "${1:-}" != --inside ]; then
     [ "$(id -u)" = 0 ] || { echo "kde-capture.sh: needs root" >&2; exit 1; }
     probe=$(realpath -e "${BUILT:-$RIGS/../../../target/debug}/examples/kde_probe") || exit 1
@@ -32,6 +32,7 @@ done' \
         RIG_FILES="$RIGS/kde-capture.sh $probe ${RIG_FILES:-}" \
         KWIN_ARGS="--width 1280 --height 720 --output-count $([ "$part" = screens ] && echo 4 || echo 2)" \
         KDE_XWAYLAND=$([ "$part" = xwayland ] && echo 1) \
+        KWIN_HOME=$([ "$part" = linked ] && echo 1) \
         RIG_LOG=$RIGS/../../../target/kde-capture/$part \
             "$RIGS/rig.sh" kwin bash /tmp/faro-rig/kde-capture.sh --inside "$part" || failed+=("$part")
     done
@@ -158,6 +159,50 @@ reworded)
             has "$how: it is reported" "tamper.*kwin_screenshot"
         fi
     done
+    ;;
+linked)
+    # KWin runs in the member's folder, as in a session. A link there by the
+    # name of a system's program makes the system's entry one for the probe,
+    # with no desktop file of the member's.
+    look() { "$probe" --repeat 4 --interval 1 --kwin-again 1 > "$R/out" 2>&1; }
+    kbuildsycoca5 > /dev/null 2>&1
+    look
+    has "without a link KWin gives the screen" "2 frame(s) from KWin"
+    # Of two entries for one program KWin takes either, by an order that KDE
+    # makes anew with its cache.
+    for name in zenity kcmshell5; do
+        ln -s "$probe" "$HOME/$name"
+        for _ in $(seq 12); do
+            look
+            grep -q "it refuses this program" "$R/out" && break
+            echo "$name: KWin took the package's entry, once more"
+            kbuildsycoca5 --noincremental > /dev/null 2>&1
+        done
+        has "~/$name: KWin refuses" "it refuses this program"
+        has "~/$name: it is reported" "tamper.*kwin_screenshot"
+        rm "$HOME/$name"
+        look
+        has "~/$name: it is over without the link" "2 frame(s) from KWin"
+        hasnt "~/$name: and no longer reported" "tamper:"
+    done
+    [ -z "$(find "$HOME" -name '*.desktop')" ] && ok "all without a desktop file of the member's" ||
+        no "all without a desktop file of the member's"
+    # So much to look through that it takes more than a minute counts too: 300
+    # links to one file, which cost the member nothing, where KDE doesn't look.
+    # KWin refuses for a menu without programs, which Faro doesn't know of.
+    exports=$HOME/.local/share/flatpak/exports/share/applications
+    mkdir -p "$exports" "$HOME/.config/menus"
+    printf '<Menu><Name>Applications</Name></Menu>\n' > "$HOME/.config/menus/${XDG_MENU_PREFIX:-}applications.menu"
+    kbuildsycoca5 > /dev/null 2>&1
+    look
+    has "a menu without programs: KWin refuses" "it refuses this program"
+    hasnt "and it is only logged, as documented" "tamper.*kwin_screenshot"
+    yes 'Exec=\qa' | head -c 16000000 > "$HOME/junk"
+    for n in $(seq 300); do ln -s "$HOME/junk" "$exports/$n.desktop"; done
+    "$probe" --repeat 150 --interval 1 --kwin-again 1 > "$R/out" 2>&1 & pid=$!
+    if wait_for "tamper.*kwin_screenshot" 150; then ok "with more than can be looked through it is reported"
+    else no "with more than can be looked through it is reported"; cat "$R/out"; fi
+    kill $pid; wait $pid 2> /dev/null
     ;;
 impostor)
     # KWin goes, and a program takes its name on the bus: one of the system's

@@ -105,7 +105,7 @@ kwin)
     # KWin makes wayland-0 itself, but its wrapper does where that starts it.
     program=kwin_wayland
     [ "${KDE_WRAPPER:-0}" = 1 ] && program=kwin_wayland_wrapper
-    env ${KWIN_ENV:-} $program $backend $KWIN_ARGS --no-global-shortcuts \
+    env ${KWIN_HOME:+"--chdir=$HOME"} ${KWIN_ENV:-} $program $backend $KWIN_ARGS --no-global-shortcuts \
         --socket wayland-0 > "$L/shell.log" 2>&1 &
     export SHELL_PID=$!
     until_there "$XDG_RUNTIME_DIR/wayland-0" || die "no KWin" shell
