@@ -75,7 +75,9 @@
     }
 
     // Whether the window could be seen now, were nothing in front of it.
-    // Panels, notifications and the desktop's own parts don't count.
+    // Panels, notifications and the desktop's own parts don't count. An
+    // X11 or layer-shell window calls itself one, so one that does is missed
+    // (docs/LINUX.md 8.1).
     function shows(w) {
         if (w.specialWindow || w.minimized || w.hidden || w.deleted) {
             return false;

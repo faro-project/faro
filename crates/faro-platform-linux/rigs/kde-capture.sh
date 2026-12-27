@@ -11,7 +11,7 @@
 # xwayland, xterm, x11-utils and zenity.
 set -u
 RIGS=$(cd "$(dirname "$0")" && pwd)
-PARTS=(screens replaced shadowed impostor unloaded xwayland)
+PARTS=(screens replaced shadowed reworded impostor unloaded gone xwayland)
 if [ "${1:-}" != --inside ]; then
     [ "$(id -u)" = 0 ] || { echo "kde-capture.sh: needs root" >&2; exit 1; }
     probe=$(realpath -e "${BUILT:-$RIGS/../../../target/debug}/examples/kde_probe") || exit 1
@@ -92,6 +92,35 @@ shadowed)
     wait $pid
     [ "$(grep -c "tamper.*kwin_screenshot" "$R/out")" = 1 ] && ok "once" || no "once"
     ;;
+reworded)
+    # Files of the member's that look as if they let the program see the
+    # screen, or don't look like it is about it, and KDE reads as a refusal.
+    own=$HOME/.local/share/applications
+    faro=org.faro-project.Faro.desktop
+    packaged=/usr/share/applications/$faro
+    key=X-KDE-DBUS-Restricted-Interfaces
+    mine='[Desktop Entry]\nType=Application\nName=Mine\nExec='
+    for how in copy NotShowIn separator "second group" subdirectory quotes; do
+        rm -rf "$own" && mkdir -p "$own/org.faro"
+        case $how in
+        copy) cp "$packaged" "$own/$faro" ;;
+        NotShowIn) { cat "$packaged"; echo "NotShowIn=KDE;"; } > "$own/$faro" ;;
+        separator) sed "s/^$key=.*/&;x/" "$packaged" > "$own/$faro" ;;
+        "second group") { cat "$packaged"; printf '[X]\na=b\n[Desktop Entry]\n%s=none\n' $key; } > "$own/$faro" ;;
+        subdirectory) printf "$mine/bin/true\n" > "$own/org.faro/project.Faro.desktop" ;;
+        quotes) printf "$mine\"$R\"/own/kde_probe\n" > "$own/aaa.desktop" ;;
+        esac
+        kbuildsycoca5 > /dev/null 2>&1
+        "$probe" --repeat 4 --interval 1 --kwin-again 1 > "$R/out" 2>&1
+        if [ "$how" = copy ]; then
+            has "a copy of the package's file takes nothing away" "2 frame(s) from KWin"
+            hasnt "and is not reported" "tamper:"
+        else
+            has "$how: KWin refuses" "it refuses this program"
+            has "$how: it is reported" "tamper.*kwin_screenshot"
+        fi
+    done
+    ;;
 impostor)
     # KWin goes, and a program takes its name on the bus: one of the system's
     # that holds a capability, and is called kwin_wayland by its link.
@@ -137,6 +166,21 @@ unloaded)
     [ "$(grep -c "tamper:" "$R/out")" = 1 ] && ok "once" || no "once"
     tail -1 "$R/out"
     kill $window; wait $pid
+    ;;
+gone)
+    # The script is kept off, and then KWin goes: that is no "back on",
+    # however long it lasts.
+    "$probe" --front 75 --look-back 25 > "$R/out" 2>&1 & pid=$!
+    sleep 4
+    for _ in $(seq 30); do
+        gdbus call --session -d org.kde.KWin -o /Scripting -m org.kde.kwin.Scripting.unloadScript faro-window-in-front > /dev/null
+        grep -q "tamper:.*kwin_script" "$R/out" && break
+        sleep 1
+    done
+    has "a script kept off is reported" "tamper:.*kwin_script"
+    kill "$SHELL_PID"
+    wait $pid
+    hasnt "and not said to be back while there is no KWin" "restored:"
     ;;
 xwayland)
     # An X11 window that says it is another program's.
