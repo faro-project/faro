@@ -97,3 +97,34 @@ fn arm(fd: &OwnedFd) -> io::Result<()> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    /// Set the clock to what it is. `false` without the privilege.
+    fn set_the_clock() -> bool {
+        // SAFETY: a valid timespec to write to, then to read from.
+        unsafe {
+            let mut now: libc::timespec = std::mem::zeroed();
+            libc::clock_gettime(libc::CLOCK_REALTIME, &raw mut now) == 0
+                && libc::clock_settime(libc::CLOCK_REALTIME, &raw const now) == 0
+        }
+    }
+
+    #[tokio::test]
+    async fn setting_the_clock_is_seen_each_time() {
+        let mut changes = ClockChanges::new().unwrap();
+        let quiet = tokio::time::timeout(Duration::from_millis(50), changes.changed()).await;
+        assert!(quiet.is_err(), "nobody set it");
+        for _ in 0..2 {
+            if !set_the_clock() {
+                eprintln!("skipped: needs the privilege to set the clock");
+                return;
+            }
+            let seen = tokio::time::timeout(Duration::from_secs(5), changes.changed()).await;
+            seen.expect("it is seen").unwrap();
+        }
+    }
+}
