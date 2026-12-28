@@ -191,6 +191,30 @@ pub struct Picture {
     /// `false`: any rate from one to sixty frames a second, as GNOME
     /// offers. `true`: sixty and nothing else.
     pub fixed_rate: bool,
+    /// The number the picture is said to be turned by, for a reader that
+    /// asks (`SPA_META_VideoTransform`).
+    pub turn: Option<u32>,
+}
+
+/// What a buffer says of that.
+#[repr(transparent)]
+struct Turned(std::cell::Cell<u32>);
+
+/// `spa_meta_videotransform` is one 32-bit number, and this its type.
+impl spa::buffer::meta::Metadata for Turned {
+    const META_TYPE: u32 = 8;
+}
+
+fn turn_pod() -> Vec<u8> {
+    use spa::pod::{Object, Property, Value};
+    serialize(Object {
+        type_: spa::utils::SpaTypes::ObjectParamMeta.as_raw(),
+        id: spa::param::ParamType::Meta.as_raw(),
+        properties: vec![
+            Property::new(spa::sys::SPA_PARAM_META_type, Value::Id(spa::utils::Id(8))),
+            Property::new(spa::sys::SPA_PARAM_META_size, Value::Int(4)),
+        ],
+    })
 }
 
 impl Picture {
@@ -202,6 +226,7 @@ impl Picture {
             height,
             row_padding: 0,
             fixed_rate: false,
+            turn: None,
         }
     }
 
@@ -459,8 +484,12 @@ fn run(
         })
         .param_changed(move |stream, _, id, param| {
             if id == spa::param::ParamType::Format.as_raw() && param.is_some() {
-                let pod = spa::pod::Pod::from_bytes(&buffers).expect("a pod");
-                stream.update_params(&mut [pod]).expect("buffer params");
+                let turn = picture.turn.map(|_| turn_pod());
+                let pods = std::iter::once(&buffers).chain(&turn);
+                let mut pods: Vec<_> = pods
+                    .map(|p| spa::pod::Pod::from_bytes(p).expect("a pod"))
+                    .collect();
+                stream.update_params(&mut pods).expect("buffer params");
             }
         })
         .process({
@@ -469,6 +498,9 @@ fn run(
                 let Some(mut buffer) = stream.dequeue_buffer() else {
                     return;
                 };
+                if let (Some(n), Some(said)) = (picture.turn, buffer.find_meta::<Turned>()) {
+                    said.0.set(n);
+                }
                 let stride = picture.stride();
                 let size = stride * picture.height as usize;
                 let data = &mut buffer.datas_mut()[0];

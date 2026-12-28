@@ -53,7 +53,8 @@
 //! | A monitor of the session is in no stream (left out of the dialog, or plugged in since), where the desktop says which monitors there are ([`Outputs`]: GNOME, KDE) | the others, while a second share is asked for beside the first | `capture_failing`, the same way |
 //! | A shared monitor is unplugged (GNOME, KDE) | the others | |
 //! | The portal has no screen cast (the desktop has no backend for it, or it was switched off) | fails saying so | `unsupported_desktop`, once, after [`rules::NO_SCREEN_CAST_AFTER`]; the captures that fail say nothing more |
-//! | No portal, or it fails | fails saying why | the service's `capture_failing` when it lasts |
+//! | No portal, on a desktop that may have none ([`Options::portal_optional`]) | the same | the same |
+//! | No portal elsewhere, or it fails | fails saying why | the service's `capture_failing` when it lasts |
 //!
 //! **What this does not do yet.**
 //!
@@ -88,8 +89,8 @@ pub mod setup;
 
 #[cfg(target_os = "linux")]
 pub use backend::{
-    agent_capture, pipewire_reader, FrameReader, Options, Outputs, PortalCapture, PortalTamper,
-    ReaderFactory,
+    agent_capture, pipewire_reader, pipewire_reader_of, FrameReader, Options, Outputs,
+    PortalCapture, PortalTamper, ReaderFactory,
 };
 
 /// The name of the permission in "permission denied" and in the service's
@@ -160,10 +161,17 @@ mod backend {
     /// The reader the agent uses: the pictures must be made by a process that
     /// runs one of these files, the desktop's own.
     pub fn pipewire_reader(desktop: impl IntoIterator<Item = &'static str>) -> ReaderFactory {
-        use crate::pipewire::{Producer, Reader, Resends, Watch, FRESH_FOR};
+        use crate::pipewire::Producer;
+        pipewire_reader_of(Producer::Runs(
+            desktop.into_iter().map(Into::into).collect(),
+        ))
+    }
+
+    /// [`pipewire_reader`], with the judge of who made the pictures.
+    pub fn pipewire_reader_of(desktop: crate::pipewire::Producer) -> ReaderFactory {
+        use crate::pipewire::{Reader, Resends, Watch, FRESH_FOR};
         // One compositor, whatever the share.
         let resends = Resends::default();
-        let desktop = Producer::Runs(desktop.into_iter().map(Into::into).collect());
         Box::new(move |remote, nodes| {
             let (by, resends) = (desktop.clone(), resends.clone());
             Reader::open_with(remote, nodes, Watch::Own, by, FRESH_FOR, resends)
@@ -186,6 +194,10 @@ mod backend {
         pub desktop: String,
         /// See [`NO_SCREEN_CAST_AFTER`].
         pub no_screen_cast_after: Duration,
+        /// A desktop without any portal is one that can't be captured, too:
+        /// for a desktop Faro doesn't know, which may be made without one.
+        /// GNOME and KDE have one, so that it is gone is a fault there.
+        pub portal_optional: bool,
         /// How long the dialog may wait before a held token counts as lost.
         pub lost_after: LostAfter,
         /// See [`LOCK_SHOWS_AFTER`].
@@ -256,6 +268,7 @@ mod backend {
                 facts: SessionFacts::default(),
                 desktop: "unknown".into(),
                 no_screen_cast_after: NO_SCREEN_CAST_AFTER,
+                portal_optional: false,
                 lost_after: LostAfter::default(),
                 lock_shows_after: LOCK_SHOWS_AFTER,
                 setup_file: None,
@@ -945,8 +958,13 @@ mod backend {
             } else {
                 tracing::warn!(error = %e, "the screen is not shared");
             }
+            let missing = match e {
+                PortalError::NoScreenCast(_) => true,
+                PortalError::NoPortal(_) => self.options.portal_optional,
+                _ => false,
+            };
             let unsupported = self.rules.no_screen_cast(
-                matches!(e, PortalError::NoScreenCast(_)),
+                missing,
                 self.options.facts.time_in_use(),
                 self.options.no_screen_cast_after,
             );

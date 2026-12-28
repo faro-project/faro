@@ -217,7 +217,7 @@ pub fn read_frame(
 
 #[cfg(target_os = "linux")]
 pub use imp::{
-    Producer, Reader, Resends, Watch, ANSWERS_NEEDED, ANSWER_WAIT, AT_ONCE, CAPTURE_WAIT,
+    Judge, Producer, Reader, Resends, Watch, ANSWERS_NEEDED, ANSWER_WAIT, AT_ONCE, CAPTURE_WAIT,
     FIRST_FRAME_WAIT, FRESH_FOR, RENEW_WAIT, STALLED_AFTER,
 };
 
@@ -225,6 +225,7 @@ pub use imp::{
 mod imp {
     use super::{read_frame, Packed, VideoFormat};
     use crate::pixels::Scaled;
+    use crate::pixels::Turn;
     use faro_platform::MAX_FRAME_SIDE;
     use pipewire as pw;
     use pw::spa;
@@ -275,13 +276,25 @@ mod imp {
     }
 
     /// Who may make the pictures.
-    #[derive(Debug, Clone, PartialEq, Eq)]
+    #[derive(Debug, Clone)]
     pub enum Producer {
         /// Anyone (tests).
         Any,
         /// A process that runs one of these files, and only as long as the
         /// links can be watched.
         Runs(Vec<PathBuf>),
+        /// A process, by its number, that this lets, and as long as that.
+        Judged(Judge),
+    }
+
+    /// Whether a process may make the pictures.
+    #[derive(Clone)]
+    pub struct Judge(pub Arc<dyn Fn(u32) -> bool + Send + Sync>);
+
+    impl std::fmt::Debug for Judge {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("Judge")
+        }
     }
 
     /// Who listens at the other end of a PipeWire connection: the
@@ -393,6 +406,36 @@ mod imp {
         }
     }
 
+    /// `SPA_META_VideoTransform`. The headers of the oldest PipeWire Faro is
+    /// built with (0.3.48) may not name it; a daemon that doesn't know it
+    /// leaves it out of the buffers.
+    const META_VIDEO_TRANSFORM: u32 = 8;
+
+    /// How the picture in a buffer was turned: a compositor may hand over
+    /// that of a monitor on its side as it sends it there. A buffer that
+    /// says nothing is upright. `None`: a number that isn't a turn.
+    ///
+    /// # Safety
+    /// As for [`picture`].
+    unsafe fn turn_of(buffer: *mut pw::sys::pw_buffer) -> Option<Turn> {
+        // SAFETY: the `spa_buffer` and its array of metadata are valid for as
+        // long as the buffer, and each entry's `data` points at `size` bytes.
+        unsafe {
+            let spa_buf = (*buffer).buffer;
+            if spa_buf.is_null() || (*spa_buf).metas.is_null() {
+                return Some(Turn::default());
+            }
+            let metas = std::slice::from_raw_parts((*spa_buf).metas, (*spa_buf).n_metas as usize);
+            let turn = metas.iter().find(|m| {
+                m.type_ == META_VIDEO_TRANSFORM && m.size as usize >= 4 && !m.data.is_null()
+            });
+            match turn {
+                Some(m) => Turn::from_number(m.data.cast::<u32>().read_unaligned()),
+                None => Some(Turn::default()),
+            }
+        }
+    }
+
     impl Held {
         /// Give the kept buffer back.
         fn give_back(&mut self, stream: &pw::stream::Stream) {
@@ -443,7 +486,12 @@ mod imp {
             // not freed (see `give_back`), and stays so for this function:
             // buffers are removed on this thread.
             let (bytes, stride) = unsafe { picture(self.buffer) }?;
-            read_frame(bytes, stride, format, MAX_FRAME_SIDE).map_err(str::to_owned)
+            // SAFETY: as above.
+            let turn = unsafe { turn_of(self.buffer) }
+                .ok_or("the picture was turned in a way Faro doesn't know")?;
+            read_frame(bytes, stride, format, MAX_FRAME_SIDE)
+                .map(|s| s.upright(turn, false))
+                .map_err(str::to_owned)
         }
     }
 
@@ -985,6 +1033,22 @@ mod imp {
         serialize(object)
     }
 
+    /// Asks that each buffer says how its picture was turned.
+    fn turn_request() -> Result<Vec<u8>, String> {
+        use spa::pod::{self, Value};
+        serialize(pod::Object {
+            type_: spa::utils::SpaTypes::ObjectParamMeta.as_raw(),
+            id: spa::param::ParamType::Meta.as_raw(),
+            properties: vec![
+                pod::Property::new(
+                    spa::sys::SPA_PARAM_META_type,
+                    Value::Id(spa::utils::Id(META_VIDEO_TRANSFORM)),
+                ),
+                pod::Property::new(spa::sys::SPA_PARAM_META_size, Value::Int(4)),
+            ],
+        })
+    }
+
     fn serialize(object: spa::pod::Object) -> Result<Vec<u8>, String> {
         spa::pod::serialize::PodSerializer::serialize(
             std::io::Cursor::new(Vec::new()),
@@ -1095,7 +1159,7 @@ mod imp {
         // In order of preference: a compositor that can't do the low rate
         // (it offers one fixed rate, say) still gets a format to agree on.
         let offers = [format_offer(true)?, format_offer(false)?];
-        let request = buffer_request()?;
+        let request = [buffer_request()?, turn_request()?];
         let mut streams = Vec::with_capacity(nodes.len());
         let mut listeners = Vec::with_capacity(nodes.len());
         for (index, &node) in nodes.iter().enumerate() {
@@ -1354,9 +1418,9 @@ mod imp {
 
         /// Whether the desktop made `node`; `None` when that isn't known.
         fn is_the_desktop_s(&mut self, node: u32) -> Option<bool> {
-            let Producer::Runs(programs) = &self.by else {
+            if matches!(self.by, Producer::Any) {
                 return Some(true);
-            };
+            }
             if !self.watching {
                 return None;
             }
@@ -1367,7 +1431,11 @@ mod imp {
             let pid = *self.clients.get(&client)?;
             // One that has ended is no longer shown by the kernel.
             crate::procfs::start_time(pid)?;
-            let is = crate::kde::client::runs_one_of(pid, programs);
+            let is = match &self.by {
+                Producer::Any => true,
+                Producer::Runs(programs) => crate::kde::client::runs_one_of(pid, programs),
+                Producer::Judged(judge) => (judge.0)(pid),
+            };
             if is {
                 self.good.insert(client);
             }
@@ -1416,7 +1484,7 @@ mod imp {
         stream: &pw::stream::StreamRc,
         held: &Rc<RefCell<Held>>,
         status: &Status,
-        request: &[u8],
+        request: &[Vec<u8>; 2],
     ) -> Result<pw::stream::StreamListener<Rc<RefCell<Held>>>, String> {
         stream
             .add_local_listener_with_user_data(held.clone())
@@ -1454,7 +1522,7 @@ mod imp {
                 }
             })
             .param_changed({
-                let (request, status) = (request.to_vec(), status.clone());
+                let (request, status) = (request.clone(), status.clone());
                 move |stream, held, id, param| {
                     if id != spa::param::ParamType::Format.as_raw() {
                         return;
@@ -1489,10 +1557,12 @@ mod imp {
                         format = ?info.format(),
                         "screen stream format"
                     );
-                    if let Some(pod) = spa::pod::Pod::from_bytes(&request) {
-                        if let Err(e) = stream.update_params(&mut [pod]) {
-                            tracing::debug!(error = %e, "could not ask for memory buffers");
-                        }
+                    let mut pods: Vec<_> = request
+                        .iter()
+                        .filter_map(|r| spa::pod::Pod::from_bytes(r))
+                        .collect();
+                    if let Err(e) = stream.update_params(&mut pods) {
+                        tracing::debug!(error = %e, "could not ask for memory buffers");
                     }
                 }
             })

@@ -128,6 +128,34 @@ fn a_monitor_s_picture_is_read_with_its_colours_where_they_are() {
     assert_eq!(reader.ended(), None);
 }
 
+/// A compositor other than GNOME's and KDE's may send the picture of a
+/// monitor on its side as it sends it there.
+#[test]
+fn a_turned_picture_is_set_upright() {
+    let Some(daemon) = Daemon::start() else {
+        return;
+    };
+    // Turned by a quarter against the clock: what was its right edge is on
+    // top.
+    let picture = Picture {
+        turn: Some(1),
+        ..Picture::bgrx(320, 200)
+    };
+    let monitor = Monitor::start(
+        &daemon,
+        picture,
+        Box::new(|_, y| match y {
+            ..100 => [255, 0, 0, 0],
+            _ => [0, 0, 255, 0],
+        }),
+    );
+    let reader = Reader::open(daemon.connect(), &[monitor.node]).expect("open the reader");
+    let f = &frames_when(&reader, |_| true)[0];
+    assert_eq!((f.width, f.height), (200, 320));
+    assert_eq!(at(f, 190, 160), [0, 0, 255, 255], "blue on the right");
+    assert_eq!(at(f, 10, 160), [255, 0, 0, 255], "red on the left");
+}
+
 #[test]
 fn the_newest_picture_is_the_one_read() {
     let Some(daemon) = Daemon::start() else {
@@ -201,6 +229,7 @@ fn other_pixel_formats_read_as_the_same_colours() {
             height: 40,
             row_padding: 0,
             fixed_rate: false,
+            turn: None,
         };
         let monitor = Monitor::start(&daemon, picture, Box::new(move |_, _| bytes));
         let reader = Reader::open(daemon.connect(), &[monitor.node]).expect("open the reader");
