@@ -33,6 +33,10 @@ const MAX_WINDOWS: usize = 32;
 /// Nodes of the window that are looked at, and how deep.
 const MAX_NODES: usize = 400;
 const MAX_DEPTH: usize = 32;
+/// Levels below the page's that are searched for the address field, whose
+/// text is compared with the page's address ([`LeftText`]). Chromium 158 has
+/// it one level below, Firefox 136 on the same.
+const LEVELS_PAST_PAGE: usize = 3;
 
 const ACCESSIBLE: &str = "org.a11y.atspi.Accessible";
 const DOCUMENT: &str = "org.a11y.atspi.Document";
@@ -178,6 +182,7 @@ impl Reader {
             let _ = bus.attributes(&window).await;
         }
         let mut found = self.walk(bus, window, front.browser.engine, &browser).await;
+        found.sort_out_gap(front.browser.engine);
         self.left.sort_out(browser.pid, &mut found);
         found.into()
     }
@@ -200,12 +205,16 @@ impl Reader {
     }
 
     /// Breadth first through `window`, one level at a time, to the first web
-    /// page. Everything on a level is asked at once, so a level costs one
+    /// page, and a little further to an address field that wasn't seen by
+    /// then: what stands there is only known to be no page's address by
+    /// seeing it beside one. Everything on a level is asked at once, so a level costs one
     /// answer's time, whatever is on it.
     async fn walk(&self, bus: &Bus<'_>, window: Place, engine: Engine, browser: &Process) -> Found {
         let mut found = Found::default();
         let mut level = vec![window];
         let mut looked_at = 0;
+        let mut saw_field = engine == Engine::WebKitGtk; // hands out no text
+        let mut past_page = 0;
         // Connections of the browser's other processes, once checked.
         let mut parts = HashMap::from([(level[0].bus.clone(), true)]);
         for _ in 0..MAX_DEPTH {
@@ -226,6 +235,7 @@ impl Reader {
                     Some((Node::Skip, _)) | None => {}
                 }
             }
+            found.shows_page |= !pages.is_empty();
             for url in bus
                 .level(pages.iter().map(|p| bus.url(p)), &mut found)
                 .await
@@ -237,7 +247,10 @@ impl Reader {
                 found.page = found.page.take().or(web);
             }
             if found.page.is_some() {
-                break;
+                if saw_field || found.stalled || past_page == LEVELS_PAST_PAGE {
+                    break;
+                }
+                past_page += 1;
             }
             let looks = fields
                 .iter()
@@ -246,16 +259,21 @@ impl Reader {
             for ((place, enter, _), field) in fields.into_iter().zip(seen) {
                 match field {
                     Some(Field::Address(text)) => {
+                        saw_field = true;
                         found.readable = true;
                         found.address = found.address.take().or(text);
                     }
                     Some(Field::Maybe(text)) => {
+                        saw_field |= text.is_some();
                         found.readable |= text.is_some();
                         found.address = found.address.take().or(text);
                     }
                     _ if enter => inside.push(place),
                     _ => {}
                 }
+            }
+            if found.page.is_some() && saw_field {
+                break;
             }
             // Also when the address field was seen and something else didn't
             // answer: only the page can say that the text there is not its

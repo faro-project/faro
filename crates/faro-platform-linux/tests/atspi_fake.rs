@@ -167,6 +167,68 @@ fn a_text_left_in_the_address_field_is_not_the_page() {
     assert_eq!(read, is("https://typed.example/", Source::Page));
 }
 
+/// Left in one of several tabs, and that tab is chosen again. For a moment
+/// Firefox has its text in the field and shows no page.
+#[test]
+fn a_text_left_in_another_tab_is_not_the_page() {
+    let Some(desk) = Desk::started() else { return };
+    let (a, b) = ("https://a.example/", "https://b.example/");
+    // Tab A with a text left in it, and tab B; `shown` is in front.
+    let tabs = |field: &str, shown: Option<&str>| {
+        let page = |url: &str| {
+            let states = if shown == Some(url) { SHOWING } else { HIDDEN };
+            Node::page("DocURL", url).states(states)
+        };
+        firefox(Node::firefox_field(field), vec![page(a), page(b)])
+    };
+    let read = |window| {
+        desk.show(vec![window]);
+        desk.addresses.read(&front("firefox", me()))
+    };
+    assert_eq!(read(tabs("left.example", Some(a))), is(a, Source::Page));
+    assert_eq!(read(tabs("b.example", Some(b))), is(b, Source::Page));
+    assert_eq!(read(tabs("left.example", None)), is(b, Source::Held));
+    let looked = desk.addresses.looked().expect("a look");
+    assert_eq!(looked.readable, Some(true));
+    assert_eq!(read(tabs("left.example", Some(a))), is(a, Source::Page));
+    // One that was never seen beside its page.
+    assert_eq!(read(tabs("unseen.example", None)), is(a, Source::Held));
+    // The same with a page that is slow to answer: what was left in tab A is
+    // still known after a look at B.
+    assert_eq!(read(tabs("b.example", Some(b))), is(b, Source::Page));
+    let hung = Node::page("DocURL", a).slow(Duration::from_secs(2));
+    let slow = firefox(Node::firefox_field("left.example"), vec![hung]);
+    assert_eq!(read(slow), is(b, Source::Held));
+}
+
+/// Left over a web page, which then doesn't answer: with the address field
+/// on the page's level (Firefox) and below it (Chromium).
+#[test]
+fn a_text_left_over_a_web_page_is_not_the_page() {
+    let Some(desk) = Desk::started() else { return };
+    let url = "https://www.example.com/";
+    let hung = Duration::from_secs(2);
+    for (program, key) in [("firefox", "DocURL"), ("chrome", "URI")] {
+        let window = |text: &str, page: Node| match program {
+            "firefox" => firefox(Node::firefox_field(text), vec![page]),
+            _ => {
+                let bar = Node::new(PANEL, vec![Node::chromium_field(text)]);
+                let bar = Node::new(PANEL, vec![bar]);
+                Node::window("A title", vec![bar, Node::new(PANEL, vec![page])])
+            }
+        };
+        let read = |window| {
+            desk.show(vec![window]);
+            desk.addresses.read(&front(program, me()))
+        };
+        let page = || Node::page(key, url);
+        let known = is(url, Source::Page);
+        assert_eq!(read(window("left.example", page())), known, "{program}");
+        let read_hung = read(window("left.example", page().slow(hung)));
+        assert_eq!(read_hung, is(url, Source::Held), "{program}");
+    }
+}
+
 /// Firefox's reader view: a page of the browser's own that names the one it
 /// shows.
 #[test]

@@ -27,7 +27,8 @@ pub enum Reading {
     /// The browser answered, and no web page is showing (a new tab, a
     /// settings page) or its address is being typed.
     Nothing,
-    /// Something didn't answer in time, and what did names no page.
+    /// Something didn't answer in time, and what did names no page; or the
+    /// browser is between two tabs and shows no page (Firefox on Linux).
     NoAnswer,
 }
 

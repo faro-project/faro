@@ -43,8 +43,9 @@
 //!   and empty). The address field is the entry of class `OmniboxViewViews`.
 //! * **Firefox** (seen with 136). The whole tree is there when the switch was
 //!   on at its start. The page's address is `DocURL`, and the tabs that
-//!   aren't in front are in the tree too, without the state `showing`. The
-//!   address field has the id `urlbar-input`.
+//!   aren't in front are in the tree too, without the state `showing`. When
+//!   another tab is chosen, none has it for some milliseconds. The address
+//!   field has the id `urlbar-input`.
 //! * **WebKitGTK** (seen with GNOME Web 46). The page is the tree of the
 //!   page's own process, on a connection of its own, some twenty levels down.
 //!   GNOME Web's address field hands out no text, so there is only the page.
@@ -58,11 +59,14 @@
 //! Without the focus it can still hold what was typed and left there, so its
 //! text counts only where no page gave an address of its own. A new tab, a
 //! settings page and an extension's page do give one, and then there is no
-//! web address. What was seen in the field beside such a page is remembered,
-//! so that it isn't taken for the page's when the page doesn't answer the
-//! next time (`rules::LeftText`). What remains: a text typed and left within
-//! the same half second or so in which the browser stops answering for its
-//! page, but not for the field.
+//! web address. While Firefox changes tabs the field has the new tab's text
+//! already and no page shows: such a read counts as one without an answer
+//! (`rules::Found::sort_out_gap`). What was seen in the field beside a page
+//! with another address is remembered, for all tabs, so that it isn't taken
+//! for the page's when the page doesn't answer another time
+//! (`rules::LeftText`). What remains: the browser doesn't answer for a page,
+//! but does for the field, before the reader has once seen the text that was
+//! left there beside that page's address.
 //! The address is reduced to `scheme://host/`
 //! ([`faro_platform::browser_url`]) in the function that receives it, and is
 //! never logged. Private windows can't be told from others (`incognito` is

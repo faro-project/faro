@@ -1,6 +1,8 @@
 //! What a node of a browser's window is, and which window is in front. Pure:
 //! `reader.rs` asks the bus.
 
+use std::collections::VecDeque;
+
 use faro_platform::browser_hold::{same_site, Reading};
 use faro_platform::browser_url::reduce_url;
 
@@ -195,6 +197,8 @@ pub fn front_window(windows: &[Window], title: &str) -> Option<usize> {
 pub struct Found {
     /// The first web page's address, reduced.
     pub page: Option<String>,
+    /// A page that shows was seen, whether or not it gave an address.
+    pub shows_page: bool,
     /// A page that shows gave an address, and it is no web page's: a new
     /// tab, a settings page, an extension's.
     pub other_page: bool,
@@ -207,12 +211,28 @@ pub struct Found {
     pub stalled: bool,
 }
 
-/// The text that stood in the address field beside a page that gave another
-/// address, and whose process it was: typed there and never opened. The page
-/// may not answer the next time, and the text must not stand in for it then.
-/// Sensitive.
+impl Found {
+    /// Firefox shows no page at all for some milliseconds when another tab is
+    /// chosen, while its address field already has that tab's text, which may
+    /// be one that was typed there and left. No page to stand in for: that
+    /// read got no answer.
+    pub fn sort_out_gap(&mut self, engine: Engine) {
+        if engine == Engine::Firefox && self.readable && !self.shows_page && !self.stalled {
+            self.address = None;
+            self.stalled = true;
+        }
+    }
+}
+
+/// How many texts [`LeftText`] remembers.
+const MAX_LEFT: usize = 64;
+
+/// The texts that stood in the address field beside a page that gave another
+/// address, and whose process it was: typed there and never opened, in any of
+/// the browser's tabs. The page may not answer the next time, and the text
+/// must not stand in for it then. The oldest first. Sensitive.
 #[derive(Default)]
-pub struct LeftText(Option<(u32, String)>);
+pub struct LeftText(VecDeque<(u32, String)>);
 
 impl LeftText {
     /// Takes the field's text out of what was `found` in the browser with
@@ -220,11 +240,20 @@ impl LeftText {
     /// gave one, and not when it was left there before.
     pub fn sort_out(&mut self, pid: u32, found: &mut Found) {
         if found.page.is_some() || found.other_page {
-            let is_pages = |text: &str| found.page.as_ref().is_some_and(|p| same_site(p, text));
-            let text = found.address.take();
-            self.0 = text.filter(|t| !is_pages(t)).map(|t| (pid, t));
-        } else if let Some((of, left)) = &self.0 {
-            found.address.take_if(|text| *of == pid && text == left);
+            let Some(text) = found.address.take() else {
+                return;
+            };
+            let is_pages = found.page.as_ref().is_some_and(|p| same_site(p, &text));
+            self.0.retain(|(of, left)| *of != pid || *left != text);
+            if !is_pages {
+                self.0.push_back((pid, text));
+                if self.0.len() > MAX_LEFT {
+                    self.0.pop_front();
+                }
+            }
+        } else {
+            let was_left = |text: &str| self.0.iter().any(|(of, l)| *of == pid && l == text);
+            found.address.take_if(|text| was_left(text));
         }
     }
 }
@@ -405,6 +434,46 @@ mod tests {
         // It is the page's: the field may hide the scheme.
         sorted(7, Some("http://typed.example/"), false, TYPED);
         assert!(sorted(7, None, false, TYPED));
+        // Left in one tab, and then another tab was looked at, with its own
+        // address in the field and with another text left there.
+        const PAGE: &str = "https://page.example/";
+        sorted(7, None, true, TYPED);
+        sorted(7, Some(PAGE), false, PAGE);
+        assert!(!sorted(7, None, false, TYPED));
+        sorted(7, Some(PAGE), false, "https://second.example/");
+        assert!(!sorted(7, None, false, TYPED));
+        assert!(!sorted(7, None, false, "https://second.example/"));
+        // Not without end.
+        for i in 0..MAX_LEFT {
+            sorted(7, None, true, &format!("https://{i}.example/"));
+        }
+        assert_eq!(left.0.len(), MAX_LEFT);
+    }
+
+    #[test]
+    fn a_text_without_a_page_is_no_address_in_firefox() {
+        let read = |engine, shows_page, readable, stalled| {
+            let mut found = Found {
+                shows_page,
+                readable,
+                stalled,
+                address: readable.then(|| "a".to_owned()),
+                ..Found::default()
+            };
+            found.sort_out_gap(engine);
+            Read::from(found)
+        };
+        let gap = read(Engine::Firefox, false, true, false);
+        assert_eq!((gap.reading, gap.readable), (Reading::NoAnswer, Some(true)));
+        let address = Reading::Address("a".into());
+        // A page that doesn't say its address, or something that didn't
+        // answer and can be the page.
+        assert_eq!(read(Engine::Firefox, true, true, false).reading, address);
+        assert_eq!(read(Engine::Firefox, false, true, true).reading, address);
+        // Not seen in Chromium.
+        assert_eq!(read(Engine::Chromium, false, true, false).reading, address);
+        // A window of Firefox's that has no pages.
+        assert_eq!(read(Engine::Firefox, false, false, false), Read::UNREADABLE);
     }
 
     fn window(title: &str, more: &[u32]) -> Window {
