@@ -80,10 +80,6 @@
 //!   status window on Linux yet: that they must log out and in (a shell
 //!   that doesn't know the extension yet, or that runs an older version than
 //!   the one installed since) is there only.
-//! * A program that holds the extension's name without being the shell is
-//!   logged, not reported (§8.3, task T18).
-//! * The table of system programs the package is to carry
-//!   (`sessions.toml`, §5.4) isn't read: [`SHELL_PROGRAMS`] is built in.
 //! * The block screen. (The browser's address is [`crate::atspi`]'s.)
 //! * Which versions of GNOME Shell it was run on: docs/LINUX.md §19.
 
@@ -112,7 +108,7 @@ pub const SHELL_NAME: &str = "org.gnome.Shell";
 pub const SHELL_PATH: &str = "/org/gnome/Shell";
 pub const SHELL_EXTENSIONS: &str = "org.gnome.Shell.Extensions";
 /// The files GNOME Shell runs from on the distributions Faro supports.
-pub const SHELL_PROGRAMS: &[&str] = &["/usr/bin/gnome-shell"];
+pub const SHELL_PROGRAMS: &[&str] = crate::session_programs::GNOME_SHELL;
 /// The error the extension answers a caller with that is not an agent the
 /// service started.
 pub const REFUSED: &str = "org.freedesktop.DBus.Error.AccessDenied";
@@ -337,6 +333,8 @@ impl Info {
     }
 }
 
+#[cfg(target_os = "linux")]
+pub(crate) use backend::runs_another_copy;
 #[cfg(target_os = "linux")]
 pub use backend::{agent_foreground, GnomeForeground, GnomeTamper, Options};
 #[cfg(target_os = "linux")]
@@ -758,6 +756,21 @@ mod backend {
             Ok(Err(e @ zbus::Error::MethodError(..))) => Ok(Reply::None(format!("{method}: {e}"))),
             Ok(Err(e)) => Err(format!("{method}: {e}")),
             Err(_) => Ok(Reply::None(format!("{method}: no answer"))),
+        }
+    }
+
+    /// Whether the GNOME Shell at `shell` runs a copy of Faro's extension that
+    /// isn't the package's, for the service ([`crate::session_programs`]).
+    /// Not when the shell doesn't say, or doesn't know one.
+    pub(crate) async fn runs_another_copy(
+        conn: &zbus::Connection,
+        shell: &OwnedUniqueName,
+    ) -> bool {
+        match shell_call(conn, shell, "GetExtensionInfo").await {
+            Ok(Reply::Answer(m)) => info(&m).is_some_and(|i| {
+                i.standing(Path::new(GNOME_EXTENSION_DIR), false) == Standing::AnotherCopy
+            }),
+            _ => false,
         }
     }
 

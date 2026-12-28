@@ -68,7 +68,6 @@
 //!   size between two shares passes for it.
 //! * Faro's own window explaining the dialog before it shows (task T16a):
 //!   a desktop notification stands in for it (`notice`).
-//! * The check of who owns the portal's name (§5.4, task T18).
 //! * None of it has run on a person's desktop: see LINUX.md §19 for what
 //!   it was run against, and as whom.
 
@@ -89,7 +88,8 @@ pub mod setup;
 
 #[cfg(target_os = "linux")]
 pub use backend::{
-    agent_capture, FrameReader, Options, Outputs, PortalCapture, PortalTamper, ReaderFactory,
+    agent_capture, pipewire_reader, FrameReader, Options, Outputs, PortalCapture, PortalTamper,
+    ReaderFactory,
 };
 
 /// The name of the permission in "permission denied" and in the service's
@@ -156,6 +156,20 @@ mod backend {
     /// Opens a reader on a share's PipeWire connection and nodes.
     pub type ReaderFactory =
         Box<dyn Fn(OwnedFd, &[u32]) -> Result<Box<dyn FrameReader>, String> + Send>;
+
+    /// The reader the agent uses: the pictures must be made by a process that
+    /// runs one of these files, the desktop's own.
+    pub fn pipewire_reader(desktop: impl IntoIterator<Item = &'static str>) -> ReaderFactory {
+        use crate::pipewire::{Producer, Reader, Resends, Watch, FRESH_FOR};
+        // One compositor, whatever the share.
+        let resends = Resends::default();
+        let desktop = Producer::Runs(desktop.into_iter().map(Into::into).collect());
+        Box::new(move |remote, nodes| {
+            let (by, resends) = (desktop.clone(), resends.clone());
+            Reader::open_with(remote, nodes, Watch::Own, by, FRESH_FOR, resends)
+                .map(|r| Box::new(r) as Box<dyn FrameReader>)
+        })
+    }
 
     /// How the backend is set up. [`Options::default`] is what the agent
     /// uses; tests change the bus, the reader and the waits.
@@ -234,16 +248,11 @@ mod backend {
 
     impl Default for Options {
         fn default() -> Self {
-            use crate::pipewire::{Reader, Resends, Watch, FRESH_FOR};
-            // One compositor, whatever the share.
-            let resends = Resends::default();
+            use crate::session_programs::{GNOME_SHELL, KWIN};
             Options {
                 bus_address: None,
                 helper: Helper::default(),
-                reader: Box::new(move |remote, nodes| {
-                    Reader::open_with(remote, nodes, Watch::Own, FRESH_FOR, resends.clone())
-                        .map(|r| Box::new(r) as Box<dyn FrameReader>)
-                }),
+                reader: pipewire_reader([GNOME_SHELL, KWIN].concat()),
                 facts: SessionFacts::default(),
                 desktop: "unknown".into(),
                 no_screen_cast_after: NO_SCREEN_CAST_AFTER,

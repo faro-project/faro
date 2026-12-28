@@ -49,6 +49,12 @@ fn process(pid: u32) -> Process {
     }
 }
 
+/// Whether process `pid` runs one of `programs`, as well as this program can
+/// tell ([`is_program`]).
+pub(crate) fn runs_one_of(pid: u32, programs: &[PathBuf]) -> bool {
+    is_program(&process(pid), programs)
+}
+
 /// Another program has KWin's name.
 const NOT_KWIN: &str = "its name is held by a program that is not KWin";
 
@@ -94,7 +100,7 @@ pub async fn find_process(
     };
     let pid = its_pid().await?;
     let started = crate::procfs::start_time(pid);
-    let is_kwin = is_program(&process(pid), programs);
+    let is_kwin = runs_one_of(pid, programs);
     // The number may have gone to another process since the bus gave it. It
     // hasn't when the connection is still there and the process no newer.
     if its_pid().await? != pid || started.is_none() || crate::procfs::start_time(pid) != started {
@@ -109,8 +115,7 @@ pub async fn find_process(
 /// Whether process `parent` runs one of `wrappers` and started KWin's
 /// process `kwin`.
 pub fn started_by(kwin: u32, parent: u32, wrappers: &[PathBuf]) -> bool {
-    crate::procfs::status(kwin).is_some_and(|s| s.ppid == parent)
-        && is_program(&process(parent), wrappers)
+    crate::procfs::status(kwin).is_some_and(|s| s.ppid == parent) && runs_one_of(parent, wrappers)
 }
 
 /// KWin's description of itself.

@@ -89,9 +89,6 @@
 //! # Not done
 //!
 //! * For the app in front, see [`front`]'s own list.
-//! * A program that holds KWin's name without being KWin is logged, not
-//!   reported (§8.3, task T18), and the table of system programs of §5.4
-//!   (`sessions.toml`) isn't read: [`KWIN_PROGRAMS`] is built in.
 //! * No share has been completed through KDE's portal. It accepts the
 //!   agent (through the portal backend's own helper process), but its
 //!   dialog came up empty where this was run, without the rest of Plasma.
@@ -123,10 +120,10 @@ pub use backend::{agent_capture, KdeCapture, KdeTamper, Options};
 
 /// The files KWin runs from in a Wayland session, on the distributions
 /// Faro supports.
-pub const KWIN_PROGRAMS: &[&str] = &["/usr/bin/kwin_wayland"];
+pub const KWIN_PROGRAMS: &[&str] = crate::session_programs::KWIN;
 /// What starts KWin in a Plasma session, and again when it crashes. It makes
 /// the Wayland socket and hands it down.
-pub const KWIN_WRAPPERS: &[&str] = &["/usr/bin/kwin_wayland_wrapper"];
+pub const KWIN_WRAPPERS: &[&str] = crate::session_programs::KWIN_WRAPPER;
 
 #[cfg(target_os = "linux")]
 mod backend {

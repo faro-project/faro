@@ -52,13 +52,11 @@
 //! It doesn't hide itself, so the member can attach a debugger to it.
 //! They could then
 //!
-//! * **give the agent another PipeWire connection, or other streams,** and
-//!   so another picture. They can do that without the helper: the bus,
-//!   the portal and PipeWire all run as them (§5.4). The agent's own
-//!   checks are made on what arrives, not on who sent it: whose process
-//!   is behind a PipeWire connection is the connection's own property
-//!   (`SO_PEERCRED`), so §5.4's check of it (task T18) works on one that
-//!   came through here;
+//! * **give the agent another PipeWire connection, or other streams.** They
+//!   could do that without the helper: the bus, the portal and PipeWire all
+//!   run as them (§5.4). The agent goes by what arrives, not by who sent
+//!   it: the daemon must be the session's own, and the picture must be made
+//!   by the system's GNOME Shell or KWin ([`crate::pipewire::Producer`]);
 //! * **read the restore token.** The portal also writes it to its
 //!   permission store in the member's home, where every program of theirs
 //!   can read it, and one that gives it to the portal is shown the screen
@@ -92,6 +90,7 @@ use super::proto::Stream;
 use super::rules::PortalError;
 use super::wire::{News, Order};
 use crate::child::Running;
+use crate::session_programs::PORTAL;
 
 /// The hidden subcommand of `faro-agent` that is the helper.
 pub const SUBCOMMAND: &str = "portal-share";
@@ -123,6 +122,8 @@ const ORDER_LIMIT: Duration = Duration::from_secs(10);
 pub struct Helper {
     pub program: PathBuf,
     pub args: Vec<String>,
+    /// The files the portal may run ([`crate::session_programs::PORTAL`]).
+    pub portal: Vec<PathBuf>,
     /// See [`SETUP_LIMIT`].
     pub setup_limit: Duration,
 }
@@ -133,6 +134,7 @@ impl Default for Helper {
         Helper {
             program: "/proc/self/exe".into(),
             args: vec![SUBCOMMAND.into()],
+            portal: PORTAL.iter().map(Into::into).collect(),
             setup_limit: SETUP_LIMIT,
         }
     }
@@ -228,6 +230,11 @@ impl Helper {
         let running = self.start(bus, theirs).map_err(os)?;
         let order = Order::Share {
             token: token.map(str::to_owned),
+            portal: self
+                .portal
+                .iter()
+                .filter_map(|p| p.to_str().map(str::to_owned))
+                .collect(),
         };
         // A helper that is gone already says so at the next read.
         let _ = channel.send(&order.encode(), None);
@@ -361,14 +368,17 @@ impl Steps for Tell<'_> {
 /// went away or said what it can't mean.
 async fn serve(agent: &Channel) -> Option<()> {
     let order = tokio::time::timeout(ORDER_LIMIT, agent.recv()).await;
-    let Order::Share { token } = Order::decode(&order.ok()?.ok()??.bytes)? else {
+    let Order::Share { token, portal } = Order::decode(&order.ok()?.ok()??.bytes)? else {
         return None;
     };
     let say =
         |news: News, fd: Option<&OwnedFd>| agent.send(&news.encode(), fd.map(|fd| fd.as_fd())).ok();
     let share = async {
+        let files: Vec<PathBuf> = portal.into_iter().map(Into::into).collect();
         let portal = Portal::connect(None).await?;
-        let share = portal.share(token.as_deref(), &mut Tell(agent)).await?;
+        let share = portal
+            .share(token.as_deref(), &files, &mut Tell(agent))
+            .await?;
         Ok::<_, PortalError>((portal, share))
     };
     let shared = tokio::select! {

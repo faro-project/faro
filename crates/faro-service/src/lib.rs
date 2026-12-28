@@ -67,6 +67,8 @@ pub mod enroll_approval;
 pub mod enroll_server;
 #[cfg(target_os = "linux")]
 pub mod linux;
+#[cfg(target_os = "linux")]
+pub mod linux_looks;
 pub mod logging;
 pub mod model;
 pub mod program_files;

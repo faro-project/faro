@@ -69,6 +69,28 @@ pub fn os_release_value(text: &str, key: &str) -> Option<String> {
     Some(out)
 }
 
+/// The longest name a distribution is called by.
+const MAX_OS_NAME: usize = 64;
+
+/// What the distribution calls itself (`Ubuntu 24.04.1 LTS`), from
+/// `/etc/os-release`, fit to be shown: on one line, with nothing that turns
+/// the text around it, and not longer than 64 characters.
+pub fn os_name(os_release: &str) -> Option<String> {
+    let name = os_release_value(os_release, "PRETTY_NAME")?;
+    let turns = |c| matches!(c, '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{feff}' | '\u{61c}');
+    let shown = name
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .filter(|c| !turns(*c));
+    let words: Vec<String> = shown
+        .collect::<String>()
+        .split_whitespace()
+        .map(str::to_owned)
+        .collect();
+    let cut: String = words.join(" ").chars().take(MAX_OS_NAME).collect();
+    Some(cut.trim_end().to_owned()).filter(|n| !n.is_empty())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -98,6 +120,22 @@ mod tests {
         ] {
             assert_eq!(desktop_dir(bad, home), None, "{bad}");
         }
+    }
+
+    #[test]
+    fn the_name_of_the_distribution() {
+        let name = |v: &str| os_name(&format!("ID=x\nPRETTY_NAME={v}\n"));
+        assert_eq!(
+            name("\"Ubuntu 24.04.1 LTS\"").as_deref(),
+            Some("Ubuntu 24.04.1 LTS")
+        );
+        assert_eq!(
+            name("\"A \u{202e}B\t\u{1b} C\u{200b}\"").as_deref(),
+            Some("A B C")
+        );
+        assert_eq!(name(&"é".repeat(100)).map(|n| n.chars().count()), Some(64));
+        assert_eq!(name("\" \""), None);
+        assert_eq!(os_name("ID=arch\n"), None);
     }
 
     #[test]

@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use common::dbus::Bus;
 use common::pw::{Daemon, Monitor, Picture, Sends, VideoFormat};
 use faro_platform_linux::pipewire::{
-    Reader, Resends, Watch, ANSWERS_NEEDED, ANSWER_WAIT, AT_ONCE, FRESH_FOR, RENEW_WAIT,
+    Producer, Reader, Resends, Watch, ANSWERS_NEEDED, ANSWER_WAIT, AT_ONCE, FRESH_FOR, RENEW_WAIT,
     STALLED_AFTER,
 };
 use faro_platform_linux::pixels::Scaled;
@@ -25,8 +25,15 @@ fn open(daemon: &Daemon, nodes: &[u32], fresh_for: Duration) -> Reader {
 /// The same with what is known of the compositor.
 fn open_knowing(daemon: &Daemon, nodes: &[u32], fresh_for: Duration, known: &Resends) -> Reader {
     let watch = Watch::On(daemon.connect());
-    Reader::open_with(daemon.connect(), nodes, watch, fresh_for, known.clone())
-        .expect("open the reader")
+    Reader::open_with(
+        daemon.connect(),
+        nodes,
+        watch,
+        Producer::Any,
+        fresh_for,
+        known.clone(),
+    )
+    .expect("open the reader")
 }
 
 fn levels(reader: &Reader) -> Vec<Result<u8, String>> {
@@ -594,4 +601,55 @@ fn a_node_that_is_not_there_gives_an_error_not_a_hang_and_ends_the_reader() {
         assert!(Instant::now() < deadline, "the reader never gave up");
         std::thread::sleep(Duration::from_millis(200));
     }
+}
+
+#[test]
+fn a_picture_that_the_desktop_did_not_make_is_not_taken() {
+    let Some(daemon) = Daemon::start() else {
+        return;
+    };
+    let monitor = grey(&daemon, 90);
+    let open_by = |program: std::path::PathBuf, watch| {
+        let by = Producer::Runs(vec![program]);
+        let (nodes, known) = ([monitor.node], Resends::default());
+        Reader::open_with(daemon.connect(), &nodes, watch, by, FRESH_FOR, known)
+            .expect("open the reader")
+    };
+    // The stand-in's streams are this program's own.
+    let me = std::env::current_exe().expect("this program");
+    let reader = open_by(me.clone(), Watch::On(daemon.connect()));
+    read_until(&reader, "its own", Duration::from_secs(10), |l| {
+        l == [Ok(90)]
+    });
+
+    let reader = open_by("/usr/bin/gnome-shell".into(), Watch::On(daemon.connect()));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while reader.ended().is_none() {
+        let levels = levels(&reader);
+        assert!(levels[0].is_err(), "{levels:?}");
+        assert!(Instant::now() < deadline, "it goes on");
+    }
+    let why = levels(&reader)[0].clone().unwrap_err();
+    assert!(why.contains("not the system's desktop"), "{why}");
+
+    // Nobody says who makes them: this isn't the session's PipeWire.
+    let reader = open_by(me, Watch::Own);
+    let why = levels(&reader)[0].clone().unwrap_err();
+    assert!(why.contains("doesn't say who"), "{why}");
+}
+
+/// Not a test: a grey "monitor" of a member's own on the session's PipeWire,
+/// for `rigs/session-programs.sh`. Prints its node's number.
+#[test]
+#[ignore = "started by rigs/session-programs.sh"]
+fn a_monitor_of_the_member_s_own() {
+    let dir = std::env::var("XDG_RUNTIME_DIR").expect("a session");
+    let remote = std::os::unix::net::UnixStream::connect(format!("{dir}/pipewire-0"));
+    let monitor = Monitor::start_on(
+        remote.expect("PipeWire").into(),
+        Picture::bgrx(640, 480),
+        Box::new(|_, _| [90, 90, 90, 0]),
+    );
+    println!("node {}", monitor.node);
+    std::thread::sleep(Duration::from_secs(600));
 }

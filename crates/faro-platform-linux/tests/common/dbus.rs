@@ -169,6 +169,8 @@ pub fn portal_helper() -> Helper {
         args: ["--ignored", "--exact", "portal_share_helper"]
             .map(str::to_owned)
             .to_vec(),
+        // The stand-in for the portal is this program too.
+        portal: vec![std::env::current_exe().expect("this program")],
         ..Helper::default()
     }
 }

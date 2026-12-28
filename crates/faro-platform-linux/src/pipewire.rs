@@ -52,7 +52,17 @@
 //! anything but the node the portal named. The portal's connection can't
 //! show it that (it lists the shared nodes and no links), so the reader
 //! makes a second one of its own to the same daemon ([`Watch`]). Without
-//! that one it only logs that it can't watch.
+//! that one no picture is taken.
+//!
+//! # Only the desktop's own picture
+//!
+//! The same connection says who made a node: PipeWire notes the process
+//! behind each of its clients (`pipewire.sec.pid`, from the kernel). That
+//! has to be the system's GNOME Shell or KWin ([`Producer`]), or the
+//! monitor's captures fail: a program of the member's that answers in the
+//! place of the desktop's portal backend can only offer a node of its own
+//! (docs/LINUX.md §5.4). Not told apart: a second GNOME Shell or KWin that
+//! the member runs with nothing on it.
 //!
 //! # A frozen picture
 //!
@@ -207,8 +217,8 @@ pub fn read_frame(
 
 #[cfg(target_os = "linux")]
 pub use imp::{
-    Reader, Resends, Watch, ANSWERS_NEEDED, ANSWER_WAIT, AT_ONCE, CAPTURE_WAIT, FIRST_FRAME_WAIT,
-    FRESH_FOR, RENEW_WAIT, STALLED_AFTER,
+    Producer, Reader, Resends, Watch, ANSWERS_NEEDED, ANSWER_WAIT, AT_ONCE, CAPTURE_WAIT,
+    FIRST_FRAME_WAIT, FRESH_FOR, RENEW_WAIT, STALLED_AFTER,
 };
 
 #[cfg(target_os = "linux")]
@@ -220,7 +230,9 @@ mod imp {
     use pw::spa;
     use spa::param::video::VideoFormat as Spa;
     use std::cell::RefCell;
+    use std::collections::{HashMap, HashSet};
     use std::os::fd::{AsFd as _, AsRawFd as _, BorrowedFd, OwnedFd};
+    use std::path::PathBuf;
     use std::rc::Rc;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{mpsc, Arc, Mutex, MutexGuard, PoisonError};
@@ -260,6 +272,16 @@ mod imp {
         Own,
         /// On this one.
         On(OwnedFd),
+    }
+
+    /// Who may make the pictures.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub enum Producer {
+        /// Anyone (tests).
+        Any,
+        /// A process that runs one of these files, and only as long as the
+        /// links can be watched.
+        Runs(Vec<PathBuf>),
     }
 
     /// Who listens at the other end of a PipeWire connection: the
@@ -620,19 +642,27 @@ mod imp {
 
     impl Reader {
         /// Read `nodes` over the PipeWire connection `remote` (the
-        /// portal's `OpenPipeWireRemote`). Returns once the streams are
+        /// portal's `OpenPipeWireRemote`), whoever makes them. Returns once the streams are
         /// asked for; their first pictures come a moment later.
         pub fn open(remote: OwnedFd, nodes: &[u32]) -> Result<Reader, String> {
-            Self::open_with(remote, nodes, Watch::Own, FRESH_FOR, Resends::default())
+            Self::open_with(
+                remote,
+                nodes,
+                Watch::Own,
+                Producer::Any,
+                FRESH_FOR,
+                Resends::default(),
+            )
         }
 
-        /// [`Self::open`] with what earlier readers learned of the
-        /// compositor, and, for tests, another connection to watch the links
+        /// [`Self::open`] with who may make the pictures, what earlier readers
+        /// learned of the compositor, and, for tests, another connection to watch the links
         /// on and another age in place of [`FRESH_FOR`].
         pub fn open_with(
             remote: OwnedFd,
             nodes: &[u32],
             watch: Watch,
+            by: Producer,
             fresh_for: Duration,
             resends: Resends,
         ) -> Result<Reader, String> {
@@ -651,6 +681,7 @@ mod imp {
                         remote,
                         nodes_owned,
                         watch,
+                        by,
                         receiver,
                         ready_tx,
                         thread_status,
@@ -968,12 +999,13 @@ mod imp {
         remote: OwnedFd,
         nodes: Vec<u32>,
         watch: Watch,
+        by: Producer,
         receiver: pw::channel::Receiver<Command>,
         ready: mpsc::Sender<Result<(), String>>,
         status: Status,
     ) {
         pw::init();
-        if let Err(e) = serve(remote, &nodes, watch, receiver, &ready, &status) {
+        if let Err(e) = serve(remote, &nodes, watch, by, receiver, &ready, &status) {
             // Before `ready` was answered this is the open's error; after,
             // nobody is listening and the status says it.
             let _ = ready.send(Err(e.clone()));
@@ -986,6 +1018,7 @@ mod imp {
         remote: OwnedFd,
         nodes: &[u32],
         watch: Watch,
+        by: Producer,
         receiver: pw::channel::Receiver<Command>,
         ready: &mpsc::Sender<Result<(), String>>,
         status: &Status,
@@ -1109,8 +1142,15 @@ mod imp {
         }
         let streams = Rc::new(streams);
 
-        // What is linked to what.
+        // What is linked to what, and who made what.
         let links: Rc<RefCell<Vec<Link>>> = Rc::default();
+        let makers: Rc<RefCell<Makers>> = Rc::new(RefCell::new(Makers {
+            by,
+            watching: watch.is_some(),
+            clients: HashMap::new(),
+            nodes: HashMap::new(),
+            good: HashSet::new(),
+        }));
         let seen_by = watch.as_ref().unwrap_or(&core);
         let registry = seen_by
             .get_registry_rc()
@@ -1119,7 +1159,9 @@ mod imp {
             .add_listener_local()
             .global({
                 let (links, streams, status) = (links.clone(), streams.clone(), status.clone());
+                let makers = makers.clone();
                 move |global| {
+                    makers.borrow_mut().note(global);
                     let Some(link) = Link::of(global) else { return };
                     links.borrow_mut().push(link);
                     only_the_named(&streams, &links.borrow(), &status);
@@ -1127,7 +1169,9 @@ mod imp {
             })
             .global_remove({
                 let (links, streams, status) = (links.clone(), streams.clone(), status.clone());
+                let makers = makers.clone();
                 move |id| {
+                    makers.borrow_mut().forget(id);
                     links.borrow_mut().retain(|l| l.id != id);
                     // A number is used again: what has it next is not the
                     // monitor.
@@ -1166,11 +1210,20 @@ mod imp {
                 }
                 Command::Capture(wanted, reply) => {
                     only_the_named(&streams, &links.borrow(), &status);
+                    // The daemon has just answered on both connections, so
+                    // it has said what there is.
+                    let unknown = by_the_desktop(&streams, &mut makers.borrow_mut(), &status);
                     let frames = streams
                         .iter()
                         .zip(wanted)
-                        .map(|((_, held), wanted)| match wanted {
-                            true => held.borrow().frame(),
+                        .zip(unknown)
+                        .map(|(((_, held), wanted), unknown)| match wanted {
+                            true => match held.borrow().frame() {
+                                Ok(_) if unknown => {
+                                    Err("PipeWire doesn't say who makes the picture".into())
+                                }
+                                frame => frame,
+                            },
                             false => Err("not asked for".into()),
                         })
                         .collect();
@@ -1259,6 +1312,86 @@ mod imp {
         }
         // Not borrowed: the stream says at once that it is unconnected.
         let _ = stream.disconnect();
+    }
+
+    /// Who made the nodes there are.
+    struct Makers {
+        by: Producer,
+        /// PipeWire shows this connection its clients.
+        watching: bool,
+        /// Each client's process.
+        clients: HashMap<u32, u32>,
+        /// The client each node belongs to.
+        nodes: HashMap<u32, u32>,
+        /// The clients found to be the desktop.
+        good: HashSet<u32>,
+    }
+
+    impl Makers {
+        fn note(&mut self, global: &pw::registry::GlobalObject<&spa::utils::dict::DictRef>) {
+            let number =
+                |key: &str| -> Option<u32> { global.props.as_ref()?.get(key)?.parse().ok() };
+            match global.type_ {
+                pw::types::ObjectType::Client => {
+                    if let Some(pid) = number("pipewire.sec.pid") {
+                        self.clients.insert(global.id, pid);
+                    }
+                }
+                pw::types::ObjectType::Node => {
+                    if let Some(client) = number("client.id") {
+                        self.nodes.insert(global.id, client);
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        fn forget(&mut self, id: u32) {
+            self.clients.remove(&id);
+            self.nodes.remove(&id);
+            self.good.remove(&id);
+        }
+
+        /// Whether the desktop made `node`; `None` when that isn't known.
+        fn is_the_desktop_s(&mut self, node: u32) -> Option<bool> {
+            let Producer::Runs(programs) = &self.by else {
+                return Some(true);
+            };
+            if !self.watching {
+                return None;
+            }
+            let client = *self.nodes.get(&node)?;
+            if self.good.contains(&client) {
+                return Some(true);
+            }
+            let pid = *self.clients.get(&client)?;
+            // One that has ended is no longer shown by the kernel.
+            crate::procfs::start_time(pid)?;
+            let is = crate::kde::client::runs_one_of(pid, programs);
+            if is {
+                self.good.insert(client);
+            }
+            Some(is)
+        }
+    }
+
+    /// End every stream that shows something the desktop didn't make. The
+    /// answer: of which that isn't known.
+    fn by_the_desktop(streams: &[Open], makers: &mut Makers, status: &Status) -> Vec<bool> {
+        let judge = |(stream, held): &Open| {
+            let node = held.borrow().node;
+            let known = makers.is_the_desktop_s(node);
+            if known == Some(false) {
+                shut(
+                    stream,
+                    held,
+                    "the picture is made by a program that is not the system's desktop",
+                    status,
+                );
+            }
+            known.is_none()
+        };
+        streams.iter().map(judge).collect()
     }
 
     /// End every stream that something else than its own monitor's node is

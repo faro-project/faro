@@ -70,6 +70,11 @@ impl Daemon {
         Some(daemon)
     }
 
+    /// What is `/run/user/<uid>` in a session.
+    pub fn runtime(&self) -> &std::path::Path {
+        self.dir.path()
+    }
+
     fn socket(&self) -> PathBuf {
         self.dir.path().join("pipewire-0")
     }
@@ -226,15 +231,20 @@ struct Linking {
 
 impl Monitor {
     pub fn start(daemon: &Daemon, picture: Picture, paint: Paint) -> Monitor {
-        Self::start_linked(daemon, picture, paint, false)
+        Self::start_linked(daemon.connect(), picture, paint, false)
+    }
+
+    /// One on the PipeWire of a session.
+    pub fn start_on(remote: OwnedFd, picture: Picture, paint: Paint) -> Monitor {
+        Self::start_linked(remote, picture, paint, false)
     }
 
     /// One that somebody else links to its readers.
     pub fn start_unlinked(daemon: &Daemon, picture: Picture, paint: Paint) -> Monitor {
-        Self::start_linked(daemon, picture, paint, true)
+        Self::start_linked(daemon.connect(), picture, paint, true)
     }
 
-    fn start_linked(daemon: &Daemon, picture: Picture, paint: Paint, by_others: bool) -> Monitor {
+    fn start_linked(remote: OwnedFd, picture: Picture, paint: Paint, by_others: bool) -> Monitor {
         let sends = Arc::new(Mutex::new(Sends::Always));
         let linking = Arc::new(Mutex::new(Linking {
             by_others,
@@ -243,7 +253,6 @@ impl Monitor {
         let paint = Arc::new(Mutex::new(paint));
         let (quit, quit_rx) = pw::channel::channel::<()>();
         let (node_tx, node_rx) = mpsc::channel::<u32>();
-        let remote = daemon.connect();
         let thread = std::thread::Builder::new()
             .name("test-monitor".into())
             .spawn({

@@ -4,7 +4,7 @@
 //!
 //! ```text
 //! agent                                    helper
-//!   │ Share(restore token or none) ─────────▶│ CreateSession, SelectSources
+//!   │ Share(restore token or none, files) ──▶│ CreateSession, SelectSources
 //!   │◀─────────────── Asking(portal version) │ Start: a dialog may show
 //!   │◀────────────── Approved(token or none) │ OpenPipeWireRemote
 //!   │◀──────── Shared(streams) + descriptor ─│
@@ -38,15 +38,21 @@ pub const MAX_PACKET: usize = 1024;
 /// The longest restore token: what the service keeps
 /// (`faro_ipc::MAX_SCREEN_CAST_TOKEN`). Real ones have 36 characters.
 pub const MAX_TOKEN: usize = 256;
-/// The longest text of an error, in bytes.
+/// The longest text of an error or path of a file, in bytes.
 pub const MAX_TEXT: usize = 300;
+/// The most files a portal is told by.
+const MAX_FILES: usize = 2;
 
 /// What the agent tells the helper.
 #[derive(Clone, PartialEq, Eq)]
 pub enum Order {
     /// Share the screen, restoring with this token if there is one. Said
     /// once, first.
-    Share { token: Option<String> },
+    /// `portal`: the files the portal may run, or it isn't asked.
+    Share {
+        token: Option<String>,
+        portal: Vec<String>,
+    },
     /// End the share, and the helper.
     Close,
 }
@@ -91,7 +97,7 @@ pub enum News {
 impl std::fmt::Debug for Order {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Order::Share { token } => write!(f, "Share {{ token: {} }}", token.is_some()),
+            Order::Share { token, .. } => write!(f, "Share {{ token: {} }}", token.is_some()),
             Order::Close => f.write_str("Close"),
         }
     }
@@ -223,9 +229,16 @@ impl<'a> Fields<'a> {
 impl Order {
     pub fn encode(&self) -> Zeroizing<Vec<u8>> {
         match self {
-            Order::Share { token } => {
+            Order::Share { token, portal } => {
                 let mut w = Writer::new(1);
                 w.token(token.as_deref());
+                for file in portal
+                    .iter()
+                    .filter(|f| f.len() <= MAX_TEXT)
+                    .take(MAX_FILES)
+                {
+                    w.text(file);
+                }
                 w.0
             }
             Order::Close => Writer::new(2).0,
@@ -235,7 +248,14 @@ impl Order {
     pub fn decode(packet: &[u8]) -> Option<Order> {
         let mut f = Fields(packet);
         let order = match f.byte()? {
-            1 => Order::Share { token: f.token()? },
+            1 => {
+                let token = f.token()?;
+                let mut portal = Vec::new();
+                while !f.0.is_empty() {
+                    portal.push(f.text(MAX_TEXT)?.to_owned());
+                }
+                Order::Share { token, portal }
+            }
             2 => Order::Close,
             _ => return None,
         };
@@ -390,9 +410,13 @@ mod tests {
     #[test]
     fn messages_arrive_as_they_were_sent() {
         for order in [
-            Order::Share { token: None },
+            Order::Share {
+                token: None,
+                portal: Vec::new(),
+            },
             Order::Share {
                 token: Some("t".repeat(MAX_TOKEN)),
+                portal: vec!["/usr/libexec/xdg-desktop-portal".into(), "/b".into()],
             },
             Order::Close,
         ] {
@@ -509,6 +533,7 @@ mod tests {
         let token = Some("secret".to_owned());
         let order = Order::Share {
             token: token.clone(),
+            portal: Vec::new(),
         };
         let news = News::Approved { token };
         assert!(!format!("{order:?} {news:?}").contains("secret"));

@@ -413,24 +413,8 @@ pub async fn manager_environment_at(path: &Path, uid: u32) -> zbus::Result<Vec<S
         }
     }
     within(async {
-        let (mut theirs, mut to_theirs) = tokio::net::UnixStream::connect(path).await?.into_split();
-        // zbus takes messages of up to 128 megabytes. What the manager says
-        // reaches it through a pair of sockets that carries only so much.
-        let (ours, end) = tokio::net::UnixStream::pair()?;
-        let (mut from_zbus, mut to_zbus) = end.into_split();
-        let relay = async {
-            use tokio::io::{copy, AsyncReadExt as _, AsyncWriteExt as _};
-            let mut answers = (&mut theirs).take(MANAGER_READ_LIMIT);
-            let up = copy(&mut from_zbus, &mut to_theirs);
-            let down = async {
-                let _ = copy(&mut answers, &mut to_zbus).await;
-                to_zbus.shutdown().await
-            };
-            let _ = tokio::join!(up, down);
-            // Never the first to be done: zbus says what went wrong.
-            std::future::pending::<()>().await;
-        };
-        let ask = async {
+        let theirs = tokio::net::UnixStream::connect(path).await?;
+        limited(theirs, MANAGER_READ_LIMIT, async |ours| {
             let conn = zbus::connection::Builder::unix_stream(ours)
                 .p2p()
                 .build()
@@ -446,13 +430,40 @@ pub async fn manager_environment_at(path: &Path, uid: u32) -> zbus::Result<Vec<S
                 .await?;
             let value: zbus::zvariant::OwnedValue = reply.body().deserialize()?;
             Ok(Vec::<String>::try_from(value)?)
-        };
-        tokio::select! {
-            r = ask => r,
-            () = relay => Err(zbus::Error::Failure("the connection ended".into())),
-        }
+        })
+        .await
     })
     .await
+}
+
+/// Talk to `theirs`, a program of the member's, through a stream that brings
+/// no more than `limit` bytes from it. zbus takes messages of up to 128
+/// megabytes, so what comes in reaches it through a pair of sockets that
+/// carries only so much.
+pub(crate) async fn limited<T>(
+    theirs: tokio::net::UnixStream,
+    limit: u64,
+    ask: impl AsyncFnOnce(tokio::net::UnixStream) -> zbus::Result<T>,
+) -> zbus::Result<T> {
+    let (mut theirs, mut to_theirs) = theirs.into_split();
+    let (ours, end) = tokio::net::UnixStream::pair()?;
+    let (mut from_zbus, mut to_zbus) = end.into_split();
+    let relay = async {
+        use tokio::io::{copy, AsyncReadExt as _, AsyncWriteExt as _};
+        let mut answers = (&mut theirs).take(limit);
+        let up = copy(&mut from_zbus, &mut to_theirs);
+        let down = async {
+            let _ = copy(&mut answers, &mut to_zbus).await;
+            to_zbus.shutdown().await
+        };
+        let _ = tokio::join!(up, down);
+        // Never the first to be done: zbus says what went wrong.
+        std::future::pending::<()>().await;
+    };
+    tokio::select! {
+        r = ask(ours) => r,
+        () = relay => Err(zbus::Error::Failure("the connection ended".into())),
+    }
 }
 
 #[cfg(test)]

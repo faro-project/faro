@@ -27,9 +27,6 @@ pub const MODEL_MANIFEST: &str = "/usr/share/faro/models/opennsfw/manifest.json"
 pub const DOMAINS_MANIFEST: &str = "/usr/share/faro/domains/domains.manifest.json";
 /// Licences and attribution for third-party parts of the package.
 pub const NOTICES_DIR: &str = "/usr/share/faro/notices";
-/// The table of the system's own session programs the agent checks
-/// (the portal, GNOME Shell, KWin, PipeWire; §5.4).
-pub const SESSION_PROGRAMS: &str = "/usr/share/faro/sessions.toml";
 /// The agent's PipeWire client configuration (§5.3).
 pub const PIPEWIRE_CLIENT_CONF: &str = "/usr/share/faro/pipewire/client.conf";
 /// The GNOME Shell extension (§7.1).
@@ -48,13 +45,38 @@ pub const POLKIT_ENROLL_ACTION: &str = "org.faro-project.enroll";
 pub const UNIT_FILE: &str = "/usr/lib/systemd/system/faro-service.service";
 /// The unit's name.
 pub const UNIT_NAME: &str = "faro-service.service";
-/// Where an administrator's drop-ins for the unit would go: any file in it
-/// is an `integrity_failure` (§8.1).
-pub const UNIT_DROPIN_DIRS: &[&str] = &[
-    "/etc/systemd/system/faro-service.service.d",
-    "/run/systemd/system/faro-service.service.d",
-    "/usr/lib/systemd/system/faro-service.service.d",
+/// Where systemd looks for units other than the package's directory, first
+/// the ones that win. A unit of [`UNIT_NAME`] there takes the place of the
+/// package's (a link to `/dev/null` masks it), and drop-ins there change it:
+/// each is an `integrity_failure` (§8.1).
+pub const UNIT_OVERRIDE_DIRS: &[&str] = &[
+    // `systemctl set-property`.
+    "/etc/systemd/system.control",
+    "/run/systemd/system.control",
+    "/run/systemd/transient",
+    "/run/systemd/generator.early",
+    "/etc/systemd/system",
+    "/etc/systemd/system.attached",
+    "/run/systemd/system",
+    "/run/systemd/system.attached",
+    "/run/systemd/generator",
+    "/usr/local/lib/systemd/system",
+    "/run/systemd/generator.late",
 ];
+/// The package's own directory for units, where only distributions put
+/// drop-ins for every service.
+pub const UNIT_DIR: &str = "/usr/lib/systemd/system";
+/// The directories in a unit directory whose drop-ins apply to
+/// [`UNIT_NAME`]: its own, its prefix's, and every service's. The last is
+/// the distribution's to use in [`UNIT_DIR`] (Fedora does), and nobody
+/// else's.
+pub const UNIT_DROPIN_DIRS: &[&str] = &[
+    "faro-service.service.d",
+    "faro-.service.d",
+    ALL_SERVICES_DROPIN_DIR,
+];
+/// See [`UNIT_DROPIN_DIRS`].
+pub const ALL_SERVICES_DROPIN_DIR: &str = "service.d";
 
 /// The service's configuration, kept on upgrade.
 pub const CONFIG_FILE: &str = "/etc/faro/service.toml";

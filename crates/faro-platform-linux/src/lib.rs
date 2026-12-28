@@ -23,6 +23,8 @@
 //! | Sessions | [`logind`]: graphical logind sessions over D-Bus, watched; [`display_server`]: what runs in a session logind doesn't call graphical | service |
 //! | Starting agents | [`launch`] (as the user, a scope, a pidfd) with the environment of [`agent_env`], on the session's own display ([`session_display`]) | service |
 //! | The peer check | [`procfs`] (`TracerPid`, the running file) and [`integrity`] (who can change Faro's files) | service |
+//! | The session's own programs | [`session_programs`]: which files the bus, the portal, the desktop and PipeWire must be, and whether they are | both |
+//! | Virtual machine, VPN, remote desktop | [`tamper`], asking the kernel over [`netlink`] | service |
 //! | Enrollment approval | [`polkit`]: `org.faro-project.enroll`, the agent's process as the subject | service |
 //! | Clock set | [`clock_change`]: a `timerfd` cancelled when the clock is set | service |
 //! | The journal | [`journal`]: whether stderr is systemd's journal stream | service |
@@ -68,6 +70,7 @@ pub mod kde;
 pub mod launch;
 pub mod layout;
 pub mod logind;
+pub mod netlink;
 pub mod pipewire;
 pub mod pixels;
 pub mod pkgfile;
@@ -76,6 +79,8 @@ pub mod portal;
 pub mod procfs;
 pub mod session;
 pub mod session_display;
+pub mod session_programs;
+pub mod tamper;
 pub mod unavailable;
 pub mod wayland;
 pub mod x11;
@@ -148,6 +153,7 @@ impl LinuxPlatform {
                     outputs: portal::Outputs::Mutter(
                         gnome::SHELL_PROGRAMS.iter().map(Into::into).collect(),
                     ),
+                    reader: portal::pipewire_reader(gnome::SHELL_PROGRAMS.iter().copied()),
                     ..portal::Options::default()
                 };
                 let (capture, tamper) = portal::agent_capture(tokens.clone(), options);
@@ -185,6 +191,7 @@ impl LinuxPlatform {
                         outputs: portal::Outputs::Kwin(
                             kde::KWIN_PROGRAMS.iter().map(Into::into).collect(),
                         ),
+                        reader: portal::pipewire_reader(kde::KWIN_PROGRAMS.iter().copied()),
                         ..portal::Options::default()
                     }),
                     shared,

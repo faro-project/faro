@@ -131,6 +131,23 @@ type SignalKey = (
     Option<String>,
 );
 
+/// What the `boot` event calls the system: `linux x86_64`, or on Linux what
+/// the distribution calls itself, `Ubuntu 24.04.1 LTS (x86_64)`.
+fn os_name() -> String {
+    let arch = std::env::consts::ARCH;
+    #[cfg(target_os = "linux")]
+    {
+        let named = ["/etc/os-release", "/usr/lib/os-release"]
+            .iter()
+            .find_map(|f| std::fs::read_to_string(f).ok())
+            .and_then(|text| faro_platform_linux::xdg::os_name(&text));
+        if let Some(name) = named {
+            return format!("{name} ({arch})");
+        }
+    }
+    format!("{} {arch}", std::env::consts::OS)
+}
+
 fn signal_key(sig: &TamperSignal, account: &Option<String>) -> SignalKey {
     let detail = match sig {
         TamperSignal::PermissionRevoked {
@@ -1458,7 +1475,7 @@ impl Core {
     pub async fn startup(&mut self) {
         self.recover_timeline().await;
         let body = EventBody::Boot {
-            os: format!("{} {}", std::env::consts::OS, std::env::consts::ARCH),
+            os: os_name(),
             client_version: env!("CARGO_PKG_VERSION").to_owned(),
         };
         if let Some((seq, _)) = self.emit(body).await {
@@ -3446,6 +3463,14 @@ impl Core {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_boot_names_the_system() {
+        let name = os_name();
+        assert!(name.contains(std::env::consts::ARCH), "{name}");
+        // Every Linux distribution this is tested on calls itself something.
+        assert!(!name.starts_with("linux "), "{name}");
+    }
 
     #[test]
     fn which_permission_changes_are_revocations() {

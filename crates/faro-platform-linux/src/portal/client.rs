@@ -27,9 +27,11 @@
 //! **Whose answers count.** Signals are taken only from the bus
 //! connection that owns the portal's name when the conversation starts. A
 //! `Response` any other program on the session bus sends to the helper's
-//! request path is not seen. (A member can still replace the portal
-//! itself, which runs as them: §5.4. That is the service's check to make,
-//! task T18.)
+//! request path is not seen. And that connection must be the system's
+//! portal ([`PORTAL`](crate::session_programs::PORTAL)): one that a program
+//! of the member's took its name with is given nothing, least of all the
+//! token (§5.4). That is as well as an ordinary user can tell; the service
+//! looks too.
 //!
 //! **Limits.** Every call has a time limit but the wait for `Start`'s
 //! answer, which is a person's.
@@ -38,6 +40,7 @@
 
 use std::collections::HashMap;
 use std::os::fd::OwnedFd;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
@@ -67,6 +70,9 @@ pub trait Steps {
 fn failed(what: &str, e: impl std::fmt::Display) -> PortalError {
     PortalError::Failed(format!("{what}: {e}"))
 }
+
+/// Another program has the portal's name.
+pub const NOT_THE_PORTAL: &str = "its name is held by a program that is not the system's portal";
 
 /// What `xdg-desktop-portal` (run: 1.18.4) answers when asked about an
 /// interface it doesn't have.
@@ -223,7 +229,7 @@ impl Portal {
     /// The bus connection that owns the portal's name, started if nobody
     /// does yet: the portal is a service of the user's that runs from the
     /// first call to it on, and asking who owns a name is no such call.
-    async fn owner(&self) -> Result<OwnedUniqueName, PortalError> {
+    async fn owner(&self, programs: &[PathBuf]) -> Result<OwnedUniqueName, PortalError> {
         let bus = zbus::fdo::DBusProxy::new(&self.conn)
             .await
             .map_err(|e| PortalError::NoBus(e.to_string()))?;
@@ -232,11 +238,19 @@ impl Portal {
         // portal that was started by hand is there without a service file.
         let started = bus.start_service_by_name(name.clone(), 0).await;
         let owner = bus.get_name_owner(name.into()).await;
-        owner.map_err(|nobody| match started {
+        let owner = owner.map_err(|nobody| match started {
             Err(zbus::fdo::Error::ServiceUnknown(why)) => PortalError::NoPortal(why),
             Err(e) => failed("starting the portal", e),
             Ok(_) => PortalError::NoPortal(format!("nothing owns {}: {nobody}", proto::BUS_NAME)),
-        })
+        })?;
+        let pid = bus
+            .get_connection_unix_process_id(owner.clone().into())
+            .await
+            .map_err(|e| failed("the portal's process", e))?;
+        if !crate::kde::client::runs_one_of(pid, programs) {
+            return Err(PortalError::Failed(NOT_THE_PORTAL.into()));
+        }
+        Ok(owner)
     }
 
     async fn property(&self, name: &str) -> Result<OwnedValue, PortalError> {
@@ -308,7 +322,7 @@ impl Portal {
         let reply = self
             .conn
             .call_method(
-                Some(proto::BUS_NAME),
+                Some(owner),
                 proto::OBJECT_PATH,
                 Some(proto::SCREEN_CAST),
                 method,
@@ -357,7 +371,7 @@ impl Portal {
                     let _ = self
                         .conn
                         .call_method(
-                            Some(proto::BUS_NAME),
+                            Some(owner),
                             path.as_str(),
                             Some(proto::REQUEST),
                             "Close",
@@ -374,12 +388,15 @@ impl Portal {
     /// earlier grant without asking, if it still can; otherwise, or
     /// without one, it shows its dialog and this waits for the person, for
     /// as long as it takes. `steps` hears how it goes.
+    ///
+    /// Nothing is asked of a portal that runs none of `programs`.
     pub async fn share(
         &self,
         restore_token: Option<&str>,
+        programs: &[PathBuf],
         steps: &mut impl Steps,
     ) -> Result<Share, PortalError> {
-        let owner = self.owner().await?;
+        let owner = self.owner(programs).await?;
         // xdg-desktop-portal leaves out what this desktop has no backend for,
         // and GLib answers a question about it with "invalid arguments".
         let version = self.number("version").await.map_err(|e| match e {
@@ -512,7 +529,7 @@ impl Portal {
         let reply = self
             .conn
             .call_method(
-                Some(proto::BUS_NAME),
+                Some(owner),
                 proto::OBJECT_PATH,
                 Some(proto::SCREEN_CAST),
                 "OpenPipeWireRemote",

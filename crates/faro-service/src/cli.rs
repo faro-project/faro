@@ -1483,18 +1483,16 @@ fn cmd_diagnose(config: &Config, config_file: PathBuf, o: DiagnoseOptions) -> Re
 }
 
 /// Linux: `faro-service run` as the systemd unit starts it (LINUX.md §5.1):
-/// the service with the session agents' launcher beside it, the integrity
-/// check of Faro's files every minute, and the wall clock watched for
-/// being set.
+/// the service with the session agents' launcher beside it, a look every
+/// minute at Faro's files, the sessions' programs and the computer
+/// ([`crate::linux_looks`]), and the wall clock watched for being set.
 #[cfg(target_os = "linux")]
 mod linux_service {
     use super::*;
+    use crate::linux_looks::{self, Reports};
     use crate::source::linux_agents::{AgentLauncher, LauncherEvent};
     use faro_proto::body::TamperSignal;
-    use std::collections::BTreeSet;
-
-    /// How often Faro's files are checked (LINUX.md §8.1).
-    const INTEGRITY_EVERY: Duration = Duration::from_secs(60);
+    use tokio::time::Instant;
 
     pub(super) async fn run(config: Config) -> Result<(), CliError> {
         let (events_tx, mut events) = tokio::sync::mpsc::channel(16);
@@ -1513,9 +1511,8 @@ mod linux_service {
         let mut signals: Option<crate::ServiceSignals> = None;
         let stopping_too = stopping.clone();
         let mut told = false;
-        // Seen before the service was enrolled and running: kept until it is.
-        // The account is `None` where there is none to name.
-        let mut pending: Vec<(TamperSignal, Option<String>)> = Vec::new();
+        // Also holds what is seen before the service is enrolled and running.
+        let mut reports = Reports::default();
         // The version floor (LINUX.md §12.3): reported at every start
         // until the version is back at or above the highest that ran.
         let running = faro_update::Version::parse(env!("CARGO_PKG_VERSION"))
@@ -1525,12 +1522,11 @@ mod linux_service {
         {
             Ok(Some(component)) => {
                 tracing::error!(problem = %component, "an older Faro was installed by hand");
-                pending.push((TamperSignal::IntegrityFailure { component }, None));
+                reports.once(TamperSignal::IntegrityFailure { component }, None);
             }
             Ok(None) => {}
             Err(e) => tracing::warn!(error = %e, "cannot check the version floor"),
         }
-        let mut reported: BTreeSet<String> = BTreeSet::new();
         let run = cmd_run_until(
             config,
             None,
@@ -1544,9 +1540,20 @@ mod linux_service {
             Some(sig_tx),
         );
         tokio::pin!(run);
-        let mut integrity = tokio::time::interval(INTEGRITY_EVERY);
-        integrity.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let packaged = tokio::task::spawn_blocking(|| {
+            use faro_platform_linux::{install_cmd, layout};
+            install_cmd::installed_format(layout::SERVICE_PROGRAM).is_some()
+        });
+        let packaged = packaged.await.unwrap_or(false);
+        // One look at a time, beside this loop: a member's session can take
+        // its time to answer.
+        let mut looking = tokio::task::JoinSet::new();
+        let mut next_look = Instant::now();
+        let mut next_full_look = next_look;
         loop {
+            if let Some(s) = &signals {
+                reports.offer(|t, account| s.tamper_in(t, account));
+            }
             tokio::select! {
                 r = &mut run => return r,
                 Some(Ok(s)) = async {
@@ -1555,7 +1562,6 @@ mod linux_service {
                         None => std::future::pending().await,
                     }
                 } => {
-                    pending.retain(|(t, account)| !s.tamper_in(t.clone(), account.clone()));
                     signals = Some(s);
                     sig_rx = None;
                 },
@@ -1575,12 +1581,7 @@ mod linux_service {
                         let t = TamperSignal::IntegrityFailure {
                             component: component.to_owned(),
                         };
-                        let taken = signals
-                            .as_ref()
-                            .is_some_and(|s| s.tamper_in(t.clone(), Some(account.clone())));
-                        if !taken {
-                            pending.push((t, Some(account)));
-                        }
+                        reports.once(t, Some(account));
                     }
                 },
                 r = async {
@@ -1600,27 +1601,21 @@ mod linux_service {
                         clock = None;
                     }
                 },
-                _ = integrity.tick() => {
-                    // What the core had no room for.
-                    if let Some(s) = &signals {
-                        pending.retain(|(t, account)| !s.tamper_in(t.clone(), account.clone()));
+                () = tokio::time::sleep_until(next_look), if looking.is_empty() => {
+                    let full = Instant::now() >= next_full_look;
+                    if full {
+                        next_full_look = Instant::now() + linux_looks::EVERY;
                     }
-                    let found = tokio::task::spawn_blocking(
-                        faro_platform_linux::integrity::installed_files_tamper,
-                    )
-                    .await
-                    .unwrap_or_default();
-                    for component in found {
-                        if reported.contains(&component) {
-                            continue;
-                        }
-                        tracing::error!(problem = %component, "Faro's files or settings were changed");
-                        let t = TamperSignal::IntegrityFailure { component: component.clone() };
-                        // Remembered once the core has taken it; a full
-                        // queue, or no service yet, means it is offered again.
-                        if signals.as_ref().is_some_and(|s| s.tamper(t)) {
-                            reported.insert(component);
-                        }
+                    looking.spawn(linux_looks::look(full, packaged));
+                },
+                Some(looked) = looking.join_next() => {
+                    match looked {
+                        Ok(l) => reports.looked(l, linux_looks::account_name),
+                        Err(e) => tracing::error!(error = %e, "a look at Faro's files and sessions failed"),
+                    }
+                    next_look = next_full_look;
+                    if reports.look_again() {
+                        next_look = next_look.min(Instant::now() + linux_looks::AGAIN_AFTER);
                     }
                 }
             }

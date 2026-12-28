@@ -174,6 +174,28 @@ fn reds(frames: &[Frame]) -> Vec<u8> {
 }
 
 #[test]
+fn a_program_in_the_portal_s_place_is_asked_nothing() {
+    let Some(bus) = Bus::start() else { return };
+    let portal = FakePortal::start(&bus, &[LEFT]);
+    portal.with(|s| _ = s.valid_tokens.insert("held".into()));
+    // The stand-in runs this program, which isn't the system's portal.
+    let mut b = backend(&bus, Some("held"), |o| {
+        o.helper.portal = faro_platform_linux::session_programs::PORTAL
+            .iter()
+            .map(Into::into)
+            .collect();
+    });
+    wait_until("the capture says why", || {
+        matches!(
+            b.capture.capture_all_displays(),
+            Err(PlatformError::Unavailable(why)) if why.contains("not the system's portal")
+        )
+    });
+    assert_eq!(portal.with(|s| (s.dialogs, s.callers.len())), (0, 0));
+    assert!(portal.with(|s| s.valid_tokens.contains("held")));
+}
+
+#[test]
 fn the_first_share_asks_and_the_token_goes_to_the_service() {
     let Some(bus) = Bus::start() else { return };
     let portal = FakePortal::start(&bus, &[LEFT, RIGHT]);
