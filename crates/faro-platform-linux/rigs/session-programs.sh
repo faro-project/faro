@@ -6,7 +6,7 @@
 #
 #   cargo build -p faro-platform-linux --example session_look --example portal_probe
 #   cargo test -p faro-platform-linux --test pipewire_stream --no-run
-#   sudo rigs/session-programs.sh [CASE...]       about six minutes for all
+#   sudo rigs/session-programs.sh [CASE...]       about four minutes for all
 #
 # The cases are the functions below. What the programs printed is kept in
 # target/session-programs/<case>/. BUILT names another folder than
@@ -216,7 +216,7 @@ producer)
     wait $PROBE
     grep -q "1280x720\|frame\|Granted" "$R/log/real.log" && ! grep -q "not the system" "$R/log/real.log" ||
         { cat "$R/log/real.log" >&2; bad "GNOME's own picture is taken"; }
-    grep -q "average" "$R/log/real.log" || { cat "$R/log/real.log" >&2; bad "GNOME's own picture is taken"; }
+    grep -q "quarters" "$R/log/real.log" || { cat "$R/log/real.log" >&2; bad "GNOME's own picture is taken"; }
     ok "GNOME's own picture is taken"
     "$MONITOR" --ignored --exact a_monitor_of_the_member_s_own --nocapture > "$R/log/monitor.log" 2>&1 & sleep 2
     node=$(sed -n 's/.*node \([0-9]*\)$/\1/p' "$R/log/monitor.log")
@@ -226,7 +226,7 @@ producer)
     bash "$R/portal.sh" & sleep 2
     finds "$WRONG GNOME's desktop portal" "a Python program as GNOME's part of the portal"
     $probe > "$R/log/false.log" 2>&1
-    grep -q "not the system's desktop" "$R/log/false.log" && ! grep -q "average" "$R/log/false.log" ||
+    grep -q "not the system's desktop" "$R/log/false.log" && ! grep -q "quarters" "$R/log/false.log" ||
         { cat "$R/log/false.log" >&2; bad "the picture it offers is not taken"; }
     ok "the picture it offers is not taken"
     ;;
