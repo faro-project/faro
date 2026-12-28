@@ -102,6 +102,7 @@ pub use faro_platform::hidden_windows::{
     MIN_HIDDEN_AREA, MIN_STRIPS, MIN_STRIP_SIDE, REARM_AFTER, REPORT_AGAIN_AFTER,
 };
 use faro_platform::hidden_windows::{apps_with_enough_area, non_empty_label, HiddenArea};
+pub use faro_platform::vm::{bios_looks_virtual, cpuid_says_guest, guest_from_cpuid};
 use faro_platform::vpn::is_routable_tunnel_addr;
 use faro_platform::{TamperSignal, TamperSignals};
 use windows::core::BOOL;
@@ -148,31 +149,6 @@ pub fn edges(prev: &TamperObservation, next: &TamperObservation) -> Vec<TamperSi
 // Virtual machines
 // ---------------------------------------------------------------------------
 
-/// Firmware vendor/product fragments of virtual platforms (lowercase).
-const VIRTUAL_FIRMWARE: &[&str] = &[
-    "vmware",
-    "virtualbox",
-    "innotek",
-    "qemu",
-    "kvm",
-    "parallels",
-    "xen",
-    "bochs",
-    "bhyve",
-    "virtual machine",
-    "amazon ec2",
-    "google compute engine",
-];
-
-/// Whether the BIOS manufacturer or product name is a virtual platform.
-pub fn bios_looks_virtual(manufacturer: &str, product: &str) -> bool {
-    let m = manufacturer.to_ascii_lowercase();
-    let p = product.to_ascii_lowercase();
-    VIRTUAL_FIRMWARE
-        .iter()
-        .any(|k| m.contains(k) || p.contains(k))
-}
-
 /// `(SystemManufacturer, SystemProductName)` from the SMBIOS copy Windows
 /// keeps under `HKLM\HARDWARE\DESCRIPTION\System\BIOS` (readable by users).
 pub fn bios_strings() -> (String, String) {
@@ -181,57 +157,6 @@ pub fn bios_strings() -> (String, String) {
         crate::registry::string(KEY, "SystemManufacturer").unwrap_or_default(),
         crate::registry::string(KEY, "SystemProductName").unwrap_or_default(),
     )
-}
-
-/// Decide from CPUID values whether we are a guest (see module docs).
-/// `leaf1_ecx` is CPUID 1's ECX, `vendor` the 12-byte vendor of leaf
-/// 0x40000000, `hv_features_ebx` Hyper-V's leaf 0x40000003 EBX.
-pub fn guest_from_cpuid(leaf1_ecx: u32, vendor: &[u8; 12], hv_features_ebx: u32) -> bool {
-    let hypervisor = leaf1_ecx & (1 << 31) != 0;
-    if !hypervisor {
-        return false;
-    }
-    if vendor == b"Microsoft Hv" {
-        // CreatePartitions: only the root partition (the host) has it.
-        return hv_features_ebx & 1 == 0;
-    }
-    true
-}
-
-/// CPUID's view (x86 only; `false` elsewhere).
-pub fn cpuid_says_guest() -> bool {
-    #[cfg(any(target_arch = "x86_64", target_arch = "x86"))]
-    {
-        #[cfg(target_arch = "x86")]
-        use std::arch::x86::__cpuid;
-        #[cfg(target_arch = "x86_64")]
-        use std::arch::x86_64::__cpuid;
-        #[allow(unused_unsafe)]
-        // SAFETY: CPUID is available on every x86 CPU Windows 10 runs on;
-        // hypervisor leaves are defined whenever the hypervisor bit is set
-        // and are only read then.
-        unsafe {
-            let l1 = __cpuid(1);
-            if l1.ecx & (1 << 31) == 0 {
-                return false;
-            }
-            let v = __cpuid(0x4000_0000);
-            let mut vendor = [0u8; 12];
-            vendor[..4].copy_from_slice(&v.ebx.to_le_bytes());
-            vendor[4..8].copy_from_slice(&v.ecx.to_le_bytes());
-            vendor[8..].copy_from_slice(&v.edx.to_le_bytes());
-            let features = if v.eax >= 0x4000_0003 {
-                __cpuid(0x4000_0003).ebx
-            } else {
-                0
-            };
-            guest_from_cpuid(l1.ecx, &vendor, features)
-        }
-    }
-    #[cfg(not(any(target_arch = "x86_64", target_arch = "x86")))]
-    {
-        false
-    }
 }
 
 /// Whether this machine is a virtual machine (see module docs).

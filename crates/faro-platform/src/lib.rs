@@ -27,6 +27,7 @@ pub mod screen_cast;
 pub mod session;
 pub mod synthetic;
 pub mod ui;
+pub mod vm;
 pub mod vpn;
 pub mod zipw;
 
