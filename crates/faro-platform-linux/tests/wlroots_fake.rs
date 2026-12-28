@@ -271,6 +271,41 @@ fn a_screen_unplugged_while_it_is_asked_for_is_no_failure() {
     assert_eq!(tamper.poll(), []);
 }
 
+/// The failure comes first, and why a moment later.
+#[test]
+fn a_failure_waits_to_hear_whether_the_screen_has_gone() {
+    for image_copy in [false, true] {
+        for (how, dark) in [
+            (Shot::FailsThenDark, vec![position_id((320, 0))]),
+            (Shot::FailsThenUnplugged, vec![]),
+            // One that has only failed has.
+            (Shot::Fails, vec![]),
+        ] {
+            let way = wlr::Offers {
+                image_copy,
+                ..wlr::Offers::sway()
+            };
+            let desk = Desk::new(way, two());
+            let compositor = desk.connect();
+            assert!(matches!(
+                compositor.link(Duration::from_secs(5)),
+                Link::Up(Some(_))
+            ));
+            desk.fake().shot(1, how);
+            let until = Instant::now() + Duration::from_secs(3);
+            let all = compositor.pictures(until).expect("an answer");
+            assert_eq!(all.taken.len(), 1, "{how:?}");
+            assert_eq!(all.dark, dark, "{how:?}");
+            let failed: Vec<u32> = all.failed.iter().map(|(id, _)| *id).collect();
+            let want = match how {
+                Shot::Fails => vec![position_id((320, 0))],
+                _ => vec![],
+            };
+            assert_eq!(failed, want, "{how:?}");
+        }
+    }
+}
+
 #[test]
 fn idle_time_comes_over_the_same_connection() {
     let desk = Desk::new(wlr::Offers::sway(), two());
@@ -446,9 +481,32 @@ fn the_window_in_front_goes_by_its_program_where_sway_says_whose_it_is() {
     wait_until("its title", || {
         window.window_title().as_deref() == Some("3")
     });
+    // It didn't have to stay so: sway is asked again when the title changes,
+    *front.lock().unwrap() = ("c", "a page".into());
+    desk.fake().retitle(three, "a page");
+    wait_until("the third's process", || window.pid() == Some(me));
+    assert_eq!(app().as_deref(), Some(program.as_str()));
+
+    // and when the window comes to the front again.
+    let four = desk.fake().open_window("d", "four");
+    wait_until("the fourth", || app().as_deref() == Some("d"));
+    assert_eq!(window.pid(), None);
     // Back to one whose process is known.
     desk.fake().focus(Some(one));
-    wait_until("the first", || window.pid() == Some(me));
+    wait_until("the first", || {
+        window.window_title().as_deref() == Some("one")
+    });
+    assert_eq!(window.pid(), Some(me));
+    *front.lock().unwrap() = ("d", "four".into());
+    desk.fake().focus(Some(four));
+    wait_until("the fourth's process", || {
+        window.window_title().as_deref() == Some("four") && window.pid() == Some(me)
+    });
+    desk.fake().close_window(four);
+    desk.fake().focus(Some(one));
+    wait_until("the first again", || {
+        window.window_title().as_deref() == Some("one")
+    });
     desk.fake().close_window(one);
     wait_until("none", || app().is_none());
     desk.fake().close_window(two);

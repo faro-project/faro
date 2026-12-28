@@ -76,6 +76,10 @@ pub enum Shot {
     GoesDark,
     /// The screen is unplugged, and then nothing is said.
     Unplugged,
+    /// It fails, and that the screen is off comes a moment later.
+    FailsThenDark,
+    /// It fails, and that the screen is unplugged comes a moment later.
+    FailsThenUnplugged,
     /// It is announced in this size.
     Sized(u32, u32),
 }
@@ -265,16 +269,37 @@ impl World {
                     .expect("room for the picture");
                 Some(true)
             }
-            Shot::Fails => Some(false),
+            // What comes later: [`World::afterwards`].
+            Shot::Fails | Shot::FailsThenDark | Shot::FailsThenUnplugged => Some(false),
             Shot::Silent | Shot::Sized(..) => None,
             Shot::GoesDark => {
                 self.power(screen, false);
                 Some(false)
             }
             Shot::Unplugged => {
-                h.remove_global::<World>(self.globals[screen].clone());
+                self.unplug(h, screen);
                 None
             }
+        }
+    }
+
+    fn unplug(&self, h: &DisplayHandle, screen: usize) {
+        h.remove_global::<World>(self.globals[screen].clone());
+    }
+
+    /// What becomes of the screen after its picture has failed. The failure
+    /// has been read by then. What the client asks meanwhile waits, as it
+    /// does in a compositor that is busy with the screen.
+    fn afterwards(&mut self, h: &DisplayHandle, screen: usize) {
+        let shot = self.offers.screens[screen].shot;
+        if !matches!(shot, Shot::FailsThenDark | Shot::FailsThenUnplugged) {
+            return;
+        }
+        h.clone().flush_clients().expect("flush");
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        match shot {
+            Shot::FailsThenDark => self.power(screen, false),
+            _ => self.unplug(h, screen),
         }
     }
 }
@@ -382,7 +407,10 @@ requests!(frame::ZwlrScreencopyFrameV1: usize; |world, h, f, request, screen, _|
                 f.flags(if turned { frame::Flags::YInvert } else { frame::Flags::empty() });
                 f.ready(0, 0, 0);
             }
-            Some(false) => f.failed(),
+            Some(false) => {
+                f.failed();
+                world.afterwards(h, *screen);
+            }
             None => {}
         }
     }
@@ -432,7 +460,10 @@ requests!(copy_frame::ExtImageCopyCaptureFrameV1: Shooting; |world, h, f, reques
                     f.damage(0, 0, 1, 1);
                     f.ready();
                 }
-                Some(false) => f.failed(copy_frame::FailureReason::Unknown),
+                Some(false) => {
+                    f.failed(copy_frame::FailureReason::Unknown);
+                    world.afterwards(h, its.screen);
+                }
                 None => {}
             }
         }

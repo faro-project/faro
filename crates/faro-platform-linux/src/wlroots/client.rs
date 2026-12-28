@@ -361,7 +361,8 @@ struct Window {
     active: u64,
     /// What was said since the last `done`.
     next: (Option<String>, Option<String>, Option<bool>),
-    /// Its process. `None`: not asked, or no answer yet.
+    /// Its process. `None`: not asked, or no answer yet; 0: sway didn't say,
+    /// and is asked again when something changes.
     pid: Option<u32>,
 }
 
@@ -757,7 +758,8 @@ impl Seen {
             self.asking = Some((asked, tries + 1));
             return self.ask_sway(number, SWAY_AGAIN);
         }
-        // 0: it goes by what the compositor says alone.
+        // 0: it goes by what the compositor says alone, until its title
+        // changes or it comes to the front again.
         w.pid = Some(its.map_or(0, |f| f.pid));
         self.asking = None;
         self.tell_front();
@@ -1153,17 +1155,22 @@ impl Dispatch<toplevel::ZwlrForeignToplevelHandleV1, ()> for State<Seen> {
             }
             toplevel::Event::Done => {
                 let (title, app_id, active) = std::mem::take(&mut w.next);
+                let to_front = active == Some(true) && w.active == 0;
+                // sway may only have been slow, as at a login.
+                if w.pid == Some(0) && (to_front || title.is_some()) {
+                    w.pid = None;
+                }
                 if let Some(t) = title {
                     w.title = t;
                 }
                 if let Some(a) = app_id {
                     w.app_id = a;
                 }
-                w.active = match (active, w.active) {
-                    (Some(true), 0) => number,
-                    (Some(false), _) => 0,
-                    (_, was) => was,
-                };
+                if to_front {
+                    w.active = number;
+                } else if active == Some(false) {
+                    w.active = 0;
+                }
                 seen.moved = true;
             }
             _ => {}
