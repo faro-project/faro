@@ -201,6 +201,43 @@ fn a_text_left_in_another_tab_is_not_the_page() {
     assert_eq!(read(slow), is(b, Source::Held));
 }
 
+/// A page opened in a new tab: Firefox shows no page until something of it
+/// arrives, however long that is, and has its address in the field. That may
+/// as well be a text left there, so it is never given: first the site of the
+/// tab before, then none, then the page's own.
+#[test]
+fn a_page_that_has_not_begun_to_arrive_is_not_reported() {
+    let Some(desk) = Desk::started() else { return };
+    let (before, opened) = ("https://before.example/", "http://opened.example/");
+    let tabs = |field: &str, shown: Vec<Node>| {
+        let mut pages = vec![Node::page("DocURL", before).states(HIDDEN)];
+        pages.extend(shown);
+        firefox(Node::firefox_field(field), pages)
+    };
+    let read = |window| {
+        desk.show(vec![window]);
+        desk.addresses.read(&front("firefox", me()))
+    };
+    let first = firefox(
+        Node::firefox_field("before.example"),
+        vec![Node::page("DocURL", before)],
+    );
+    assert_eq!(read(first), is(before, Source::Page));
+    let started = Instant::now();
+    let empty = || tabs("opened.example/slow", vec![]);
+    assert_eq!(read(empty()), is(before, Source::Held));
+    std::thread::sleep(Duration::from_millis(3100).saturating_sub(started.elapsed()));
+    for _ in 0..3 {
+        assert_eq!(read(empty()), (None, Source::NoAnswer));
+        // Not a browser that can't be read.
+        let looked = desk.addresses.looked().expect("a look");
+        assert_eq!(looked.readable, Some(true));
+    }
+    let page = Node::page("DocURL", "http://opened.example/slow");
+    let arrived = tabs("opened.example/slow", vec![page]);
+    assert_eq!(read(arrived), is(opened, Source::Page));
+}
+
 /// Left over a web page, which then doesn't answer: with the address field
 /// on the page's level (Firefox) and below it (Chromium).
 #[test]

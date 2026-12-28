@@ -28,7 +28,8 @@ pub enum Reading {
     /// settings page) or its address is being typed.
     Nothing,
     /// Something didn't answer in time, and what did names no page; or the
-    /// browser is between two tabs and shows no page (Firefox on Linux).
+    /// browser shows no page: between two tabs, or while a page opened in a
+    /// new one hasn't begun to arrive (Firefox on Linux).
     NoAnswer,
 }
 

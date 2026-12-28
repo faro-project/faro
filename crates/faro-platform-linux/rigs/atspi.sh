@@ -23,6 +23,8 @@
 # LENGTH: how long to look; INTERVAL: how long between looks. Firefox shows
 # no page for some milliseconds when another tab is chosen: to look into
 # that gap, INTERVAL=0.02 ROUND=80 (times another tab is chosen) LENGTH=120.
+# It shows none either in a new tab whose page hasn't begun to arrive; here
+# the server answers at once, so that is short: tests/atspi_fake.rs has it.
 cd "$R" || exit 1
 act() { echo "== $*"; "$RIG_PYTHON" "$R/browser_act.py" "$@" 2>&1 | grep -v 'dbind\|^$'; }
 skips() { case " ${SKIP:-} " in *" $1 "*) return 0 ;; esac; return 1; }

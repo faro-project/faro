@@ -213,9 +213,17 @@ pub struct Found {
 
 impl Found {
     /// Firefox shows no page at all for some milliseconds when another tab is
-    /// chosen, while its address field already has that tab's text, which may
-    /// be one that was typed there and left. No page to stand in for: that
-    /// read got no answer.
+    /// chosen, and in a tab that a page is opened in for as long as nothing of
+    /// that page has arrived, which can be for good. Its address field already
+    /// has that tab's text, which may be one that was typed there and left.
+    /// No page to stand in for: that read got no answer.
+    ///
+    /// So the last address stands in for three seconds, that of the tab
+    /// before, and then there is none. A site that hasn't begun to arrive
+    /// hasn't been shown, so nothing is missed. The hold isn't ended sooner
+    /// when the text names another site: one look can't tell an empty tab
+    /// from a change between two tabs, where that is so each time and the
+    /// address would come and go.
     pub fn sort_out_gap(&mut self, engine: Engine) {
         if engine == Engine::Firefox && self.readable && !self.shows_page && !self.stalled {
             self.address = None;
