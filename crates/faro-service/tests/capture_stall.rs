@@ -23,7 +23,9 @@ use e2e_support::*;
 use faro_platform::{Frame, PermissionState, PixelFormat, SessionChange};
 use faro_proto::body::{EventBody, TamperSignal};
 use faro_proto::{EventKind, Urgency};
-use faro_service::runtime::{capture_stall_ms, AGENT_ABSENT_MS, ASKING_MAX_MS, MAX_PAUSE};
+use faro_service::runtime::{
+    capture_stall_ms, AGENT_ABSENT_MS, ASKING_MAX_MS, MAX_PAUSE, NO_WAY_MAX_MS,
+};
 use faro_service::source::{BoxFuture, CaptureTarget, SessionStatus};
 use faro_service::{
     FrameSource, PauseRequest, Phase, ServiceStatus, SourceCommand, SourceEvent, SourceIo,
@@ -1543,6 +1545,272 @@ async fn an_unsupported_desktop_is_one_signal() {
     *s.fails.lock().unwrap() = Some("broken".into());
     let st = advance(&s.dev, HOUR, |st| st.tamper_events > 2).await;
     assert_eq!(st.tamper_events, 3, "alex's failures: {st:?}");
+    s.dev.shutdown().await;
+}
+
+fn hyprland() -> TamperSignal {
+    TamperSignal::UnsupportedDesktop {
+        desktop: "Hyprland".into(),
+    }
+}
+
+/// Why a capture fails on a desktop that offers no way, as the agent sends it.
+fn no_way() -> String {
+    let e = faro_platform::PlatformError::Unavailable(format!(
+        "wayland/Hyprland: only the desktop's screen share is left: {}: \
+         the desktop's portal has no screen cast: version: No such interface",
+        faro_platform::screen_cast::NO_WAY_TO_SHARE
+    ));
+    format!("capture failed: {e}")
+}
+
+impl Setup {
+    /// `n` captures fail for this reason, and are counted.
+    async fn fail(&self, n: u64, reason: &str) {
+        let before = self.dev.status().capture_failures;
+        for _ in 0..n {
+            self.send(SourceEvent::CaptureFailed {
+                reason: reason.to_owned(),
+            });
+        }
+        self.dev
+            .wait("the failures", |st| st.capture_failures >= before + n)
+            .await;
+    }
+}
+
+/// The agent says that a desktop offers no way only once that has lasted a
+/// minute. More captures than are ever reported can fail in that minute, and
+/// allies are still told one thing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn captures_that_fail_before_the_verdict_add_nothing_to_it() {
+    let mut s = setup_screen_cast().await;
+    // The first comes before the portal has said anything.
+    s.fail(1, "capture failed: the screen has not been shared yet")
+        .await;
+    s.fail(7, &no_way()).await;
+    s.says(hyprland(), true, "alex");
+    s.dev.wait("told", |st| st.tamper_events > 0).await;
+    s.fail(7, &no_way()).await;
+    let told = off_and_on(&s.w, &s.dev).await;
+    assert_eq!(told, [off_of(hyprland(), "alex")], "one cause, one signal");
+
+    // They are in the status all the same, with the reason.
+    let st = s.dev.status();
+    assert_eq!(st.capture_failures, 15, "{st:?}");
+    assert_eq!(st.capture.consecutive_failures, 1, "{st:?}");
+    let last = st.capture.last_failure.expect("a failure").reason;
+    assert!(last.contains("no way to share the screen"), "{last}");
+
+    advance(&s.dev, 61_000, |_| false).await;
+    s.capture().await;
+    settle().await;
+    assert_eq!(
+        off_and_on(&s.w, &s.dev).await,
+        [off_of(hyprland(), "alex"), on_of(hyprland(), "alex")]
+    );
+    s.dev.shutdown().await;
+}
+
+fn all_failing(consecutive_failures: u32) -> TamperSignal {
+    TamperSignal::CaptureFailing {
+        consecutive_failures,
+        one_display: false,
+    }
+}
+
+/// An agent that never says what it is about to say hides nothing for longer
+/// than three minutes, and a capture that works, a lock or a new agent gives
+/// it no more.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_verdict_that_never_comes_is_capture_failing_after_three_minutes() {
+    let mut s = setup_screen_cast().await;
+    s.offline();
+    *s.fails.lock().unwrap() = Some(no_way());
+    let before = s.dev.status().capture_failures;
+    let st = advance(&s.dev, 30 * MINUTE, |st| st.capture_failures > before).await;
+    assert_eq!(st.capture_failures, before + 1, "{st:?}");
+    s.fail(9, &no_way()).await;
+    // The time counts while the session is in use.
+    let st = advance(&s.dev, NO_WAY_MAX_MS / 2, |_| false).await;
+    assert_eq!(st.tamper_events, 0, "{st:?}");
+    let locked = |locked, idle_secs| SourceEvent::Session {
+        idle_secs,
+        locked,
+        display_asleep: false,
+    };
+    s.send(SourceEvent::SessionChanged(SessionChange::Locked));
+    s.send(locked(true, 3_600));
+    settle().await;
+    let st = advance(&s.dev, 2 * NO_WAY_MAX_MS, |_| false).await;
+    assert_eq!(st.tamper_events, 0, "{st:?}");
+    s.send(SourceEvent::SessionChanged(SessionChange::Unlocked));
+    s.send(locked(false, 0));
+    settle().await;
+    s.fail(1, &no_way()).await;
+    s.new_agent().await;
+    let st = advance(&s.dev, NO_WAY_MAX_MS / 2 - 5_000, |_| false).await;
+    assert_eq!(st.tamper_events, 0, "{st:?}");
+    assert_eq!(st.capture.consecutive_failures, 0, "{st:?}");
+
+    // At the first capture that fails after that: those before it count too.
+    advance(&s.dev, 10_000, |_| false).await;
+    let before = s.dev.status().capture_failures;
+    s.fail(1, &no_way()).await;
+    s.dev.wait("told", |st| st.tamper_events == 1).await;
+    let st = s.dev.status();
+    assert!(st.capture.consecutive_failures >= 12, "{st:?}");
+    assert!(st.capture_failures > before, "{st:?}");
+
+    // Captures work for a while, and then it is the same again.
+    *s.fails.lock().unwrap() = None;
+    let enough = st.captures + 12;
+    let st = advance(&s.dev, 60 * MINUTE, |st| st.captures >= enough).await;
+    assert_eq!(st.tamper_events, 1, "{st:?}");
+    s.fail(5, &no_way()).await;
+    s.dev.wait("told at once", |st| st.tamper_events == 2).await;
+    s.dev.shutdown().await;
+}
+
+/// A compositor that dies or says nothing fails with other words, and is
+/// reported at the fifth capture as ever: also when the desktop had no way
+/// the moment before, whose failures are not among the five.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn other_failures_count_as_ever_beside_those_of_a_desktop_without_a_way() {
+    let mut s = setup_screen_cast().await;
+    let gone = "capture failed: wayland/Hyprland: no connection to the compositor: gone";
+    s.fail(9, &no_way()).await;
+    s.fail(4, gone).await;
+    s.fail(9, &no_way()).await;
+    settle().await;
+    assert_eq!(s.dev.status().tamper_events, 0);
+    s.fail(1, gone).await;
+    s.dev.wait("told", |st| st.tamper_events == 1).await;
+    assert_eq!(
+        off_and_on(&s.w, &s.dev).await,
+        [off_of(all_failing(5), "alex")]
+    );
+    s.dev.shutdown().await;
+}
+
+/// Captures failed for another reason first, and allies heard that. That the
+/// desktop offers no way tells them nothing new, however many agents say it.
+/// What ends it is what would have ended the other report: a capture that
+/// works for the account, here at the next login and after a restart of the
+/// service, and "back on" names what they were told.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_verdict_after_capture_failing_is_not_a_second_alert() {
+    let mut s = setup_screen_cast().await;
+    // Also those the service asks for itself.
+    *s.fails.lock().unwrap() = Some(no_way());
+    s.fail(5, "capture failed: the compositor hasn't answered yet")
+        .await;
+    s.dev.wait("told", |st| st.tamper_events == 1).await;
+    s.says(hyprland(), true, "alex");
+    settle().await;
+    s.new_agent().await;
+    s.says(hyprland(), true, "alex");
+    s.fail(12, &no_way()).await;
+    advance(&s.dev, 61_000, |_| false).await;
+    s.says(hyprland(), true, "alex");
+    s.fail(12, "capture failed: something else").await;
+    settle().await;
+    let mut told = vec![off_of(all_failing(5), "alex")];
+    assert_eq!(off_and_on(&s.w, &s.dev).await, told);
+
+    s.log_out(ALEX, "alex").await;
+    *s.fails.lock().unwrap() = None;
+    s.restart().await;
+    // Bea's captures end nothing of alex's.
+    s.log_in(BEA, "bea").await;
+    s.capture().await;
+    settle().await;
+    assert_eq!(off_and_on(&s.w, &s.dev).await, told);
+    s.log_out(BEA, "bea").await;
+    s.log_in("uid:501#2", "alex").await;
+    s.capture().await;
+    settle().await;
+    told.push(on_of(all_failing(5), "alex"));
+    assert_eq!(off_and_on(&s.w, &s.dev).await, told, "once, and only that");
+
+    // Said, so forgotten; and from here on all is as at the start.
+    s.capture().await;
+    s.fail(5, "capture failed: something else").await;
+    s.dev.wait("told again", |st| st.tamper_events > 0).await;
+    told.push(off_of(all_failing(5), "alex"));
+    assert_eq!(off_and_on(&s.w, &s.dev).await, told);
+    s.dev.shutdown().await;
+}
+
+/// A capture works for a moment and then they fail again, all within the
+/// minute in which "back on" waits: it is not said, and what is off stays off.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_capture_that_works_for_a_moment_after_a_late_verdict_is_not_back_on() {
+    let mut s = setup_screen_cast().await;
+    let broken = "capture failed: broken";
+    *s.fails.lock().unwrap() = Some(broken.to_owned());
+    s.fail(5, broken).await;
+    s.says(hyprland(), true, "alex");
+    settle().await;
+    *s.fails.lock().unwrap() = None;
+    s.capture().await;
+    *s.fails.lock().unwrap() = Some(broken.to_owned());
+    s.fail(5, broken).await;
+    settle().await;
+    advance(&s.dev, 3 * MINUTE, |_| false).await;
+    settle().await;
+    let told = off_and_on(&s.w, &s.dev).await;
+    assert!(told.len() <= 2, "{told:?}");
+    for t in &told {
+        assert!(
+            matches!(
+                t,
+                EventBody::Tamper {
+                    signal: TamperSignal::CaptureFailing { .. },
+                    ..
+                }
+            ),
+            "{told:?}"
+        );
+    }
+
+    // It is over once, when it is.
+    *s.fails.lock().unwrap() = None;
+    let enough = s.dev.status().captures + 12;
+    s.offline();
+    let st = advance(&s.dev, 60 * MINUTE, |st| st.captures >= enough).await;
+    assert!(st.captures >= enough, "{st:?}");
+    let seen = std::fs::read_to_string(s.dev.state_dir.join("permissions.json")).unwrap();
+    assert!(!seen.contains("told_as_capture_failing"), "{seen}");
+    s.dev.shutdown().await;
+}
+
+/// The same within one session: "back on" at the first capture that works,
+/// and captures that fail after it are news at the usual fifth.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn after_a_late_verdict_a_capture_that_works_starts_afresh() {
+    let mut s = setup_screen_cast().await;
+    s.fail(5, "capture failed: the compositor hasn't answered yet")
+        .await;
+    s.says(hyprland(), true, "alex");
+    s.fail(3, &no_way()).await;
+    *s.fails.lock().unwrap() = Some(no_way());
+    advance(&s.dev, 61_000, |_| false).await;
+    *s.fails.lock().unwrap() = None;
+    s.capture().await;
+    settle().await;
+    let mut told = vec![
+        off_of(all_failing(5), "alex"),
+        on_of(all_failing(5), "alex"),
+    ];
+    assert_eq!(off_and_on(&s.w, &s.dev).await, told);
+    s.fail(4, "capture failed: broken").await;
+    settle().await;
+    assert_eq!(off_and_on(&s.w, &s.dev).await, told);
+    s.fail(1, "capture failed: broken").await;
+    s.dev.wait("told again", |st| st.tamper_events == 2).await;
+    told.push(off_of(all_failing(5), "alex"));
+    assert_eq!(off_and_on(&s.w, &s.dev).await, told);
     s.dev.shutdown().await;
 }
 

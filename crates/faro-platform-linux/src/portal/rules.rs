@@ -166,8 +166,11 @@ pub const SHARE_SETTLED_AFTER: Duration = Duration::from_secs(30);
 
 /// How long, in time in use, the portal must have had no screen cast before
 /// that is what is wrong with this desktop, and not a login still under way:
-/// longer than it takes to start, and shorter than the captures that fail
-/// take to be reported.
+/// longer than it takes to start. Enough captures to be reported can fail in
+/// that time, so they say why ([`faro_platform::screen_cast::NO_WAY_TO_SHARE`])
+/// and the service leaves them to this report, for longer than it takes to
+/// be made (`NO_WAY_MAX_MS` in its `core.rs`): whoever lengthens this, or the
+/// waits between tries, must look at that.
 pub const NO_SCREEN_CAST_AFTER: Duration = Duration::from_secs(60);
 /// And how often it must have been asked.
 pub const NO_SCREEN_CAST_TRIES: u32 = 3;

@@ -20,7 +20,7 @@ use common::dbus::{
 };
 use common::login1::{FakeLogind, Session};
 use common::shell::{FakeShell, Impostor, MUTTER_NAMES};
-use faro_platform::screen_cast::ASKING_AFTER_CHANGE;
+use faro_platform::screen_cast::{ASKING_AFTER_CHANGE, NO_WAY_TO_SHARE};
 use faro_platform::{
     Frame, PermissionState, PlatformError, RestoreTokens, ScreenCapture, TamperSignal,
     TamperSignals, DISPLAY_FAIL_AFTER,
@@ -827,7 +827,9 @@ fn a_portal_that_fails_or_is_missing_is_not_a_denied_permission() {
 }
 
 /// The portal is there and this desktop has no screen cast: said once, by
-/// name, when it lasts. A portal that isn't there is not that.
+/// name, when it lasts. A portal that isn't there is not that, and only the
+/// captures that fail for want of a screen cast say so in the words the
+/// service leaves to that report.
 #[test]
 fn a_desktop_without_a_screen_cast_is_named_once() {
     let Some(bus) = Bus::start() else { return };
@@ -838,13 +840,17 @@ fn a_desktop_without_a_screen_cast_is_named_once() {
     };
     let mut b = backend(&bus, None, quick);
     let try_for_a_while = |b: &mut Backend| {
+        let mut whys = Vec::new();
         for _ in 0..60 {
-            let _ = b.capture.capture_all_displays();
+            whys.push(b.capture.capture_all_displays().unwrap_err().to_string());
             std::thread::sleep(Duration::from_millis(20));
         }
-        b.tamper.poll()
+        let left_to_the_report = |why: &String| why.contains(NO_WAY_TO_SHARE);
+        let n = whys.iter().filter(|w| left_to_the_report(w)).count();
+        (n, whys.len(), b.tamper.poll())
     };
-    assert_eq!(try_for_a_while(&mut b), [], "there is no portal at all");
+    let (n, _, told) = try_for_a_while(&mut b);
+    assert_eq!((n, told), (0, vec![]), "there is no portal at all");
     drop(b);
 
     let portal = FakePortal::start_without_screen_cast(&bus);
@@ -855,13 +861,16 @@ fn a_desktop_without_a_screen_cast_is_named_once() {
             Err(PlatformError::Unavailable(why)) if why.contains("has no screen cast")
         )
     });
+    let (n, all, told) = try_for_a_while(&mut b);
+    assert_eq!(n, all, "each of them says so, before the report and after");
     assert_eq!(
-        try_for_a_while(&mut b),
+        told,
         [TamperSignal::UnsupportedDesktop {
             desktop: "gnome".into()
         }]
     );
-    assert_eq!(try_for_a_while(&mut b), [], "said once");
+    let (n, all, told) = try_for_a_while(&mut b);
+    assert_eq!((n, told), (all, vec![]), "said once");
     assert_eq!(b.capture.permission_state(), PermissionState::NotDetermined);
     assert_eq!(b.tokens.take_outgoing(), None, "the token is kept");
     drop(portal);

@@ -52,7 +52,7 @@
 //! | A monitor's stream gives nothing while another does | the others; the share is made again at once, and then seldom ([`rules::MEND_AFTER`]) | `capture_failing` after [`faro_platform::DISPLAY_FAIL_AFTER`] rounds |
 //! | A monitor of the session is in no stream (left out of the dialog, or plugged in since), where the desktop says which monitors there are ([`Outputs`]: GNOME, KDE) | the others, while a second share is asked for beside the first | `capture_failing`, the same way |
 //! | A shared monitor is unplugged (GNOME, KDE) | the others | |
-//! | The portal has no screen cast (the desktop has no backend for it, or it was switched off) | fails saying so | `unsupported_desktop`, once, after [`rules::NO_SCREEN_CAST_AFTER`]; the captures that fail say nothing more |
+//! | The portal has no screen cast (the desktop has no backend for it, or it was switched off) | fails saying so ([`faro_platform::screen_cast::NO_WAY_TO_SHARE`]) | `unsupported_desktop`, once, after [`rules::NO_SCREEN_CAST_AFTER`]; the service leaves the captures that fail to that report, before it and after it |
 //! | No portal, on a desktop that may have none ([`Options::portal_optional`]) | the same | the same |
 //! | No portal elsewhere, or it fails | fails saying why | the service's `capture_failing` when it lasts |
 //!
@@ -108,7 +108,7 @@ mod backend {
     use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
     use std::time::{Duration, Instant};
 
-    use faro_platform::screen_cast::ASKING_AFTER_CHANGE;
+    use faro_platform::screen_cast::{ASKING_AFTER_CHANGE, NO_WAY_TO_SHARE};
     use faro_platform::{
         DisplayHealth, Frame, PermissionState, PixelFormat, PlatformError, RestoreTokens,
         Round as HealthRound, ScreenCapture, TamperSignal, TamperSignals,
@@ -974,7 +974,13 @@ mod backend {
             self.shared.update(|s| {
                 s.permission = effects.permission;
                 s.restoring = false;
-                s.why = e.to_string();
+                s.why = if missing {
+                    // What is counted above, in the words the service knows
+                    // it by.
+                    format!("{NO_WAY_TO_SHARE}: {e}")
+                } else {
+                    e.to_string()
+                };
                 if unsupported {
                     s.signals.push(TamperSignal::UnsupportedDesktop {
                         desktop: self.options.desktop.clone(),

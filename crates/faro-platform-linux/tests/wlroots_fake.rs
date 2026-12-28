@@ -17,10 +17,12 @@ use common::dbus::{portal_helper, wait_until, Bus};
 use common::pixel;
 use common::wayland::wlr::{self, Shot, SIZE};
 use common::wayland::{FakeCompositor, Offers, Screen};
+use faro_platform::screen_cast::NO_WAY_TO_SHARE;
 use faro_platform::{
     ForegroundInfo as _, Frame, PermissionState, RestoreTokens, ScreenCapture as _, TamperSignal,
     TamperSignals as _, DISPLAY_FAIL_AFTER,
 };
+use faro_platform_linux::desktop::MAX_DESKTOP_LEN;
 use faro_platform_linux::portal::{self, proto::position_id};
 use faro_platform_linux::session::SessionFacts;
 use faro_platform_linux::wlroots::client::{Link, Options as Connection};
@@ -356,11 +358,14 @@ fn a_program_that_is_not_the_compositor_is_not_asked() {
     let (mut capture, mut tamper) = capture(&compositor);
     let why = capture.capture_all_displays().unwrap_err().to_string();
     assert!(why.contains("not one of the system's"), "{why}");
+    assert!(!why.contains(NO_WAY_TO_SHARE), "{why}");
     assert_eq!(desk.fake().shots(), 0);
     assert_eq!(tamper.poll(), []);
 }
 
-/// A compositor without either protocol, on a desktop without a portal.
+/// A compositor without either protocol, on a desktop without a portal. The
+/// captures that fail until it is reported say so in the words that the
+/// service leaves to that report.
 #[test]
 fn a_desktop_with_no_way_at_all_is_named_once() {
     let Some(bus) = Bus::start() else { return };
@@ -383,13 +388,27 @@ fn a_desktop_with_no_way_at_all_is_named_once() {
             ..portal::Options::default()
         });
         let mut signals = Vec::new();
+        let mut said_so = false;
         wait_until("the desktop is reported", || {
             let why = capture.capture_all_displays().unwrap_err().to_string();
             assert!(why.contains("wayland/river"), "{why}");
+            let words = why.find(NO_WAY_TO_SHARE);
+            // Only until the portal has been asked for the first time.
+            let not_yet = why.contains("has not been shared yet");
+            assert!(words.is_some() || (not_yet && !said_so), "{why}");
+            if let Some(at) = words {
+                said_so = true;
+                // The agent sends 256 bytes of it, behind these words, and a
+                // desktop's name can be this long.
+                let name = MAX_DESKTOP_LEN - "river".len();
+                let end = "capture failed: ".len() + name + at + NO_WAY_TO_SHARE.len();
+                assert!(end <= 256, "{end}: {why}");
+            }
             assert!(capture.uses_portal());
             signals.extend(tamper.poll());
             !signals.is_empty()
         });
+        assert!(said_so);
         let desktop = "river".to_owned();
         assert_eq!(signals, [TamperSignal::UnsupportedDesktop { desktop }]);
         // What it doesn't capture is still watched.

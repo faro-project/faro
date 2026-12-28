@@ -33,6 +33,14 @@ use std::sync::{Arc, Mutex, PoisonError};
 pub const ASKING_AFTER_CHANGE: &str =
     "the desktop changed and is asking again whether to share the screen";
 
+/// What a capture fails with (`PlatformError::Unavailable`, followed by the
+/// portal's own words) where the desktop offers no way to share the screen:
+/// what the agent reports as `unsupported_desktop` once it has lasted
+/// (docs/LINUX.md §8.3). The service knows a failed capture by these words,
+/// and leaves the first few minutes of them to that report instead of
+/// raising `capture_failing` for the same cause.
+pub const NO_WAY_TO_SHARE: &str = "this desktop has no way to share the screen";
+
 #[derive(Default)]
 struct State {
     /// What the service holds: `None` until it has said, then the token or

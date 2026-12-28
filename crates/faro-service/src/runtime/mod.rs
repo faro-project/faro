@@ -39,7 +39,7 @@ mod updates;
 
 pub use self::core::{
     capture_stall_ms, PauseRequest, ABSENCE_RERAISE_MS, ABSENT_IN_WINDOW_MS, AGENT_ABSENT_MS,
-    ASKING_MAX_MS, MAX_PAUSE, SCREEN_RECORDING,
+    ASKING_MAX_MS, MAX_PAUSE, NO_WAY_MAX_MS, SCREEN_RECORDING,
 };
 pub use blocking::{BlockWords, EffectiveFilter, BLOCK_TICK};
 pub use dns::{DnsSetup, StandaloneResolver};

@@ -9,6 +9,7 @@
 //! | tamper signal | [`route_signal`]: `tamper` event (urgent), or report context |
 //! | captures failing past the threshold (failures among the last [`CAPTURE_OUTCOME_WINDOW`] attempts) | one `capture_failing`, or `permission_revoked` (`never_granted` if it never was) when Screen Recording is off |
 //! | captures failing because the changed desktop asks the member again (Linux) | in the report and the status alone, for [`ASKING_MAX_MS`]; then as any other |
+//! | captures failing because the desktop offers no way (Linux) | the same until the agent has said so (`unsupported_desktop`), for at most [`NO_WAY_MAX_MS`] |
 //! | agent drop / reconnect (any session) | `agent_restarted`, `agent_killed_repeatedly` past the threshold |
 //! | a session (any account) without an agent | `unmonitored_user_session` tamper after [`AGENT_ABSENT_MS`], or [`ABSENT_IN_WINDOW_MS`] within [`ABSENCE_WINDOW_MS`]; again every [`ABSENCE_RERAISE_MS`] |
 //! | the session at the screen has its agent, but nothing captures from it | `capture_failing` tamper after [`capture_stall_ms`] |
@@ -188,6 +189,16 @@ const AGENT_CONDITIONS: [Condition; 8] = [
 
 const UNSUPPORTED_DESKTOP: &str = "unsupported_desktop";
 
+/// The agent's `unsupported_desktop` came when allies had been told of the
+/// same session that captures fail, and wasn't told as well
+/// ([`Core::told_as_failing`]). It is over when that condition is, and
+/// "back on" then names what they were told. No signal of an agent's begins
+/// it. A build from before this name leaves it alone.
+const TOLD_AS_FAILING: Condition = ("told_as_capture_failing", || TamperSignal::CaptureFailing {
+    consecutive_failures: 0,
+    one_display: false,
+});
+
 /// A condition's name, and the signal that says it holds.
 type Condition = (&'static str, fn() -> TamperSignal);
 
@@ -327,6 +338,17 @@ pub const ASKING_MAX_MS: u64 = 600_000;
 /// The time counted towards [`ASKING_MAX_MS`] is written down each time it
 /// has grown by this much: what a restart of the service can lose of it.
 const ASKING_SAVE_MS: u64 = 15_000;
+/// How long, in all, a session's captures may fail unheard because its
+/// desktop offers no way to share the screen
+/// ([`faro_platform::screen_cast::NO_WAY_TO_SHARE`], docs/LINUX.md §8.3):
+/// awake time in which nothing pauses capture. The agent reports such a
+/// desktop itself (`unsupported_desktop`) after a minute of use and three
+/// tries, which its waits between tries can stretch to about 100 seconds;
+/// the rest is for a slow computer. If it hasn't by then, the failures count
+/// as any others do, those until then included. Nothing gives a session the
+/// time back: not a capture that works, and not a new agent. A new login is
+/// a new session and has its own.
+pub const NO_WAY_MAX_MS: u64 = 180_000;
 /// Awake time the session at the screen may go without a capture attempt,
 /// while its agent is connected and nothing pauses capture, before the
 /// service raises `capture_failing` (§3.7): the longest regular interval
@@ -486,6 +508,25 @@ struct CaptureHealth {
     /// (`unsupported_desktop`). Until a capture works, those that fail say
     /// nothing more.
     unsupported: bool,
+    /// That was not told, because `capture_failing` had been
+    /// ([`TOLD_AS_FAILING`]). Until a capture works.
+    told_as_failing: bool,
+    /// The last capture failed because the desktop offers no way
+    /// ([`NO_WAY_MAX_MS`]), and for how long that has been so in all.
+    no_way: bool,
+    no_way_ms: u64,
+    /// The captures that failed so and aren't in `outcomes`, since the last
+    /// one that worked.
+    no_way_failures: u32,
+}
+
+impl CaptureHealth {
+    fn note(&mut self, failed: bool) {
+        if self.outcomes.len() >= CAPTURE_OUTCOME_WINDOW {
+            self.outcomes.pop_front();
+        }
+        self.outcomes.push_back(failed);
+    }
 }
 
 /// How long the desktop has asked one account again after a change, since
@@ -1353,9 +1394,22 @@ impl Core {
     /// Allies are told that `sig`'s condition holds for `account`: if it is
     /// one of [`AGENT_CONDITIONS`], remember it until it is over.
     fn condition_reported(&mut self, sig: &TamperSignal, account: Option<&str>) {
+        // Captures fail again before "back on" was said of the last time,
+        // which it then isn't.
+        if signal_key(sig, &None) == signal_key(&TOLD_AS_FAILING.1(), &None) {
+            let of_account = (self.seen_permissions.conditions).get(account.unwrap_or_default());
+            if of_account.is_some_and(|c| c.contains_key(TOLD_AS_FAILING.0)) {
+                self.remember_condition(TOLD_AS_FAILING.0, account);
+            }
+            return;
+        }
         let Some(condition) = agent_condition(sig) else {
             return;
         };
+        self.remember_condition(condition, account);
+    }
+
+    fn remember_condition(&mut self, condition: &str, account: Option<&str>) {
         let conditions = &mut self.seen_permissions.conditions;
         let of_account = conditions
             .entry(account.unwrap_or_default().to_owned())
@@ -1363,6 +1417,23 @@ impl Core {
         if of_account.insert(condition.to_owned(), false) != Some(false) {
             self.persist_permissions();
         }
+    }
+
+    /// The end of `account`'s `condition` was said in another way, or needn't
+    /// be.
+    fn forget_condition(&mut self, condition: &str, account: Option<&str>) {
+        let conditions = &mut self.seen_permissions.conditions;
+        let key = account.unwrap_or_default();
+        let Some(of_account) = conditions.get_mut(key) else {
+            return;
+        };
+        if of_account.remove(condition).is_none() {
+            return;
+        }
+        if of_account.is_empty() {
+            conditions.remove(key);
+        }
+        self.persist_permissions();
     }
 
     /// `account`'s `condition` was seen not to hold. Said to allies only if
@@ -1391,7 +1462,8 @@ impl Core {
         let mut said = Vec::new();
         for (account, conditions) in &self.seen_permissions.conditions {
             for (name, _) in conditions.iter().filter(|(_, over)| **over) {
-                let Some((_, signal)) = AGENT_CONDITIONS.iter().find(|(n, _)| n == name) else {
+                let mut known = AGENT_CONDITIONS.iter().chain([&TOLD_AS_FAILING]);
+                let Some((_, signal)) = known.find(|(n, _)| n == name) else {
                     continue;
                 };
                 let account = Some(account.clone()).filter(|a| !a.is_empty());
@@ -2227,6 +2299,7 @@ impl Core {
         self.check_agent_absence(awake).await;
         self.check_capture_stall(awake).await;
         self.count_asking(awake);
+        self.count_no_way(awake);
         self.say_over().await;
         if self.sleeping {
             self.asleep_awake_ms = self.asleep_awake_ms.saturating_add(awake);
@@ -2559,15 +2632,14 @@ impl Core {
     /// returns the failures in it.
     fn note_capture_outcome(&mut self, failed: bool) -> u32 {
         let h = self.health();
-        if h.outcomes.len() >= CAPTURE_OUTCOME_WINDOW {
-            h.outcomes.pop_front();
-        }
-        h.outcomes.push_back(failed);
+        h.note(failed);
         h.asking = false;
+        h.no_way = false;
         if failed {
             h.failures_in_row = h.failures_in_row.saturating_add(1);
         } else {
             h.failures_in_row = 0;
+            h.no_way_failures = 0;
         }
         let n = h.outcomes.iter().filter(|f| **f).count();
         self.note_asked_outcome(failed);
@@ -2631,7 +2703,81 @@ impl Core {
         let used = self.asked.get(&self.asked_key()).map_or(0, |a| a.ms);
         let h = self.health();
         h.asking = used < ASKING_MAX_MS;
+        h.no_way = false;
         h.asking
+    }
+
+    /// `awake_ms` went by. While the desktop offers no way to share the
+    /// screen it counts towards the session's [`NO_WAY_MAX_MS`], unless
+    /// capture is paused, when the agent tries nothing either.
+    fn count_no_way(&mut self, awake_ms: u64) {
+        if self.capture_paused() {
+            return;
+        }
+        let key = self.health_key();
+        if let Some(h) = self.capture_health.get_mut(&key).filter(|h| h.no_way) {
+            h.no_way_ms = h.no_way_ms.saturating_add(awake_ms);
+        }
+    }
+
+    /// Whether a capture failed for what the agent is about to report as
+    /// `unsupported_desktop`. Once it has had the time for that, the
+    /// failures that were left to it are counted after all.
+    fn may_be_unsupported(&mut self, reason: &str) -> bool {
+        if !reason.contains(faro_platform::screen_cast::NO_WAY_TO_SHARE) {
+            return false;
+        }
+        let h = self.health();
+        if h.no_way_ms < NO_WAY_MAX_MS {
+            h.no_way = true;
+            h.asking = false;
+            h.no_way_failures = h.no_way_failures.saturating_add(1);
+            self.note_asked_outcome(true);
+            return true;
+        }
+        let left = std::mem::take(&mut h.no_way_failures);
+        h.failures_in_row = h.failures_in_row.saturating_add(left);
+        for _ in 0..left.min(CAPTURE_OUTCOME_WINDOW as u32) {
+            h.note(true);
+        }
+        false
+    }
+
+    /// The agent said that `session`'s desktop offers no way to capture it.
+    /// Whether allies already know that captures fail there: they are then
+    /// not told the same thing twice (docs/LINUX.md §8.3), and hear that it
+    /// is over once anything can be captured for the account.
+    fn told_as_failing(&mut self, session: String, account: Option<&str>) -> bool {
+        let waiting = self.capture_failing_waits(&session);
+        let h = self.capture_health.entry(session.clone()).or_default();
+        h.unsupported = true;
+        if h.told_as_failing {
+            return true;
+        }
+        if !h.alerted && !waiting {
+            return false;
+        }
+        // The report is the condition's from here on, also when it still
+        // waits to commit; the session's own record begins anew.
+        h.told_as_failing = true;
+        h.alerted = false;
+        h.reported = false;
+        h.outcomes.clear();
+        self.cancel_latch(&Latch::CaptureFailing(session));
+        self.remember_condition(TOLD_AS_FAILING.0, account);
+        tracing::info!("the desktop can't be captured; allies know that captures fail there");
+        true
+    }
+
+    /// A `capture_failing` of `session`'s waits to commit.
+    fn capture_failing_waits(&self, session: &str) -> bool {
+        let latch = Latch::CaptureFailing(session.to_owned());
+        self.queued.iter().any(|q| match &q.follow {
+            Follow::Tamper { latches, .. } => {
+                latches.contains(&latch) && !latches.contains(&Latch::ScreenOff)
+            }
+            _ => false,
+        })
     }
 
     /// Count a failed capture, and raise `capture_failing` (or
@@ -2639,8 +2785,12 @@ impl Core {
     /// [`CAPTURE_OUTCOME_WINDOW`] attempts failed.
     async fn capture_failed(&mut self, reason: &str) {
         tracing::warn!(%reason, "capture failed");
-        // One cause, one signal: allies know why nothing is seen here.
-        if self.health().unsupported || self.may_be_asking(reason) {
+        // One cause, one signal: allies know why nothing is seen here, or
+        // are about to hear it.
+        if self.health().unsupported
+            || self.may_be_asking(reason)
+            || self.may_be_unsupported(reason)
+        {
             self.failure_apart(reason);
             return;
         }
@@ -2988,7 +3138,9 @@ impl Core {
             return;
         };
         if !continuation && !origin.peer {
-            self.health().unsupported = false;
+            let h = self.health();
+            h.unsupported = false;
+            h.told_as_failing = false;
             let account = self.target_account();
             self.condition_over(UNSUPPORTED_DESKTOP, account.as_deref())
                 .await;
@@ -3004,19 +3156,15 @@ impl Core {
                 let key = self.health_key();
                 // A `capture_failing` still waiting to commit goes out all
                 // the same, so it is followed by "back on" too.
-                let waiting = self.queued.iter().any(|q| match &q.follow {
-                    Follow::Tamper { latches, .. } => {
-                        latches.contains(&Latch::CaptureFailing(key.clone()))
-                            && !latches.contains(&Latch::ScreenOff)
-                    }
-                    _ => false,
-                });
+                let waiting = self.capture_failing_waits(&key);
                 let h = self.health();
                 h.reported = false;
                 let alerted = std::mem::take(&mut h.alerted) || waiting;
                 self.cancel_latch(&Latch::CaptureFailing(key));
                 if alerted {
-                    let account = self.target_account();
+                    // One "back on" for both, if another session of the
+                    // account's was told of too.
+                    self.forget_condition(TOLD_AS_FAILING.0, account.as_deref());
                     self.restored(
                         &TamperSignal::CaptureFailing {
                             consecutive_failures: 0,
@@ -3026,6 +3174,13 @@ impl Core {
                     )
                     .await;
                 }
+            }
+            // Not while this session has a report of its own open.
+            let key = self.health_key();
+            if !self.health().alerted && !self.capture_failing_waits(&key) {
+                let account = self.target_account();
+                self.condition_over(TOLD_AS_FAILING.0, account.as_deref())
+                    .await;
             }
         }
         let mono = self.clock.mono_ms();
@@ -3313,7 +3468,9 @@ impl Core {
                 let account = account.as_deref().and_then(label);
                 if matches!(signal, TamperSignal::UnsupportedDesktop { .. }) {
                     let session = session.unwrap_or_else(|| self.health_key());
-                    self.capture_health.entry(session).or_default().unsupported = true;
+                    if self.told_as_failing(session, account.as_deref()) {
+                        return;
+                    }
                 }
                 self.signal_for(signal, account).await
             }
@@ -3470,6 +3627,33 @@ mod tests {
         assert!(name.contains(std::env::consts::ARCH), "{name}");
         // Every Linux distribution this is tested on calls itself something.
         assert!(!name.starts_with("linux "), "{name}");
+    }
+
+    /// The file of a build from before [`TOLD_AS_FAILING`] is read as it is,
+    /// and one with it has the shape that build reads: another name among
+    /// the conditions, which are looked up by name.
+    #[test]
+    fn a_verdict_told_as_capture_failing_changes_no_file_format() {
+        let old = r#"{"screen_granted":false,"screen_granted_accounts":["alex"],
+            "conditions":{"alex":{"unsupported_desktop":false}}}"#;
+        let mut seen: SeenPermissions = serde_json::from_str(old).unwrap();
+        let of_alex = seen.conditions.get_mut("alex").unwrap();
+        assert_eq!(of_alex.get(UNSUPPORTED_DESKTOP), Some(&false));
+        of_alex.insert(TOLD_AS_FAILING.0.to_owned(), false);
+
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        #[allow(dead_code)]
+        struct Before {
+            screen_granted: bool,
+            screen_granted_accounts: BTreeSet<String>,
+            conditions: BTreeMap<String, BTreeMap<String, bool>>,
+        }
+        let new = serde_json::to_string(&seen).unwrap();
+        let read: Before = serde_json::from_str(&new).unwrap();
+        assert_eq!(read.conditions["alex"].len(), 2);
+        // Never begun or ended by what an agent says.
+        assert_eq!(agent_condition(&TOLD_AS_FAILING.1()), None);
     }
 
     #[test]
