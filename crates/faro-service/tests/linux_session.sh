@@ -2,12 +2,13 @@
 # Runs the service for real in a desktop session on this computer, without
 # touching it: tests/linux_session.rs, which says what is checked.
 #
-#   sudo crates/faro-service/tests/linux_session.sh [x11|kwin|gnome|hyprland|false_lock...]
+#   sudo crates/faro-service/tests/linux_session.sh [x11|kwin|gnome|sway|sway_console|hyprland|false_lock...]
 #
-# (default: the first four). Seven to fifteen minutes each, one after the
-# other. hyprland is a desktop Faro can't capture (Weston, under another
-# name) and then an X11 one. false_lock is an X11 session whose member says that it is locked
-# while they work, and takes a quarter of an hour, or a little more. It
+# (default: all but false_lock). Three to fifteen minutes each, one after the
+# other. sway_console is sway started from a text console. hyprland is a
+# desktop Faro can't capture (Weston, under another name) and then an X11 one.
+# false_lock is an X11 session whose member says that it is locked while they
+# work, and takes a quarter of an hour, or a little more. It
 # builds as whoever runs it, installs the programs in the throwaway copy of
 # the computer that crates/faro-platform-linux/rigs/sandbox.sh makes, and
 # needs what rigs/rig.sh needs. What everything printed is kept in
@@ -25,9 +26,9 @@ if [ "${1:-}" != --inside ]; then
     [ "$(id -u)" = 0 ] || { echo "linux_session.sh: needs root" >&2; exit 1; }
     cd "$HERE/../../.." || exit 1
     desktops=("$@")
-    [ $# -gt 0 ] || desktops=(x11 kwin gnome hyprland)
+    [ $# -gt 0 ] || desktops=(x11 kwin gnome sway sway_console hyprland)
     for d in "${desktops[@]}"; do
-        case $d in x11 | kwin | gnome | hyprland | false_lock) ;; *) echo "no desktop called $d" >&2; exit 2 ;; esac
+        case $d in x11 | kwin | gnome | sway | sway_console | hyprland | false_lock) ;; *) echo "no desktop called $d" >&2; exit 2 ;; esac
     done
     # The test first: it builds faro-service again, among crates that have
     # their `dev` features on. The programs must not have them (an agent

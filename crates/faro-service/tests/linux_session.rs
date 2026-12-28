@@ -79,6 +79,7 @@ enum Desktop {
     X11,
     Kwin,
     Gnome,
+    Sway,
     /// Weston, with the name of another compositor at logind: a Wayland
     /// desktop that Faro has no way to capture.
     Hyprland,
@@ -91,6 +92,7 @@ impl Desktop {
             Desktop::X11 => "X11",
             Desktop::Kwin => "KDE on Wayland",
             Desktop::Gnome => "GNOME on Wayland",
+            Desktop::Sway => "sway on Wayland",
             Desktop::Hyprland => "Hyprland on Wayland",
         }
     }
@@ -114,6 +116,62 @@ async fn gnome() {
     the_service_watches_a_session(Desktop::Gnome).await;
 }
 
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "run by tests/linux_session.sh"]
+async fn sway() {
+    the_service_watches_a_session(Desktop::Sway).await;
+}
+
+/// Someone signs in on a text console and types `sway`, as many do. logind
+/// calls the session `tty` and names no desktop, and nobody tells the user's
+/// manager of the display.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "run by tests/linux_session.sh"]
+async fn sway_console() {
+    let mut rig = Rig::here(Desktop::Sway);
+    rig.console = true;
+    let _bus = rig.start_system_bus();
+    let address = format!("unix:path={SYSTEM_BUS}");
+    let logind = FakeLogind::start(&address).await;
+    let _systemd = Systemd::start(&address).await;
+    let w = World::new().await;
+    let _clock = keep_time(&w);
+    let (mut service, dev) = rig.enroll(&w).await;
+
+    step("someone signs in on a text console and starts sway");
+    let mut session = rig.log_in(&logind).await;
+    let agent = rig.agent_after(0, SOON).await;
+    rig.assert_is_the_accounts(agent);
+    until("the status says which", SOON, || rig.status_names_it()).await;
+
+    step("captures come in, and what is in front with them");
+    let mut window = rig.as_the_user(&["zenity", "--info", "--title", "xxx films", "--text", "x"]);
+    let before = rig.captures();
+    until("captures of the window", 3 * NEXT_CAPTURE, || {
+        window.assert_runs("zenity");
+        rig.captures() >= before + 2
+    })
+    .await;
+    assert_eq!(rig.agent(), Some(agent), "the same agent all along");
+    assert_eq!(rig.failures(), 0);
+
+    step("they end sway, and are back at the console");
+    window.stop();
+    rig.end_desktop(&mut session).await;
+    rig.assert_ended_quietly(agent, &w, &dev, &[]).await;
+    logind.log_out(rig.session).await;
+
+    service.stop();
+    let mut service = rig.start_service();
+    let report = w.report(&dev, SOON).await;
+    assert!(report.counts.low >= 1, "the title: {:?}", report.counts);
+    let apps = report.top_apps.as_ref().expect("shared");
+    assert!(apps.iter().any(|a| a.name == "zenity"), "{apps:?}");
+    assert_eq!(kinds(&report, &rig.user), [Desktop::Sway.words()]);
+    assert_eq!(w.tampers(&dev).await, []);
+    service.stop();
+}
+
 /// A desktop Faro can't see: allies are told so, once, and hear nothing of the
 /// captures that go on failing. The next login is to one that it can, which
 /// ends it, and the report says which was which.
@@ -134,11 +192,13 @@ async fn hyprland() {
     let first = rig.agent_after(0, SOON).await;
     rig.assert_is_the_accounts(first);
     let mut told = vec![format!("off: unsupported_desktop Hyprland ({})", rig.user)];
-    w.until_told(&dev, &told, SOON).await;
+    // The compositor offers no way, and there is no portal, for a minute.
+    w.until_told(&dev, &told, 2 * SOON).await;
     until("the status says which", SOON, || rig.status_names_it()).await;
 
     step("captures go on failing, more than are ever reported, and nothing is added");
-    until("captures fail", 5 * NEXT_CAPTURE, || rig.failures() >= 5).await;
+    // Five in a row are reported elsewhere.
+    until("captures fail", 7 * NEXT_CAPTURE, || rig.failures() >= 7).await;
     assert_eq!(rig.captures(), 0);
     assert_eq!(rig.agent(), Some(first), "the same agent all along");
     assert_eq!(w.told(&dev).await, told, "one cause, one signal");
@@ -395,6 +455,7 @@ async fn the_service_watches_a_session(desktop: Desktop) {
             the_script_is_kept_from_running(&rig, &w, &dev, &mut told).await;
             the_portal_s_name_is_taken(&rig, &w, &dev, &mut told).await;
         }
+        Desktop::Sway => a_screen_is_off_and_on(&rig, &w, &dev, &told).await,
         Desktop::Hyprland => {}
     }
 
@@ -556,6 +617,25 @@ async fn a_monitor_is_lost_and_back(rig: &Rig, w: &World, dev: &Device, told: &m
     w.until_told(dev, told, BACK_ON + NEXT_CAPTURE).await;
 }
 
+/// One screen of two is switched off, and then unplugged: the other goes on
+/// being seen, and no ally hears of it.
+async fn a_screen_is_off_and_on(rig: &Rig, w: &World, dev: &Device, told: &[String]) {
+    for (what, command) in [("off", "power off"), ("unplugged", "disable")] {
+        step(&format!("one screen of two is {what}: nothing is wrong"));
+        let words = format!("swaymsg output HEADLESS-2 {command}");
+        let words: Vec<&str> = words.split(' ').collect();
+        let done = rig.as_the_user(&words).0.wait().unwrap();
+        assert!(done.success(), "{command}: see user.log");
+        let (before, failed) = (rig.captures(), rig.failures());
+        until("four more captures", FOUR_CAPTURES, || {
+            rig.captures() >= before + 4
+        })
+        .await;
+        assert_eq!(rig.failures(), failed);
+        assert_eq!(w.told(dev).await, told, "no more than before");
+    }
+}
+
 /// Off and on again; and off, to be on again in the next session.
 async fn the_extension_is_off_and_on(rig: &Rig, w: &World, dev: &Device, told: &mut Vec<String>) {
     let off = format!(
@@ -634,6 +714,8 @@ struct Rig {
     desktop: Desktop,
     /// Its name at logind, which has a new one for each login.
     session: &'static str,
+    /// The desktop is started from a text console.
+    console: bool,
     user: String,
     uid: u32,
     gid: u32,
@@ -660,6 +742,7 @@ impl Rig {
         Rig {
             desktop,
             session: "c1",
+            console: false,
             uid: var("RIG_UID").parse().unwrap(),
             gid: gid.trim().parse().unwrap(),
             user,
@@ -679,11 +762,6 @@ impl Rig {
                   heartbeat_secs = 60\n[member_settings]\ncapture_mean_secs = 30\n\
                   urgency = { low = \"none\", medium = \"urgent\", high = \"urgent\" }\n\
                   share_top_apps = true\n";
-        let config = match self.desktop {
-            // Where every capture fails, the second is reported, if any is.
-            Desktop::Hyprland => format!("{config}[capture]\ncapture_failure_threshold = 2\n"),
-            _ => config.to_owned(),
-        };
         std::fs::write("/etc/faro/service.toml", config).unwrap();
         install_a_domain_list();
         let service = self.start_service();
@@ -759,13 +837,13 @@ impl Rig {
     }
 
     /// The control group of the desktop. A display manager starts an X11
-    /// desktop in the session's own; GNOME and Plasma have the user manager
+    /// desktop and sway in the session's own, as does a console; GNOME and Plasma have the user manager
     /// start theirs.
     fn desktop_group(&self) -> String {
         let (uid, session) = (self.uid, self.session);
         let slice = format!("user.slice/user-{uid}.slice");
         match self.desktop {
-            Desktop::X11 => format!("{slice}/session-{session}.scope"),
+            Desktop::X11 | Desktop::Sway => format!("{slice}/session-{session}.scope"),
             _ => format!("{slice}/user@{uid}.service/session.slice/desktop.service"),
         }
     }
@@ -783,6 +861,7 @@ impl Rig {
             Desktop::X11 => "Xorg",
             Desktop::Kwin => "kwin_wayland",
             Desktop::Gnome => "gnome-shell",
+            Desktop::Sway => "sway",
             Desktop::Hyprland => "weston",
         };
         let before = running();
@@ -838,6 +917,8 @@ impl Rig {
             Desktop::X11 => ("xfce", "x11"),
             Desktop::Kwin => ("plasma", "wayland"),
             Desktop::Gnome => ("gnome", "wayland"),
+            Desktop::Sway if self.console => ("", "tty"),
+            Desktop::Sway => ("sway", "wayland"),
             Desktop::Hyprland => ("Hyprland", "wayland"),
         };
         let mut c = Command::new("setpriv");
@@ -848,6 +929,7 @@ impl Rig {
             Desktop::X11 => "xvfb",
             Desktop::Kwin => "kwin",
             Desktop::Gnome => "gnome",
+            Desktop::Sway => "sway",
             Desktop::Hyprland => "weston",
         });
         c.args(["sleep", "infinity"]);
@@ -863,6 +945,7 @@ impl Rig {
             ("RIG_PYTHON", &self.python),
             ("RIG_SESSION", self.session),
             ("GNOME_MONITORS", "1280x720"),
+            ("SWAY_QUIET", if self.console { "1" } else { "0" }),
             ("KWIN_ARGS", "--width 1280 --height 720 --output-count 2"),
         ]);
         in_group(&mut c, &self.desktop_group());
