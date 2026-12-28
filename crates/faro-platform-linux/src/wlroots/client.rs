@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{mpsc, Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use tokio::sync::Notify;
+use tokio::sync::{oneshot, Notify};
 use wayland_client::protocol::{
     wl_buffer, wl_callback, wl_output, wl_registry, wl_shm, wl_shm_pool,
 };
@@ -126,8 +126,6 @@ struct Shared {
     link: Mutex<Link>,
     changed: Condvar,
     ask: Mutex<Option<Ask>>,
-    /// What sway said about the window with this number.
-    whose: Mutex<Option<(u64, Option<sway::Focused>)>>,
     /// There is an ask, or a word of sway's.
     wake: Notify,
     /// The compositor's process; 0 without a connection.
@@ -161,7 +159,6 @@ impl Compositor {
             link: Mutex::new(Link::Connecting),
             changed: Condvar::new(),
             ask: Mutex::default(),
-            whose: Mutex::default(),
             wake: Notify::new(),
             pid: AtomicU32::new(0),
             board: Board::new(options.forget_after),
@@ -366,6 +363,17 @@ struct Window {
     pid: Option<u32>,
 }
 
+/// sway is being asked whose a window is.
+struct Asking {
+    /// The window's number.
+    window: u64,
+    /// How often it was asked before.
+    tries: u32,
+    /// Of this one question. An older one's answer has nowhere to go, and
+    /// can't be taken for this one or cover it.
+    answer: oneshot::Receiver<Option<sway::Focused>>,
+}
+
 /// What one connection knows.
 struct Seen {
     shared: Arc<Shared>,
@@ -388,8 +396,8 @@ struct Seen {
     counter: u64,
     /// sway's own socket, where this is sway.
     sway: Option<PathBuf>,
-    /// The window sway is being asked about, and how often it was.
-    asking: Option<(u64, u32)>,
+    /// The last question to sway that still counts.
+    asking: Option<Asking>,
 }
 
 impl Drop for Seen {
@@ -701,9 +709,8 @@ impl Seen {
         };
         let number = w.number;
         if w.pid.is_none() && self.sway.is_some() {
-            if self.asking.is_none_or(|(n, _)| n != number) {
-                self.asking = Some((number, 0));
-                self.ask_sway(number, Duration::ZERO);
+            if self.asking.as_ref().is_none_or(|a| a.window != number) {
+                self.ask_sway(number, 0);
             }
             return;
         }
@@ -716,10 +723,22 @@ impl Seen {
         }));
     }
 
-    fn ask_sway(&self, number: u64, wait: Duration) {
+    /// Ask whose window `window` is, after `tries` times in vain.
+    fn ask_sway(&mut self, window: u64, tries: u32) {
         let Some(socket) = self.sway.clone() else {
             return;
         };
+        let wait = if tries == 0 {
+            Duration::ZERO
+        } else {
+            SWAY_AGAIN
+        };
+        let (says, answer) = oneshot::channel();
+        self.asking = Some(Asking {
+            window,
+            tries,
+            answer,
+        });
         let shared = self.shared.clone();
         let pid = shared.pid.load(Ordering::Relaxed);
         tokio::spawn(async move {
@@ -733,20 +752,24 @@ impl Seen {
                 }
                 Err(_) => None,
             };
-            *lock(&shared.whose) = Some((number, focused));
+            // It may no longer be wanted.
+            let _ = says.send(focused);
             shared.wake.notify_one();
         });
     }
 
     /// What sway answered.
     fn heard_from_sway(&mut self) {
-        let Some((number, said)) = lock(&self.shared.whose).take() else {
+        let Some(asking) = &mut self.asking else {
             return;
         };
-        let Some((asked, tries)) = self.asking.filter(|(n, _)| *n == number) else {
-            // About a window that is no longer in front.
-            return;
+        let said = match asking.answer.try_recv() {
+            Ok(said) => said,
+            Err(oneshot::error::TryRecvError::Empty) => return,
+            // The question ended without an answer: as when sway has none.
+            Err(oneshot::error::TryRecvError::Closed) => None,
         };
+        let (number, tries) = (asking.window, asking.tries);
         let last = tries + 1 >= SWAY_TRIES;
         let Some(w) = self.windows.iter_mut().find(|w| w.number == number) else {
             return;
@@ -755,8 +778,7 @@ impl Seen {
         // is let pass in the end; another app never is.
         let its = said.filter(|f| f.app_id == w.app_id && (f.title == w.title || last));
         if its.is_none() && !last {
-            self.asking = Some((asked, tries + 1));
-            return self.ask_sway(number, SWAY_AGAIN);
+            return self.ask_sway(number, tries + 1);
         }
         // 0: it goes by what the compositor says alone, until its title
         // changes or it comes to the front again.

@@ -9,7 +9,7 @@
 mod common;
 
 use std::io::{Read as _, Write as _};
-use std::os::unix::net::UnixListener;
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -410,26 +410,43 @@ fn portal_share_helper() {
     portal::helper::run();
 }
 
-/// What sway answers on its own socket: `focused` has the keyboard.
-fn fake_sway(desk: &Desk, focused: impl Fn() -> String + Send + 'static) {
+/// sway's own socket, where the agent looks for it.
+fn sway_socket(desk: &Desk) -> UnixListener {
     // SAFETY: no preconditions.
     let uid = unsafe { libc::getuid() };
     let name = format!("sway-ipc.{uid}.{}.sock", std::process::id());
-    let listener = UnixListener::bind(desk.dir.path().join(name)).expect("a socket");
+    UnixListener::bind(desk.dir.path().join(name)).expect("a socket")
+}
+
+/// Whether `client` asked for the tree.
+fn asks(client: &mut UnixStream) -> bool {
+    let mut request = [0u8; 14];
+    if client.read_exact(&mut request).is_err() {
+        return false;
+    }
+    assert_eq!(&request, b"i3-ipc\0\0\0\0\x04\0\0\0");
+    true
+}
+
+/// `focused` has the keyboard. The agent may have stopped waiting.
+fn answer(client: &mut UnixStream, focused: &str) {
+    let tree = format!(r#"{{"nodes":[{focused}]}}"#);
+    let mut answer = b"i3-ipc".to_vec();
+    answer.extend((tree.len() as u32).to_ne_bytes());
+    answer.extend(4u32.to_ne_bytes());
+    answer.extend(tree.as_bytes());
+    let _ = client.write_all(&answer);
+}
+
+/// A sway that answers at once: `focused` has the keyboard.
+fn fake_sway(desk: &Desk, focused: impl Fn() -> String + Send + 'static) {
+    let listener = sway_socket(desk);
     std::thread::spawn(move || {
         for client in listener.incoming() {
             let Ok(mut client) = client else { return };
-            let mut request = [0u8; 14];
-            if client.read_exact(&mut request).is_err() {
-                continue;
+            if asks(&mut client) {
+                answer(&mut client, &focused());
             }
-            assert_eq!(&request, b"i3-ipc\0\0\0\0\x04\0\0\0");
-            let tree = format!(r#"{{"nodes":[{}]}}"#, focused());
-            let mut answer = b"i3-ipc".to_vec();
-            answer.extend((tree.len() as u32).to_ne_bytes());
-            answer.extend(4u32.to_ne_bytes());
-            answer.extend(tree.as_bytes());
-            let _ = client.write_all(&answer);
         }
     });
 }
@@ -512,6 +529,43 @@ fn the_window_in_front_goes_by_its_program_where_sway_says_whose_it_is() {
     desk.fake().close_window(two);
     desk.fake().close_window(three);
     assert_eq!(window.window_title(), None);
+}
+
+/// The window in front changes while sway is still asked about the one
+/// before, and both answers come together, the older one last. It must not
+/// cover the newer one: nobody would ask again, and the agent would go on
+/// naming the app before for as long as this window stays in front.
+#[test]
+fn a_late_answer_about_the_window_before_does_not_cover_the_one_in_front() {
+    let desk = Desk::new(wlr::Offers::sway(), two());
+    let sway = sway_socket(&desk);
+    let me = std::process::id();
+    let compositor = desk.connect();
+    let window = compositor
+        .foreground(SessionFacts::default(), DesktopFiles::in_dirs([]))
+        .expect("a connection");
+    compositor.link(Duration::from_secs(5));
+    let next = || {
+        let (mut client, _) = sway.accept().expect("a client");
+        asks(&mut client);
+        client
+    };
+    // Whether they are heard in one turn is up to the scheduler.
+    for round in 0..100 {
+        let title = format!("page {round}");
+        let before = desk.fake().open_window("a", "before");
+        let mut older = next();
+        let front = desk.fake().open_window("b", &title);
+        let mut newer = next();
+        let focused = format!(r#"{{"focused":true,"pid":{me},"app_id":"b","name":"{title}"}}"#);
+        answer(&mut newer, &focused);
+        answer(&mut older, &focused);
+        wait_until("the window in front", || {
+            window.window_title().as_deref() == Some(title.as_str())
+        });
+        desk.fake().close_window(before);
+        desk.fake().close_window(front);
+    }
 }
 
 #[test]
