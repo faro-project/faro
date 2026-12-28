@@ -118,18 +118,53 @@ pub fn installed_format(program: &str) -> Option<PackageFormat> {
             }
         }
     }
-    let rpm = std::process::Command::new("/usr/bin/rpm")
-        .args(["-qf", "--queryformat", "%{NAME}", program])
+    let mut rpm = std::process::Command::new("/usr/bin/rpm");
+    rpm.args(["-qf", "--queryformat", "%{NAME}", program])
         .env_clear()
-        .env("LC_ALL", "C")
-        .stdin(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .output();
-    match rpm {
-        Ok(o) if o.status.success() && o.stdout == crate::pkgfile::PACKAGE_NAME.as_bytes() => {
-            Some(PackageFormat::Rpm)
+        .env("LC_ALL", "C");
+    let name = answer_within(&mut rpm, RPM_LIMIT)?;
+    (name == crate::pkgfile::PACKAGE_NAME.as_bytes()).then_some(PackageFormat::Rpm)
+}
+
+/// How long rpm may take to say who owns a file. It can wait for its
+/// database without end.
+#[cfg(target_os = "linux")]
+const RPM_LIMIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// What a program that says little prints. `None` when it can't be run,
+/// fails, or isn't done in time, and then it is killed.
+#[cfg(target_os = "linux")]
+fn answer_within(
+    command: &mut std::process::Command,
+    limit: std::time::Duration,
+) -> Option<Vec<u8>> {
+    use std::io::Read as _;
+    use std::process::Stdio;
+    use std::time::{Duration, Instant};
+
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let until = Instant::now() + limit;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                let mut said = Vec::new();
+                let out = child.stdout.take()?.take(4096).read_to_end(&mut said);
+                return (status.success() && out.is_ok()).then_some(said);
+            }
+            Ok(None) if Instant::now() < until => std::thread::sleep(Duration::from_millis(10)),
+            _ => {
+                tracing::warn!("a program took too long to answer and was stopped");
+                let _ = child.kill();
+                // One that is stuck in the kernel doesn't end at once.
+                std::thread::spawn(move || child.wait());
+                return None;
+            }
         }
-        _ => None,
     }
 }
 
@@ -166,6 +201,23 @@ fn fcntl_locked(path: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_program_that_does_not_answer_is_not_waited_for() {
+        use std::time::{Duration, Instant};
+        let sh = |script: &str, limit| {
+            let mut sh = std::process::Command::new("/bin/sh");
+            answer_within(sh.args(["-c", script]), Duration::from_secs(limit))
+        };
+        assert_eq!(sh("printf faro", 60).as_deref(), Some(&b"faro"[..]));
+        assert_eq!(sh("printf faro; exit 1", 60), None);
+        let began = Instant::now();
+        assert_eq!(sh("exec sleep 60", 1), None);
+        assert!(began.elapsed() < Duration::from_secs(30));
+        let mut none = std::process::Command::new("/nonexistent/rpm");
+        assert_eq!(answer_within(&mut none, Duration::from_secs(1)), None);
+    }
 
     #[test]
     fn tool_commands_end_with_the_package() {

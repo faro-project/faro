@@ -1540,11 +1540,6 @@ mod linux_service {
             Some(sig_tx),
         );
         tokio::pin!(run);
-        let packaged = tokio::task::spawn_blocking(|| {
-            use faro_platform_linux::{install_cmd, layout};
-            install_cmd::installed_format(layout::SERVICE_PROGRAM).is_some()
-        });
-        let packaged = packaged.await.unwrap_or(false);
         // One look at a time, beside this loop: a member's session can take
         // its time to answer.
         let mut looking = tokio::task::JoinSet::new();
@@ -1606,7 +1601,7 @@ mod linux_service {
                     if full {
                         next_full_look = Instant::now() + linux_looks::EVERY;
                     }
-                    looking.spawn(linux_looks::look(full, packaged));
+                    looking.spawn(linux_looks::look(full));
                 },
                 Some(looked) = looking.join_next() => {
                     match looked {

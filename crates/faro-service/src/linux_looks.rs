@@ -12,17 +12,25 @@
 //!   later ([`AGAIN_AFTER`]) finds it too: a package being updated or a
 //!   desktop that is closing down can look wrong for a moment.
 //! * **It is armed again when it is over,** so the same thing next week is
-//!   reported again. A look that couldn't see it is not its end.
+//!   reported again. A look that couldn't see it is not its end, nor is an
+//!   agent that is being started again; the end of the login is.
 //! * **Nothing is lost while the service isn't ready:** it is offered until
-//!   the core takes it, as is what happened once ([`Reports::once`]).
+//!   the core takes it, as is what happened once ([`Reports::once`]), also
+//!   when it is over by then or the account has logged out.
+//!
+//! What is only for the log ([`Note`]) is written there when it starts.
+//! Nothing is kept on disk, so a service that starts reports what it finds
+//! then, whatever the one before it said.
 
 use crate::linux;
 use faro_platform_linux::desktop::SessionKind;
-use faro_platform_linux::session_programs::{self, Role};
+use faro_platform_linux::logind::LogindSession;
+use faro_platform_linux::session_programs::{self, Note, Role};
 use faro_platform_linux::tamper::{self, By, Edge, Observation, Remote};
-use faro_platform_linux::{integrity, launch};
+use faro_platform_linux::{install_cmd, integrity, launch, layout};
 use faro_proto::body::TamperSignal;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::OnceLock;
 use std::time::Duration;
 
 /// How often everything is looked at.
@@ -49,6 +57,8 @@ pub struct Found {
     pub account: Option<String>,
     /// The `integrity_failure` components.
     pub components: BTreeSet<String>,
+    /// For the log only.
+    pub notes: BTreeSet<Note>,
     /// Everything could be seen: what isn't in `components` is in order.
     pub complete: bool,
 }
@@ -57,6 +67,9 @@ pub struct Found {
 #[derive(Debug)]
 pub struct Looked {
     pub found: Vec<Found>,
+    /// The accounts with a session on a display, agent or none. `None`:
+    /// not known.
+    pub logged_in: Option<BTreeSet<u32>>,
     /// Only in the minute's look, not in the second one.
     pub context: Option<Observation>,
 }
@@ -74,6 +87,8 @@ struct Standing {
 pub struct Reports {
     once: Vec<(TamperSignal, Option<String>)>,
     standing: BTreeMap<(Subject, String), Standing>,
+    /// What the last look had for the log.
+    noted: BTreeSet<(Subject, Note)>,
     context: tamper::Seen,
 }
 
@@ -95,23 +110,23 @@ impl Reports {
 
     /// Take in what a look found. `name`: an account's name.
     pub fn looked(&mut self, looked: Looked, name: impl Fn(u32) -> String) {
+        for (subject, note) in self.new_notes(&looked.found) {
+            tracing::info!(?subject, %note, "a look at a session's programs");
+        }
         let subjects: BTreeSet<Subject> = looked.found.iter().map(|f| f.subject.clone()).collect();
-        // The account has no session any more.
-        self.standing
-            .retain(|(s, _), _| *s == Subject::Files || subjects.contains(s));
+        self.over(|s, _, standing| match s {
+            Subject::Account(uid) if !subjects.contains(s) => {
+                let here = |u: &BTreeSet<u32>| u.contains(uid);
+                // Only its agent is missing, perhaps for a moment. What was
+                // seen once is seen twice again when it is back.
+                let stays = looked.logged_in.as_ref().is_none_or(here) && standing.looks >= LOOKS;
+                !stays
+            }
+            _ => false,
+        });
         for found in looked.found {
             if found.complete {
-                let over = |(s, c): &(Subject, String)| {
-                    *s == found.subject && !found.components.contains(c)
-                };
-                let over: Vec<_> = self.standing.keys().filter(|k| over(k)).cloned().collect();
-                for key in over {
-                    let was = self.standing.remove(&key);
-                    // It was there, and nobody has heard of it.
-                    if let Some(s) = was.filter(|s| s.looks >= LOOKS && !s.taken) {
-                        self.once(integrity_failure(&key.1), s.account);
-                    }
-                }
+                self.over(|s, c, _| *s == found.subject && !found.components.contains(c));
             }
             for component in found.components {
                 let key = (found.subject.clone(), component);
@@ -142,6 +157,30 @@ impl Reports {
         }
     }
 
+    /// What was wrong and `is_over`. It is still told if nobody has heard
+    /// of it.
+    fn over(&mut self, is_over: impl Fn(&Subject, &str, &Standing) -> bool) {
+        let standing = std::mem::take(&mut self.standing);
+        for ((subject, component), s) in standing {
+            if !is_over(&subject, &component, &s) {
+                self.standing.insert((subject, component), s);
+            } else if s.looks >= LOOKS && !s.taken {
+                self.once(integrity_failure(&component), s.account);
+            }
+        }
+    }
+
+    /// What this look has for the log that the last one didn't.
+    fn new_notes(&mut self, found: &[Found]) -> Vec<(Subject, Note)> {
+        let now: BTreeSet<_> = found
+            .iter()
+            .flat_map(|f| f.notes.iter().map(|n| (f.subject.clone(), n.clone())))
+            .collect();
+        let new = now.difference(&self.noted).cloned().collect();
+        self.noted = now;
+        new
+    }
+
     /// Whether something is waiting for a second look.
     pub fn look_again(&self) -> bool {
         self.standing.values().any(|s| s.looks < LOOKS)
@@ -162,8 +201,7 @@ impl Reports {
 }
 
 /// Take a look. `context`: also at the things [`Observation`] is about.
-/// `packaged`: a package installed this service.
-pub async fn look(context: bool, packaged: bool) -> Looked {
+pub async fn look(context: bool) -> Looked {
     let unit = integrity::loaded_unit().await;
     if let Err(e) = &unit {
         tracing::debug!(error = %e, "systemd doesn't say which files Faro's unit has");
@@ -172,7 +210,7 @@ pub async fn look(context: bool, packaged: bool) -> Looked {
     // Without systemd's answer a file only it knows of isn't seen.
     let complete = unit.is_some();
     let files = tokio::task::spawn_blocking(move || {
-        integrity::installed_files_tamper(packaged, unit.as_ref())
+        integrity::installed_files_tamper(packaged(), unit.as_ref())
     })
     .await;
     let mut found: Vec<Found> = files
@@ -181,6 +219,7 @@ pub async fn look(context: bool, packaged: bool) -> Looked {
             subject: Subject::Files,
             account: None,
             components: files.into_iter().collect(),
+            notes: BTreeSet::new(),
             complete,
         })
         .collect();
@@ -192,16 +231,39 @@ pub async fn look(context: bool, packaged: bool) -> Looked {
             subject: Subject::Account(uid),
             account: Some(account_name(uid)),
             components: look.found.into_iter().map(|f| f.component()).collect(),
+            notes: look.notes,
             complete: look.complete,
         });
     }
+    let sessions = linux::logind().and_then(|w| w.sessions());
+    let logged_in = sessions.as_ref().map(|all| {
+        let on_a_display = |s: &&LogindSession| ["x11", "wayland"].contains(&s.kind.as_str());
+        let open = all
+            .iter()
+            .filter(on_a_display)
+            .filter(|s| s.state != "closing");
+        open.map(|s| s.uid).collect()
+    });
     let context = if context {
-        let sessions = linux::logind().and_then(|w| w.sessions());
         Some(tamper::observe(sessions.as_deref()).await)
     } else {
         None
     };
-    Looked { found, context }
+    Looked {
+        found,
+        logged_in,
+        context,
+    }
+}
+
+/// Whether a package installed this service: then its files have to be
+/// there. Asked again until one has, because rpm's database can be busy.
+fn packaged() -> bool {
+    static IT_IS: OnceLock<()> = OnceLock::new();
+    if IT_IS.get().is_none() && install_cmd::installed_format(layout::SERVICE_PROGRAM).is_some() {
+        let _ = IT_IS.set(());
+    }
+    IT_IS.get().is_some()
 }
 
 /// What to look at in each account: its sessions have one bus and one
@@ -240,6 +302,7 @@ mod tests {
             subject,
             account,
             components: components.iter().map(|c| (*c).to_owned()).collect(),
+            notes: BTreeSet::new(),
             complete,
         }
     }
@@ -250,6 +313,7 @@ mod tests {
             self.looked(
                 Looked {
                     found,
+                    logged_in: Some(BTreeSet::new()),
                     context: None,
                 },
                 |uid| format!("u{uid}"),
@@ -341,6 +405,7 @@ mod tests {
         for _ in 0..2 {
             let looked = Looked {
                 found: files(&["a"]),
+                logged_in: Some(BTreeSet::new()),
                 context: None,
             };
             r.looked(looked, |_| String::new());
@@ -353,6 +418,65 @@ mod tests {
     }
 
     #[test]
+    fn what_nobody_has_heard_of_outlives_the_login() {
+        let mut r = Reports::default();
+        let account = |c: &[&str]| vec![found(Subject::Account(1000), c, true)];
+        for look in [account(&["a"]), account(&["a", "b"]), files(&[])] {
+            let looked = Looked {
+                found: look,
+                logged_in: Some(BTreeSet::new()),
+                context: None,
+            };
+            r.looked(looked, |_| String::new());
+            r.offer(|_, _| false);
+        }
+        // `b` was seen once only.
+        assert_eq!(r.taken(), [("a".to_owned(), Some("u1000".to_owned()))]);
+        assert_eq!(r.taken(), NONE);
+        assert!(!r.look_again());
+    }
+
+    #[test]
+    fn an_agent_that_is_missing_is_not_the_end_of_the_login() {
+        let mut r = Reports::default();
+        let account = |c: &[&str]| vec![found(Subject::Account(1000), c, true)];
+        assert_eq!(r.after(account(&["a"])), NONE);
+        assert_eq!(r.after(account(&["a", "b"])).len(), 1);
+        for logged_in in [Some([1000].into()), None] {
+            let looked = Looked {
+                found: files(&[]),
+                logged_in,
+                context: None,
+            };
+            r.looked(looked, |_| String::new());
+            assert_eq!(r.taken(), NONE);
+            assert!(!r.look_again(), "no hurry without an agent");
+        }
+        assert_eq!(r.after(account(&["a", "b"])), NONE);
+        assert_eq!(r.after(account(&["a", "b"])).len(), 1, "only b");
+    }
+
+    #[test]
+    fn the_log_has_each_note_when_it_starts() {
+        let mut r = Reports::default();
+        let mut look = |notes: &[Note]| {
+            let mut found = found(Subject::Account(1000), &[], true);
+            found.notes = notes.iter().cloned().collect();
+            let new = r.new_notes(&[found]).into_iter();
+            new.map(|(_, n)| n.to_string()).collect::<Vec<_>>()
+        };
+        let library = Note::StartedWith(Role::Kwin, vec!["LD_PRELOAD", "LD_AUDIT"]);
+        let said =
+            "KWin was started with LD_PRELOAD and LD_AUDIT, which leads to root's files only";
+        assert_eq!(look(std::slice::from_ref(&library)), [said]);
+        assert_eq!(look(std::slice::from_ref(&library)), [""; 0]);
+        let both = [library.clone(), Note::NotKnown(Role::Bus)];
+        assert_eq!(look(&both), ["D-Bus couldn't be looked at"]);
+        assert_eq!(look(&[]), [""; 0]);
+        assert_eq!(look(&[library]), [said]);
+    }
+
+    #[test]
     fn context_is_reported_when_it_starts() {
         let mut r = Reports::default();
         let remote = |uid| Remote {
@@ -362,6 +486,7 @@ mod tests {
         let see = |r: &mut Reports, now: &Observation| {
             let looked = Looked {
                 found: Vec::new(),
+                logged_in: Some(BTreeSet::new()),
                 context: Some(now.clone()),
             };
             r.looked(looked, |uid| format!("u{uid}"));
