@@ -199,7 +199,7 @@ own_programs)
     # The bus: this program takes the place, and the old one goes on unseen.
     mv "$XDG_RUNTIME_DIR/bus" "$XDG_RUNTIME_DIR/old"
     hold socket "$XDG_RUNTIME_DIR/bus"
-    finds "$WRONG D-Bus" "a Python program at the bus's socket"
+    finds "$WRONG D-Bus | not all known" "a Python program at the bus's socket"
     let_go
     mv "$XDG_RUNTIME_DIR/old" "$XDG_RUNTIME_DIR/bus"
     in_order "the bus as it was"
