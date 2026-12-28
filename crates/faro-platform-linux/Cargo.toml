@@ -48,7 +48,10 @@ x11rb = { version = "0.14", default-features = false, features = ["shm", "randr"
 # links libwayland. The scanner makes code of KWin's two interfaces from
 # `src/wayland/plasma.xml` when this is built.
 wayland-client = "0.31.15"
-wayland-protocols = { version = "0.32.13", features = ["client", "staging"] }
+wayland-protocols = { version = "0.32.13", features = ["client", "staging", "unstable"] }
+# What wlroots compositors (sway) have besides: their capture, screens
+# switched off, and the window in front (LINUX.md §6.4).
+wayland-protocols-wlr = { version = "0.3.12", features = ["client"] }
 wayland-scanner = "0.31.10"
 wayland-backend = "0.3.17"
 bitflags = "2"
@@ -81,7 +84,8 @@ serde.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "time", "macros"] }
 # The stand-in compositor (tests/common/wayland.rs).
 wayland-server = "0.31.14"
-wayland-protocols = { version = "0.32.13", features = ["server", "staging"] }
+wayland-protocols = { version = "0.32.13", features = ["server", "staging", "unstable"] }
+wayland-protocols-wlr = { version = "0.3.12", features = ["server"] }
 faro-agent = { path = "../faro-agent" }
 faro-ipc.workspace = true
 faro-proto.workspace = true

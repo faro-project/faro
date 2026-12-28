@@ -83,6 +83,11 @@ impl Displays {
             .collect()
     }
 
+    /// Whether this one is off.
+    pub fn is_dark(&self, id: u32) -> bool {
+        self.0.get(&id).is_some_and(|d| d.dark)
+    }
+
     /// Nobody can see the desktop: every screen is off, or there is none (all
     /// are unplugged, or a monitor that was switched off has left its
     /// connector). A screen that can't be switched off is on: someone may be

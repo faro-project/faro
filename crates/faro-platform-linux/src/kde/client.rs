@@ -34,7 +34,7 @@ fn error(what: &str, e: &zbus::Error) -> KwinError {
 }
 
 /// What `/proc` shows this program of process `pid`.
-fn process(pid: u32) -> Process {
+pub(crate) fn process(pid: u32) -> Process {
     let read = |file: &str| std::fs::read_to_string(format!("/proc/{pid}/{file}"));
     // A file that isn't the one installed under its name has none.
     let exe = crate::procfs::installed_program(pid).map(Option::unwrap_or_default);

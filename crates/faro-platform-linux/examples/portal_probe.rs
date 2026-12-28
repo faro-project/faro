@@ -5,8 +5,8 @@
 //! pointer, remembered; hidden from the member's other programs, with the
 //! conversation with the portal in a helper process), keeps the share open, and prints for each round
 //! the frames a capture gives (which monitor, the size after downscaling,
-//! how long the capture took, how much of the picture isn't black and its
-//! average colour), the permission state, and the tamper signals. It
+//! how long the capture took, how much of the picture isn't black and the
+//! average colour of each quarter), the permission state, and the tamper signals. It
 //! **never writes pixels anywhere**: frames are measured and dropped,
 //! which wipes them.
 //!
@@ -63,15 +63,21 @@ fn main() {
 }
 
 #[cfg(target_os = "linux")]
+#[path = "measure/mod.rs"]
+mod measure;
+
+#[cfg(target_os = "linux")]
 mod probe {
     use std::io::Write as _;
     use std::os::unix::fs::OpenOptionsExt as _;
     use std::path::PathBuf;
     use std::time::{Duration, Instant};
 
+    use crate::measure::measure;
     use faro_platform::{PermissionState, RestoreTokens, ScreenCapture, TamperSignals};
-    use faro_platform_linux::portal::{agent_capture, Options};
-    use faro_platform_linux::{integrity, SessionKind};
+    use faro_platform_linux::portal::{agent_capture, pipewire_reader_of, Options};
+    use faro_platform_linux::wlroots::{self, Compositor};
+    use faro_platform_linux::{integrity, CaptureBackend, SessionKind};
 
     struct Args {
         token_file: Option<PathBuf>,
@@ -114,28 +120,6 @@ mod probe {
             }
         }
         Ok(a)
-    }
-
-    /// The share of a frame's pixels that aren't black, and its average
-    /// colour: enough to tell a real picture from an empty one.
-    fn measure(frame: &faro_platform::Frame) -> (f64, [u8; 3]) {
-        let mut lit = 0u64;
-        let mut sum = [0u64; 3];
-        let mut total = 0u64;
-        for p in frame.pixels().chunks_exact(4) {
-            total += 1;
-            if p[0] != 0 || p[1] != 0 || p[2] != 0 {
-                lit += 1;
-            }
-            for (s, c) in sum.iter_mut().zip(p) {
-                *s += u64::from(*c);
-            }
-        }
-        let total = total.max(1);
-        (
-            100.0 * lit as f64 / total as f64,
-            sum.map(|s| (s / total) as u8),
-        )
     }
 
     fn read_token(path: &PathBuf) -> Option<String> {
@@ -211,13 +195,17 @@ mod probe {
         );
         let tokens = RestoreTokens::new();
         tokens.service_said(held);
-        let (mut capture, mut tamper) = agent_capture(
-            tokens.clone(),
-            Options {
-                bus_address: args.bus.clone(),
-                ..Options::default()
-            },
-        );
+        let mut options = Options {
+            bus_address: args.bus.clone(),
+            ..Options::default()
+        };
+        // Elsewhere than on GNOME and Plasma it is another program that makes
+        // the pictures.
+        if SessionKind::from_env().map(|k| k.capture_backend()) == Some(CaptureBackend::Wlroots) {
+            let compositor = Compositor::connect(wlroots::client::Options::new());
+            options.reader = pipewire_reader_of(wlroots::producer(&compositor));
+        }
+        let (mut capture, mut tamper) = agent_capture(tokens.clone(), options);
 
         // Wait for the first answer: shared, or declined.
         let asked = Instant::now();
@@ -271,9 +259,9 @@ mod probe {
                         started.elapsed().as_secs_f64() * 1000.0
                     );
                     for f in &frames {
-                        let (lit, [r, g, b]) = measure(f);
+                        let (lit, quarters) = measure(f);
                         println!(
-                            "    display {:#010x}: {}x{}, {lit:.0}% not black, average colour rgb({r}, {g}, {b})",
+                            "    display {:#010x}: {}x{}, {lit:.0}% not black, quarters {quarters:?}",
                             f.display_id(),
                             f.width(),
                             f.height(),

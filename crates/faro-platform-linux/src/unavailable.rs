@@ -2,13 +2,11 @@
 //! "An unknown desktop ... gets an agent that can't capture. That is
 //! reported, never silent").
 //!
-//! Capture fails every time with [`PlatformError::Unavailable`] naming the
-//! session. On a desktop that Faro has no way to capture, the agent says so
-//! once ([`UnsupportedTamper`]: `unsupported_desktop`, LINUX.md §8.3), and
-//! the service then raises nothing for the captures that fail there. In any
-//! other session without a backend (one whose backend isn't built yet, or
-//! whose kind isn't known) the service's capture-failure count reaches
-//! `capture_failing` at its usual threshold.
+//! Capture fails every time with [`PlatformError::Unavailable`], and the
+//! service's capture-failure count reaches `capture_failing` at its usual
+//! threshold. Since every Wayland desktop has a backend ([`crate::wlroots`]
+//! says when a desktop is `unsupported_desktop`), this is left for an agent
+//! that was given no graphical session.
 //! The rest answer "nothing known": no app in front, never idle, never
 //! locked. None of them pretends to have seen the screen.
 
@@ -80,32 +78,6 @@ pub struct NoTamper;
 impl TamperSignals for NoTamper {
     fn poll(&mut self) -> Vec<TamperSignal> {
         Vec::new()
-    }
-}
-
-/// `unsupported_desktop`, once: Faro can't see the screen of this kind of
-/// desktop session.
-#[derive(Debug, Clone)]
-pub struct UnsupportedTamper {
-    desktop: Option<String>,
-}
-
-impl UnsupportedTamper {
-    /// `desktop` is the desktop's name ([`crate::Desktop::label`]).
-    pub fn new(desktop: impl Into<String>) -> Self {
-        UnsupportedTamper {
-            desktop: Some(desktop.into()),
-        }
-    }
-}
-
-impl TamperSignals for UnsupportedTamper {
-    fn poll(&mut self) -> Vec<TamperSignal> {
-        self.desktop
-            .take()
-            .map(|desktop| TamperSignal::UnsupportedDesktop { desktop })
-            .into_iter()
-            .collect()
     }
 }
 

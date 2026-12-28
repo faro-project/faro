@@ -1,5 +1,7 @@
 //! A stand-in for KWin's Wayland side: a seat, one of the two interfaces
-//! that tell of idleness, and screens that can be switched off.
+//! that tell of idleness, and screens that can be switched off. With
+//! [`wlr::Offers`] it is one for a wlroots compositor instead, which gives
+//! pictures of its screens and tells of its windows ([`wlr`]).
 //!
 //! It answers as KWin 5.27 does in what the agent can see (its source:
 //! `idledetector.cpp`, `dpms_interface.cpp`): a question starts its own
@@ -10,6 +12,8 @@
 //! It runs in the test's process, so the process at its socket is the
 //! test's. Who that is taken for is the test's to say, with a name on its
 //! private session bus.
+
+pub mod wlr;
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -61,6 +65,7 @@ pub struct Offers {
     pub kde_idle: bool,
     pub dpms: bool,
     pub screens: Vec<Screen>,
+    pub wlr: wlr::Offers,
 }
 
 impl Default for Offers {
@@ -71,6 +76,7 @@ impl Default for Offers {
             kde_idle: true,
             dpms: true,
             screens: vec![Screen::new("eDP-1", (0, 0))],
+            wlr: wlr::Offers::default(),
         }
     }
 }
@@ -83,6 +89,10 @@ pub struct Screen {
     pub supported: bool,
     /// Its `dpms` mode.
     pub mode: u32,
+    /// How it stands: a number of `wl_output.transform`.
+    pub transform: u32,
+    /// What becomes of a request for its picture.
+    pub shot: wlr::Shot,
 }
 
 impl Screen {
@@ -92,6 +102,8 @@ impl Screen {
             position,
             supported: true,
             mode: 0,
+            transform: 0,
+            shot: wlr::Shot::Good,
         }
     }
 }
@@ -121,6 +133,10 @@ struct World {
     asked_input: bool,
     /// Doesn't read or answer.
     hangs: bool,
+    /// The screens' globals.
+    globals: Vec<wayland_server::backend::GlobalId>,
+    handle: DisplayHandle,
+    wlr: wlr::Side,
 }
 
 impl World {
@@ -196,9 +212,10 @@ impl FakeCompositor {
         let mut display: Display<World> = Display::new().expect("a display");
         let handle = display.handle();
         handle.create_global::<World, wl_seat::WlSeat, ()>(7, ());
-        for (i, _) in offers.screens.iter().enumerate() {
-            handle.create_global::<World, wl_output::WlOutput, usize>(4, i);
-        }
+        let globals = (0..offers.screens.len())
+            .map(|i| handle.create_global::<World, wl_output::WlOutput, usize>(4, i))
+            .collect();
+        wlr::offer(&handle, &offers.wlr);
         if offers.dpms {
             handle.create_global::<World, dpms_manager::OrgKdeKwinDpmsManager, ()>(1, ());
         }
@@ -216,6 +233,9 @@ impl FakeCompositor {
             asked: 0,
             asked_input: false,
             hangs: false,
+            globals,
+            handle: handle.clone(),
+            wlr: wlr::Side::default(),
         }));
         let stop = Arc::new(AtomicBool::new(false));
         let thread = std::thread::spawn({
@@ -319,15 +339,19 @@ impl GlobalDispatch<wl_output::WlOutput, usize> for World {
     ) {
         let output = init.init(new, *screen);
         let s = &world.offers.screens[*screen];
+        let transform = wl_output::Transform::try_from(s.transform).expect("a transform");
+        // wlroots leaves the place to xdg-output.
+        let wlroots = world.offers.wlr != wlr::Offers::default();
+        let (x, y) = if wlroots { (0, 0) } else { s.position };
         output.geometry(
-            s.position.0,
-            s.position.1,
+            x,
+            y,
             300,
             200,
             wl_output::Subpixel::Unknown,
             "Faro".into(),
             "Stand-in".into(),
-            wl_output::Transform::Normal,
+            transform,
         );
         if output.version() >= 4 {
             output.name(s.name.into());

@@ -171,6 +171,7 @@ fn a_compositor_that_tells_nothing_is_in_use_and_on() {
         kde_idle: false,
         dpms: false,
         screens: vec![screen],
+        ..Offers::default()
     });
     let w = desk.watch();
     std::thread::sleep(TIMEOUT * 4);

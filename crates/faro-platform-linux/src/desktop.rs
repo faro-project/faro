@@ -47,7 +47,7 @@ pub enum Desktop {
     Gnome,
     /// KDE Plasma.
     Kde,
-    /// sway, the first wlroots compositor (LINUX.md §6.4, phase D).
+    /// sway, the wlroots compositor Faro is tested on (LINUX.md §6.4).
     Sway,
     /// Anything else, with logind's or `XDG_CURRENT_DESKTOP`'s value cut to
     /// 64 bytes (W1's `desktop`, LINUX.md §8.3). Empty when unknown.
@@ -136,8 +136,8 @@ impl SessionKind {
             (SessionType::X11, _) => CaptureBackend::X11,
             (SessionType::Wayland, Desktop::Gnome) => CaptureBackend::Portal,
             (SessionType::Wayland, Desktop::Kde) => CaptureBackend::KwinScreenShot,
-            (SessionType::Wayland, Desktop::Sway) => CaptureBackend::Wlroots,
-            (SessionType::Wayland, Desktop::Other(_)) => CaptureBackend::Unsupported,
+            // What the compositor offers decides the rest, not its name.
+            (SessionType::Wayland, Desktop::Sway | Desktop::Other(_)) => CaptureBackend::Wlroots,
         }
     }
 }
@@ -151,10 +151,9 @@ pub enum CaptureBackend {
     Portal,
     /// KWin's `ScreenShot2`, the portal as fallback (§6.3).
     KwinScreenShot,
-    /// `ext-image-copy-capture-v1` or `wlr-screencopy` (§6.4, phase D).
+    /// `ext-image-copy-capture-v1` or `wlr-screencopy` where the compositor
+    /// offers one, else the screen-cast portal (§6.4).
     Wlroots,
-    /// A desktop Faro has no way to capture (§2 "An unknown desktop").
-    Unsupported,
 }
 
 #[cfg(test)]
@@ -189,7 +188,7 @@ mod tests {
             CaptureBackend::Wlroots
         );
         let hypr = k(Some("wayland"), Some("Hyprland")).unwrap();
-        assert_eq!(hypr.capture_backend(), CaptureBackend::Unsupported);
+        assert_eq!(hypr.capture_backend(), CaptureBackend::Wlroots);
         assert_eq!(hypr.desktop.label(), "Hyprland");
         assert_eq!(hypr.to_string(), "wayland/Hyprland");
         assert_eq!(k(Some("tty"), Some("GNOME")), None);

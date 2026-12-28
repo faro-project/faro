@@ -66,8 +66,14 @@ pub fn is_program(process: &Process, programs: &[PathBuf]) -> bool {
     if let Some(exe) = &process.exe {
         return programs.contains(exe);
     }
+    programs.iter().any(|p| comm_is(&process.comm, p)) && root_gave_it_capabilities(process)
+}
+
+/// Whether `process` hides its file because root gave that one a capability
+/// of those compositors are given, and none besides ([`is_program`], which
+/// says what this is worth).
+pub(crate) fn root_gave_it_capabilities(process: &Process) -> bool {
     process.exe_hidden
-        && programs.iter().any(|p| comm_is(&process.comm, p))
         && permitted(&process.status).is_some_and(|c| c != 0 && c & !KWIN_CAPABILITIES == 0)
         && first_user_namespace(&process.uid_map)
 }

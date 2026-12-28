@@ -3,7 +3,8 @@
 //! The Linux implementation of the `faro-platform` traits (docs/LINUX.md;
 //! ARCHITECTURE.md §3.2). Targets: Ubuntu 22.04 and later, the Fedora
 //! releases the Fedora project still supports, and Arch Linux; GNOME and
-//! KDE on Wayland first, plus X11; wlroots later (LINUX.md §2, §21).
+//! KDE on Wayland first, plus X11; wlroots compositors after those
+//! (LINUX.md §2, §21).
 //!
 //! | Concern | Module | Runs in |
 //! |---|---|---|
@@ -11,6 +12,7 @@
 //! | An X11 session | [`x11`]: capture over shared memory for each monitor, the window in front, idle and display off | agent |
 //! | KDE Plasma on Wayland | [`kde`]: KWin's `ScreenShot2`, one picture per screen, asked for by a helper process; the portal when KWin can't be asked. The app in front from a script the agent has KWin run ([`kde::front`]) | agent |
 //! | GNOME on Wayland (and KDE's fallback) | [`portal`]: the screen-cast portal with a restore token, a share held open, the talking done by a helper process; [`pipewire`]: the newest picture of each monitor from it | agent |
+//! | sway, and any other Wayland desktop | [`wlroots`]: capture, idle, dark screens and the app in front from the compositor where it offers them, else the portal | agent |
 //! | The app in front on GNOME's Wayland session | [`gnome`]: Faro's GNOME Shell extension, believed only from the shell's own connection and the installed copy; switched on once, reported when off or unable to run | agent |
 //! | What every desktop shares for the app in front | [`front`]: from the desktop's words to an app and a title, the same on each, and neither behind a lock; [`xdg::apps`]: the names in the computer's desktop files | agent |
 //! | The browser's address, on every desktop | [`atspi`]: the accessibility bus, switched on once; only the connection of the browser in front counts; the page is never entered; `scheme://host/` is all that is kept | agent |
@@ -82,7 +84,9 @@ pub mod session_display;
 pub mod session_programs;
 pub mod tamper;
 pub mod unavailable;
+#[macro_use]
 pub mod wayland;
+pub mod wlroots;
 pub mod x11;
 pub mod xdg;
 
@@ -117,11 +121,13 @@ impl LinuxPlatform {
     /// * KDE on Wayland gets the [`kde`] backend: KWin's own capture, and
     ///   the portal (with the same `tokens`) when KWin can't be asked
     ///   (LINUX.md §6.3); the app in front from a KWin script.
-    /// * Each backend that this build doesn't have yet is
-    ///   [`unavailable`]: capture fails saying why, and the service
-    ///   reports `capture_failing` as for any session it can't see.
-    /// * On a desktop that Faro has no way to capture it is the same, but
-    ///   the agent says so itself (`unsupported_desktop`), once.
+    /// * Any other Wayland desktop gets the [`wlroots`] backend: what its
+    ///   compositor offers, and the portal (with the same `tokens`) when
+    ///   that is nothing. Where there is no portal either, the agent says so
+    ///   (`unsupported_desktop`), once (LINUX.md §6.4).
+    /// * Without a session a capture fails saying so ([`unavailable`]), and
+    ///   the service reports `capture_failing` as for any session it can't
+    ///   see.
     pub fn agent_platform(
         kind: Option<&SessionKind>,
         tokens: &faro_platform::RestoreTokens,
@@ -207,29 +213,53 @@ impl LinuxPlatform {
                     tamper: with_unreadable(BothTamper(Box::new(tamper), Box::new(script_off))),
                 };
             }
-            _ => {}
+            Some(CaptureBackend::Wlroots) => {
+                // Everything but the portal is asked on this one connection.
+                let compositor = wlroots::Compositor::connect(wlroots::client::Options::new());
+                let (session, facts) = session_state(kind, Some(compositor.watch()));
+                facts.believed_as(belief.clone());
+                addresses.start(atspi::Options::new(facts.clone()));
+                let files = xdg::apps::DesktopFiles::default();
+                let foreground: Box<dyn faro_platform::ForegroundInfo> =
+                    match compositor.foreground(facts.clone(), files) {
+                        Some(front) => Box::new(front.with_addresses(addresses.clone())),
+                        None => Box::new(unavailable::NoForeground),
+                    };
+                let name = kind.map_or("unknown", |k| k.desktop.label()).to_owned();
+                let session_kind = kind.map(ToString::to_string).unwrap_or_default();
+                let maker = compositor.clone();
+                let options = wlroots::Options::new(
+                    session_kind,
+                    Box::new(move || portal::Options {
+                        facts: facts.clone(),
+                        desktop: name.clone(),
+                        setup_file: agent_log::beside(portal::setup::FILE),
+                        reader: portal::pipewire_reader_of(wlroots::producer(&maker)),
+                        portal_optional: true,
+                        ..portal::Options::default()
+                    }),
+                );
+                let (capture, tamper) = wlroots::agent_capture(compositor, tokens.clone(), options);
+                return faro_platform::AgentPlatform {
+                    capture: Box::new(capture),
+                    foreground,
+                    session,
+                    tamper: Box::new(BothTamper(Box::new(tamper), Box::new(addresses.tamper()))),
+                };
+            }
+            None => {}
         }
         #[cfg(not(target_os = "linux"))]
         let _ = (tokens, belief, addresses);
         let why = match kind {
             None => "no graphical session type was given to the agent".to_owned(),
-            Some(k) => match k.capture_backend() {
-                CaptureBackend::Unsupported => {
-                    format!("{k}: Faro can't capture the screen in this kind of desktop session")
-                }
-                b => format!("{k}: this build has no {b:?} capture yet"),
-            },
+            Some(k) => format!("{k}: only a Linux build can capture it"),
         };
         faro_platform::AgentPlatform {
             capture: Box::new(unavailable::NoCapture::new(why)),
             foreground: Box::new(unavailable::NoForeground),
             session: session_state(kind, None).0,
-            tamper: match kind {
-                Some(k) if k.capture_backend() == CaptureBackend::Unsupported => {
-                    Box::new(unavailable::UnsupportedTamper::new(k.desktop.label()))
-                }
-                _ => Box::new(unavailable::NoTamper),
-            },
+            tamper: Box::new(unavailable::NoTamper),
         }
     }
 }
@@ -300,41 +330,24 @@ fn session_state(
 mod tests {
     use super::*;
 
+    /// The words around the portal's or the compositor's name the session.
     #[test]
-    fn an_unknown_session_gets_a_capture_that_says_why_it_fails() {
-        let k = SessionKind::from_vars(Some("wayland"), Some("Hyprland"));
+    fn a_session_that_cannot_be_captured_says_which_it_is() {
+        // On a developer's desktop that would be a real one.
+        if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+            return;
+        }
         let tokens = faro_platform::RestoreTokens::new();
         let belief = faro_platform::LockBelief::default();
         let addresses = atspi::Addresses::default();
+        let k = SessionKind::from_vars(Some("wayland"), Some("Hyprland"));
         let mut p = LinuxPlatform::agent_platform(k.as_ref(), &tokens, &belief, &addresses);
         let err = p.capture.capture_all_displays().unwrap_err();
         assert!(err.to_string().contains("Hyprland"), "{err}");
+        // A compositor that isn't there says nothing about the desktop.
+        assert_eq!(p.tamper.poll(), []);
         let mut none = LinuxPlatform::agent_platform(None, &tokens, &belief, &addresses);
         assert!(none.capture.capture_all_displays().is_err());
         assert_eq!(none.tamper.poll(), []);
-    }
-
-    /// Said once, and only of a desktop with no way to be captured: not of
-    /// sway, which has one that isn't built.
-    #[test]
-    fn a_desktop_without_any_backend_is_named_once() {
-        let tokens = faro_platform::RestoreTokens::new();
-        let belief = faro_platform::LockBelief::default();
-        let addresses = atspi::Addresses::default();
-        for (desktop, named) in [
-            ("Hyprland", Some("Hyprland")),
-            ("", Some("unknown")),
-            ("sway", None),
-        ] {
-            let k = SessionKind::from_vars(Some("wayland"), Some(desktop));
-            let mut p = LinuxPlatform::agent_platform(k.as_ref(), &tokens, &belief, &addresses);
-            let want: Vec<_> = named
-                .map(|d| faro_platform::TamperSignal::UnsupportedDesktop { desktop: d.into() })
-                .into_iter()
-                .collect();
-            assert_eq!(p.tamper.poll(), want, "{desktop:?}");
-            assert_eq!(p.tamper.poll(), []);
-            assert_eq!(p.tamper.poll_restored(), []);
-        }
     }
 }
