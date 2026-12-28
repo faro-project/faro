@@ -14,7 +14,7 @@
 # `portal`, xdg-desktop-portal-wlr, cc and what the GNOME rig has.
 set -u
 RIGS=$(cd "$(dirname "$0")" && pwd)
-PARTS=(screens turned dark unplugged front trusted locked browser labwc portal)
+PARTS=(screens turned dark woken unplugged front trusted locked browser labwc portal)
 if [ "${1:-}" != --inside ]; then
     [ "$(id -u)" = 0 ] || { echo "sway.sh: needs root" >&2; exit 1; }
     probe=$(realpath -e "${BUILT:-$RIGS/../../../target/debug}/examples/wlroots_probe") || exit 1
@@ -130,13 +130,35 @@ dark)
     waits "and there is nothing to capture" "FAILED.*every screen is off"
     before=$(grep -c "2 frame(s)" "$R/out")
     output "*" power on
-    # A screen in memory draws nothing after that until it changes (grim
-    # waits for it as well).
+    # Without this a screen in memory gives no picture: see `woken`.
     output HEADLESS-1 mode 1600x900
     output HEADLESS-2 mode 1600x900
     wait $pid
     [ "$(grep -c "2 frame(s)" "$R/out")" -gt "$before" ] && ok "both again when they are on" || { no "both again"; cat "$R/out"; }
     hasnt "and nothing was reported" "tamper:"
+    ;;
+woken)
+    # What waking a screen does by itself, which `dark` helps along with
+    # another mode. sway 1.9 gives no more pictures of a screen in memory
+    # that was off: the first thing it draws there also resets the colour
+    # table, wlroots' headless backend refuses that ("Unsupported output state
+    # fields: 0x80"), and every picture asked for afterwards waits for that
+    # drawing. grim waits as well. The agent can't tell this from a monitor
+    # that fails, and says so. A real screen has another backend, and was
+    # never tried (docs/LINUX.md §19).
+    background
+    "$R/wlroots_probe" --repeat 9 --interval 1 > "$R/out" 2> "$R/log/$part.log" & pid=$!
+    waits "both to begin with" "2 frame(s)"
+    output HEADLESS-2 power off
+    waits "one is off" "1 frame(s)"
+    before=$(grep -c "2 frame(s)" "$R/out")
+    output HEADLESS-2 power on
+    waits "a screen in memory that wakes counts as failing" "tamper:.*CaptureFailing.*one_display: true" 40
+    [ "$(grep -c "2 frame(s)" "$R/out")" = "$before" ] && ok "it has given nothing since" || no "it has given nothing since"
+    output HEADLESS-2 mode 1600x900
+    wait $pid
+    tail -4 "$R/out" | grep "2 frame(s)" > /dev/null && ok "until something is drawn on it" || no "until something is drawn on it"
+    grep -e "frame(s)" -e tamper "$R/out"
     ;;
 unplugged)
     background
