@@ -201,7 +201,7 @@ mod backend {
             self.portal.is_some()
         }
 
-        fn from_compositor(&mut self, deadline: Instant) -> Result<Vec<Frame>, PlatformError> {
+        fn ask_compositor(&mut self, deadline: Instant) -> Result<Vec<Frame>, PlatformError> {
             let until = deadline.min(Instant::now() + self.options.picture_limit);
             let all = self
                 .compositor
@@ -242,7 +242,7 @@ mod backend {
             Err(PlatformError::Os(why))
         }
 
-        fn from_portal(&mut self, deadline: Instant) -> Result<Vec<Frame>, PlatformError> {
+        fn ask_portal(&mut self, deadline: Instant) -> Result<Vec<Frame>, PlatformError> {
             let portal = match &mut self.portal {
                 Some(p) => p,
                 none => {
@@ -281,9 +281,9 @@ mod backend {
             match self.compositor.link(self.options.connect_limit) {
                 Link::Up(Some(_)) => {
                     self.leave_portal();
-                    self.from_compositor(deadline)
+                    self.ask_compositor(deadline)
                 }
-                Link::Up(None) => self.from_portal(deadline),
+                Link::Up(None) => self.ask_portal(deadline),
                 Link::None(why) => Err(PlatformError::Unavailable(format!(
                     "{}: no connection to the compositor: {why}",
                     self.options.session
