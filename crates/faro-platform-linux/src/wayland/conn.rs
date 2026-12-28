@@ -64,6 +64,13 @@ pub trait Client: Sized + 'static {
 
     /// The compositor gave a sign of life.
     fn answered(&mut self, now: Instant);
+
+    /// Ends when there is something else to do than to read what the
+    /// compositor sends; [`Self::turn`] is called then. It is dropped and
+    /// made again at each batch of events, and must lose nothing by that.
+    fn woken(&mut self) -> impl Future<Output = ()> {
+        std::future::pending()
+    }
 }
 
 /// A client on its connection.
@@ -92,12 +99,14 @@ fn socket_path(display: &Path, runtime_dir: Option<&Path>) -> Option<PathBuf> {
 }
 
 /// Keep a connection to the compositor at `socket` until told to stop, with
-/// a client from `make` on each. The log hears once why there is none.
+/// a client from `make` on each. The log hears once why there is none, and
+/// `lost` each time.
 pub async fn keep<C: Client>(
     socket: &Path,
     retry: Duration,
     mut stopped: watch::Receiver<bool>,
     mut make: impl FnMut() -> C,
+    lost: impl Fn(&str),
 ) where
     State<C>: Dispatch<wl_registry::WlRegistry, ()> + Dispatch<wl_callback::WlCallback, ()>,
 {
@@ -120,6 +129,7 @@ pub async fn keep<C: Client>(
             }
             Err(why) => why,
         };
+        lost(&why);
         if said.as_ref() != Some(&why) {
             tracing::warn!(%why, "no connection to the desktop's compositor; trying again");
             said = Some(why);
@@ -209,8 +219,10 @@ where
         let fd =
             unsafe { AsyncFd::register_with_interest(guard.connection_fd(), Interest::READABLE) }
                 .map_err(|e| format!("cannot wait for the compositor: {e}"))?;
-        let come = tokio::time::timeout(wake, fd.readable()).await;
-        come.is_ok()
+        tokio::select! {
+            come = tokio::time::timeout(wake, fd.readable()) => come.is_ok(),
+            () = state.client.woken() => false,
+        }
     };
     if readable {
         match guard.read() {

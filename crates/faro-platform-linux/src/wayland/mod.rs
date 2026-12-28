@@ -1,11 +1,13 @@
 //! What the agent asks of a Wayland compositor directly, as any program of
 //! the session may: how long nobody has touched the computer, and which
-//! screens are off (docs/LINUX.md §7.3). Used on KDE; GNOME's shell tells
+//! screens are off (docs/LINUX.md §7.3). Used on KDE, and as a part of
+//! [`crate::wlroots`], which has a client of its own; GNOME's shell tells
 //! both over D-Bus ([`crate::session`]).
 //!
 //! | Part | Module |
 //! |---|---|
 //! | A connection that is kept, and whom it may be to | `conn` |
+//! | The questions about idleness, to any compositor | `asker` |
 //! | From the compositor's "idle" to an idle time | [`idle`] |
 //! | Which screens are dark | [`displays`] |
 //! | KWin's own interfaces, as Faro describes them | `plasma.xml` |
@@ -42,11 +44,14 @@ pub mod displays;
 pub mod idle;
 
 #[cfg(target_os = "linux")]
+#[macro_use]
+pub(crate) mod asker;
+#[cfg(target_os = "linux")]
 pub mod conn;
 #[cfg(target_os = "linux")]
 mod plasma;
 #[cfg(target_os = "linux")]
-mod watcher;
+pub(crate) mod watcher;
 
 #[cfg(target_os = "linux")]
 pub use watcher::{Options, Watch};

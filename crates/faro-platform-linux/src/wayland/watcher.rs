@@ -4,18 +4,14 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use wayland_client::protocol::{wl_output, wl_registry, wl_seat};
+use wayland_client::protocol::{wl_output, wl_registry};
 use wayland_client::{Connection, Dispatch, Proxy as _, QueueHandle};
-use wayland_protocols::ext::idle_notify::v1::client::{
-    ext_idle_notification_v1, ext_idle_notifier_v1,
-};
 
+use super::asker::{Asker, Asks};
 use super::conn::{self, Client, Global, State};
 use super::displays::{Displays, Screen};
 use super::idle::{IdleRule, GRACE, TIMEOUT};
-use super::plasma::{
-    org_kde_kwin_dpms, org_kde_kwin_dpms_manager, org_kde_kwin_idle, org_kde_kwin_idle_timeout,
-};
+use super::plasma::{org_kde_kwin_dpms, org_kde_kwin_dpms_manager};
 use super::{Seen, FORGET_AFTER};
 use crate::front::Worker;
 use crate::kde;
@@ -66,26 +62,49 @@ impl Default for Options {
 }
 
 /// What one connection has said.
-struct Heard {
-    source: Option<IdleSource>,
-    idle: IdleRule,
-    displays: Displays,
-    answered: Option<Instant>,
+pub(crate) struct Heard {
+    pub(super) source: Option<IdleSource>,
+    pub(super) idle: IdleRule,
+    pub(crate) displays: Displays,
+    pub(crate) answered: Option<Instant>,
 }
 
-struct Board {
+/// Where a client puts down what it heard.
+pub(crate) struct Board {
     forget_after: Duration,
     /// `None` without a connection.
     heard: Mutex<Option<Heard>>,
 }
 
 impl Board {
+    pub(crate) fn new(forget_after: Duration) -> Arc<Board> {
+        Arc::new(Board {
+            forget_after,
+            heard: Mutex::new(None),
+        })
+    }
+
+    /// There is a connection, on which nothing was said yet.
+    pub(crate) fn connected(&self, idle: IdleRule) {
+        *self.lock() = Some(Heard {
+            source: None,
+            idle,
+            displays: Displays::default(),
+            answered: None,
+        });
+    }
+
+    /// What a connection said goes with it.
+    pub(crate) fn ended(&self) {
+        *self.lock() = None;
+    }
+
     fn lock(&self) -> MutexGuard<'_, Option<Heard>> {
         self.heard.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Change what this connection has said.
-    fn with<R: Default>(&self, f: impl FnOnce(&mut Heard) -> R) -> R {
+    pub(crate) fn with<R: Default>(&self, f: impl FnOnce(&mut Heard) -> R) -> R {
         self.lock().as_mut().map(f).unwrap_or_default()
     }
 
@@ -101,7 +120,7 @@ impl Board {
     }
 }
 
-/// A thread that listens to KWin, and what it has heard. Clones share it;
+/// A thread that listens to the compositor, and what it has heard. Clones share it;
 /// it ends with the last. Asking costs nothing.
 #[derive(Clone)]
 pub struct Watch {
@@ -110,11 +129,17 @@ pub struct Watch {
 }
 
 impl Watch {
+    /// What `worker` puts down on `board`.
+    pub(crate) fn of(board: Arc<Board>, worker: Option<Arc<Worker>>) -> Watch {
+        Watch {
+            board,
+            _worker: worker,
+        }
+    }
+
+    /// Listen to KWin.
     pub fn start(options: Options) -> Watch {
-        let board = Arc::new(Board {
-            forget_after: options.forget_after,
-            heard: Mutex::new(None),
-        });
+        let board = Board::new(options.forget_after);
         let worker = match options.socket.clone() {
             None => {
                 tracing::warn!("no WAYLAND_DISPLAY: idle time and dark screens are not known");
@@ -124,14 +149,11 @@ impl Watch {
                 let board = board.clone();
                 move |stopped| async move {
                     let make = || Watcher::new(board.clone(), options.clone());
-                    conn::keep(&socket, options.retry, stopped, make).await;
+                    conn::keep(&socket, options.retry, stopped, make, |_| {}).await;
                 }
             })),
         };
-        Watch {
-            board,
-            _worker: worker,
-        }
+        Watch::of(board, worker)
     }
 
     pub fn seen(&self) -> Seen {
@@ -152,40 +174,10 @@ impl Watch {
     }
 }
 
-/// The interface that tells of idleness.
-enum Notifier {
-    Ext(ext_idle_notifier_v1::ExtIdleNotifierV1),
-    Kde(org_kde_kwin_idle::OrgKdeKwinIdle),
-}
-
-/// A question to it.
-#[derive(PartialEq)]
-enum Note {
-    Ext(ext_idle_notification_v1::ExtIdleNotificationV1),
-    Kde(org_kde_kwin_idle_timeout::OrgKdeKwinIdleTimeout),
-}
-
-impl Note {
-    fn close(self) {
-        match self {
-            Note::Ext(n) => n.destroy(),
-            Note::Kde(n) => n.release(),
-        }
-    }
-}
-
 struct Watcher {
     board: Arc<Board>,
     options: Options,
-    seat: Option<wl_seat::WlSeat>,
-    ext: Option<ext_idle_notifier_v1::ExtIdleNotifierV1>,
-    kde: Option<org_kde_kwin_idle::OrgKdeKwinIdle>,
-    /// Which of the two is asked.
-    notifier: Option<Notifier>,
-    /// The question that is open, and the last that was answered: it is the
-    /// one that hears of input.
-    open: Option<Note>,
-    answered: Option<Note>,
+    asker: Asker,
     dpms: Option<org_kde_kwin_dpms_manager::OrgKdeKwinDpmsManager>,
     outputs: Vec<Output>,
 }
@@ -199,27 +191,17 @@ struct Output {
 impl Drop for Watcher {
     /// What a connection said goes with it.
     fn drop(&mut self) {
-        *self.board.lock() = None;
+        self.board.ended();
     }
 }
 
 impl Watcher {
     fn new(board: Arc<Board>, options: Options) -> Watcher {
-        *board.lock() = Some(Heard {
-            source: None,
-            idle: IdleRule::new(options.idle_timeout, options.idle_grace),
-            displays: Displays::default(),
-            answered: None,
-        });
+        board.connected(IdleRule::new(options.idle_timeout, options.idle_grace));
         Watcher {
+            asker: Asker::new(board.clone(), options.idle_timeout),
             board,
             options,
-            seat: None,
-            ext: None,
-            kde: None,
-            notifier: None,
-            open: None,
-            answered: None,
             dpms: None,
             outputs: Vec::new(),
         }
@@ -231,37 +213,11 @@ impl Watcher {
             o.dpms = Some(manager.get(&o.output, qh, o.id));
         }
     }
+}
 
-    fn ask(&self, qh: &QueueHandle<State<Self>>) -> Option<Note> {
-        let seat = self.seat.as_ref()?;
-        let ms = u32::try_from(self.options.idle_timeout.as_millis()).unwrap_or(u32::MAX);
-        Some(match self.notifier.as_ref()? {
-            Notifier::Ext(n) if n.version() >= 2 => {
-                Note::Ext(n.get_input_idle_notification(ms, seat, qh, ()))
-            }
-            Notifier::Ext(n) => Note::Ext(n.get_idle_notification(ms, seat, qh, ())),
-            Notifier::Kde(n) => Note::Kde(n.get_idle_timeout(seat, ms, qh, ())),
-        })
-    }
-
-    fn idled(&mut self, note: &Note) {
-        if self.open.as_ref() != Some(note) {
-            return;
-        }
-        self.board.with(|h| h.idle.idled(Instant::now()));
-        if let Some(old) = std::mem::replace(&mut self.answered, self.open.take()) {
-            old.close();
-        }
-    }
-
-    fn resumed(&mut self, note: &Note) {
-        self.board.with(|h| h.idle.resumed());
-        // It would answer again, beside the question that is open.
-        if self.answered.as_ref() == Some(note) {
-            if let Some(old) = self.answered.take() {
-                old.close();
-            }
-        }
+impl Asks for Watcher {
+    fn asker(&mut self) -> &mut Asker {
+        &mut self.asker
     }
 }
 
@@ -286,16 +242,8 @@ impl Client for Watcher {
         registry: &wl_registry::WlRegistry,
         qh: &QueueHandle<State<Self>>,
     ) {
+        self.asker.added(&g, registry, qh);
         match g.interface {
-            "wl_seat" if self.seat.is_none() => {
-                self.seat = Some(registry.bind(g.name, 1, qh, ()));
-            }
-            "ext_idle_notifier_v1" => {
-                self.ext = Some(registry.bind(g.name, g.version.min(2), qh, ()));
-            }
-            "org_kde_kwin_idle" => {
-                self.kde = Some(registry.bind(g.name, 1, qh, ()));
-            }
             "org_kde_kwin_dpms_manager" => {
                 self.dpms = Some(registry.bind(g.name, 1, qh, ()));
                 self.watch_outputs(qh);
@@ -327,14 +275,7 @@ impl Client for Watcher {
     }
 
     fn ready(&mut self, _: &QueueHandle<State<Self>>) {
-        let (notifier, source) = match (self.ext.take(), self.kde.take()) {
-            _ if self.seat.is_none() => (None, None),
-            (Some(n), _) => (Some(Notifier::Ext(n)), Some(IdleSource::IdleNotify)),
-            (None, Some(n)) => (Some(Notifier::Kde(n)), Some(IdleSource::KwinIdle)),
-            (None, None) => (None, None),
-        };
-        self.notifier = notifier;
-        self.board.with(|h| h.source = source);
+        let source = self.asker.ready();
         let screens = self.dpms.is_some();
         match source {
             Some(source) => tracing::info!(?source, screens, "idle time from the compositor"),
@@ -343,10 +284,7 @@ impl Client for Watcher {
     }
 
     fn turn(&mut self, now: Instant, qh: &QueueHandle<State<Self>>) -> Duration {
-        if self.notifier.is_some() && self.board.with(|h| h.idle.due(now)) {
-            self.open = self.ask(qh);
-        }
-        // Only an answer makes another question due.
+        self.asker.turn(now, qh);
         conn::PING
     }
 
@@ -390,60 +328,14 @@ impl Dispatch<org_kde_kwin_dpms::OrgKdeKwinDpms, u32> for State<Watcher> {
     }
 }
 
-impl Dispatch<ext_idle_notification_v1::ExtIdleNotificationV1, ()> for State<Watcher> {
+impl Dispatch<org_kde_kwin_dpms_manager::OrgKdeKwinDpmsManager, ()> for State<Watcher> {
     fn event(
-        state: &mut Self,
-        note: &ext_idle_notification_v1::ExtIdleNotificationV1,
-        event: ext_idle_notification_v1::Event,
+        _: &mut Self,
+        _: &org_kde_kwin_dpms_manager::OrgKdeKwinDpmsManager,
+        _: org_kde_kwin_dpms_manager::Event,
         (): &(),
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        let note = Note::Ext(note.clone());
-        match event {
-            ext_idle_notification_v1::Event::Idled => state.client.idled(&note),
-            ext_idle_notification_v1::Event::Resumed => state.client.resumed(&note),
-            _ => {}
-        }
     }
 }
-
-impl Dispatch<org_kde_kwin_idle_timeout::OrgKdeKwinIdleTimeout, ()> for State<Watcher> {
-    fn event(
-        state: &mut Self,
-        note: &org_kde_kwin_idle_timeout::OrgKdeKwinIdleTimeout,
-        event: org_kde_kwin_idle_timeout::Event,
-        (): &(),
-        _: &Connection,
-        _: &QueueHandle<Self>,
-    ) {
-        let note = Note::Kde(note.clone());
-        match event {
-            org_kde_kwin_idle_timeout::Event::Idle => state.client.idled(&note),
-            org_kde_kwin_idle_timeout::Event::Resumed => state.client.resumed(&note),
-        }
-    }
-}
-
-/// Interfaces that say nothing, or nothing that matters here.
-macro_rules! silent {
-    ($($of:ty),* $(,)?) => {$(
-        impl Dispatch<$of, ()> for State<Watcher> {
-            fn event(
-                _: &mut Self,
-                _: &$of,
-                _: <$of as wayland_client::Proxy>::Event,
-                (): &(),
-                _: &Connection,
-                _: &QueueHandle<Self>,
-            ) {
-            }
-        }
-    )*};
-}
-silent!(
-    wl_seat::WlSeat,
-    ext_idle_notifier_v1::ExtIdleNotifierV1,
-    org_kde_kwin_idle::OrgKdeKwinIdle,
-    org_kde_kwin_dpms_manager::OrgKdeKwinDpmsManager,
-);

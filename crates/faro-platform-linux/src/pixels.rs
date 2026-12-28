@@ -16,6 +16,10 @@
 //! size, at most `max_side` on its longest side, as RGBA. So the only full
 //! size copy of the screen is the one the display server wrote: the X11
 //! capture wipes its own, and a PipeWire buffer is the compositor's.
+//!
+//! A Wayland compositor gives the picture of a monitor that stands on its
+//! side as it sends it to the monitor, so lying down. [`Turn`] sets it
+//! upright, after the scaling.
 
 use faro_platform::fit_within;
 use zeroize::Zeroizing;
@@ -162,6 +166,63 @@ pub struct Scaled {
     pub width: u32,
     pub height: u32,
     pub rgba: Zeroizing<Vec<u8>>,
+}
+
+/// How a picture was turned before it was handed over: a value of Wayland's
+/// `wl_output.transform`, which PipeWire's `SPA_META_VideoTransform` repeats.
+/// First flipped about its vertical axis, or not, then turned by quarters
+/// against the clock.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Turn {
+    quarters: u8,
+    flipped: bool,
+}
+
+impl Turn {
+    /// From the number the protocols use. `None`: not one of theirs.
+    pub fn from_number(n: u32) -> Option<Turn> {
+        (n < 8).then_some(Turn {
+            quarters: (n % 4) as u8,
+            flipped: n >= 4,
+        })
+    }
+}
+
+impl Scaled {
+    /// The picture as someone in front of the monitor sees it, from one that
+    /// was turned by `turn`. `bottom_up`: its rows also come last one first.
+    /// The turned one is wiped.
+    pub fn upright(self, turn: Turn, bottom_up: bool) -> Scaled {
+        if turn == Turn::default() && !bottom_up {
+            return self;
+        }
+        let (turned_w, turned_h) = (self.width as usize, self.height as usize);
+        let (w, h) = if turn.quarters % 2 == 1 {
+            (turned_h, turned_w)
+        } else {
+            (turned_w, turned_h)
+        };
+        let mut out = Zeroizing::new(vec![0u8; self.rgba.len()]);
+        for (to, px) in out.chunks_exact_mut(4).enumerate() {
+            let (x, y) = (to % w, to / w);
+            let x = if turn.flipped { w - 1 - x } else { x };
+            // Where that point went.
+            let (tx, ty) = match turn.quarters {
+                0 => (x, y),
+                1 => (y, w - 1 - x),
+                2 => (w - 1 - x, h - 1 - y),
+                _ => (h - 1 - y, x),
+            };
+            let ty = if bottom_up { turned_h - 1 - ty } else { ty };
+            let from = (ty * turned_w + tx) * 4;
+            px.copy_from_slice(&self.rgba[from..from + 4]);
+        }
+        Scaled {
+            width: w as u32,
+            height: h as u32,
+            rgba: out,
+        }
+    }
 }
 
 /// Box-filters a server image down so that its longest side is at most
@@ -348,6 +409,47 @@ mod tests {
         assert_eq!((s.width, s.height), (2, 2));
         assert_eq!(&s.rgba[..4], &[20, 20, 0, 255]);
         assert_eq!(&s.rgba[12..16], &[100, 100, 0, 255]);
+    }
+
+    /// A picture whose pixels are letters, in their red channel.
+    fn letters(rows: &[&str]) -> Scaled {
+        let text: String = rows.concat();
+        Scaled {
+            width: rows[0].len() as u32,
+            height: rows.len() as u32,
+            rgba: Zeroizing::new(text.bytes().flat_map(|b| [b, 0, 0, 255]).collect()),
+        }
+    }
+
+    #[test]
+    fn every_turn_is_undone() {
+        // What each of the protocol's numbers makes of the letter F's shape:
+        //   ab
+        //   cd
+        //   ef
+        let upright = ["ab", "cd", "ef"];
+        let turned: [&[&str]; 8] = [
+            &["ab", "cd", "ef"],
+            &["bdf", "ace"],
+            &["fe", "dc", "ba"],
+            &["eca", "fdb"],
+            &["ba", "dc", "fe"],
+            &["ace", "bdf"],
+            &["ef", "cd", "ab"],
+            &["fdb", "eca"],
+        ];
+        for (n, turned) in turned.iter().enumerate() {
+            let turn = Turn::from_number(n as u32).unwrap();
+            let mut upside_down = turned.to_vec();
+            upside_down.reverse();
+            for (rows, bottom_up) in [(turned.to_vec(), false), (upside_down, true)] {
+                let got = letters(&rows).upright(turn, bottom_up);
+                let want = letters(&upright);
+                assert_eq!((got.width, got.height), (2, 3), "{n}");
+                assert_eq!(got.rgba, want.rgba, "{n}, bottom up: {bottom_up}");
+            }
+        }
+        assert_eq!(Turn::from_number(8), None);
     }
 
     #[test]
