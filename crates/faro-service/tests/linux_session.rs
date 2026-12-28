@@ -173,7 +173,10 @@ async fn sway_console() {
 }
 
 /// A desktop Faro can't see: allies are told so, once, and hear nothing of the
-/// captures that go on failing. The next login is to one that it can, which
+/// captures that fail, neither before that is certain nor after. Two that fail
+/// are enough to be reported here ([`Rig::enroll`]), and as a rule more than
+/// that come first, so this doesn't pass by the order they happen to come in.
+/// The next login is to one that it can, which
 /// ends it, and the report says which was which.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "run by tests/linux_session.sh"]
@@ -193,11 +196,12 @@ async fn hyprland() {
     rig.assert_is_the_accounts(first);
     let mut told = vec![format!("off: unsupported_desktop Hyprland ({})", rig.user)];
     // The compositor offers no way, and there is no portal, for a minute.
-    w.until_told(&dev, &told, 2 * SOON).await;
+    // The agent's waits between its tries can make that about 100 seconds.
+    w.until_told(&dev, &told, 3 * SOON).await;
+    println!("   {} captures had failed when it was told", rig.failures());
     until("the status says which", SOON, || rig.status_names_it()).await;
 
     step("captures go on failing, more than are ever reported, and nothing is added");
-    // Five in a row are reported elsewhere.
     until("captures fail", 7 * NEXT_CAPTURE, || rig.failures() >= 7).await;
     assert_eq!(rig.captures(), 0);
     assert_eq!(rig.agent(), Some(first), "the same agent all along");
@@ -762,7 +766,13 @@ impl Rig {
                   heartbeat_secs = 60\n[member_settings]\ncapture_mean_secs = 30\n\
                   urgency = { low = \"none\", medium = \"urgent\", high = \"urgent\" }\n\
                   share_top_apps = true\n";
-        std::fs::write("/etc/faro/service.toml", config).unwrap();
+        // Where none can work, the first two that fail for a reason that
+        // counts would be reported.
+        let captures = match self.desktop {
+            Desktop::Hyprland => "[capture]\ncapture_failure_threshold = 2\n",
+            _ => "",
+        };
+        std::fs::write("/etc/faro/service.toml", format!("{config}{captures}")).unwrap();
         install_a_domain_list();
         let service = self.start_service();
         let code = w.t.enroll_code(&w.member_session).await;

@@ -511,7 +511,7 @@ The logs, which the rig writes as root, are then handed to the owner of the buil
 
 `cargo test` lists these tests as ignored; run by themselves they refuse to start.
 
-**The desktop that can't be captured** is Weston, which the stand-in for logind calls Hyprland. The agent finds no way to capture in it, and no portal. The ally must get one `unsupported_desktop` and nothing for the captures that go on failing. Then the account logs in to an X11 desktop, which ends it, and the report names both.
+**The desktop that can't be captured** is Weston, which the stand-in for logind calls Hyprland. The agent finds no way to capture in it, and no portal. The ally must get one `unsupported_desktop` and nothing for the captures that fail before it or after it. The service is set to report the second failed capture here instead of the fifth, so that in most runs enough fail in time to be wrongly reported, not only when the captures happen to come quickly. Then the account logs in to an X11 desktop, which ends it, and the report names both.
 
 **How the X server passes.** The service starts an agent only on the system's own `Xorg` for a session at a seat, never on an `Xvfb`, which a member could point it at ([LINUX.md §5.2](LINUX.md)). The rig installs a copy of Xvfb, as root's file, under the name `/usr/lib/faro-rig/Xorg`. Only root can do that, and root could replace the service itself, so nothing in the shipped programs has a switch for the test.
 
