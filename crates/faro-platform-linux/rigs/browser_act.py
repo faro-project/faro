@@ -7,9 +7,11 @@ usage: browser_act.py serve PORT           web pages: each one's title is its ho
        browser_act.py leave                put the focus in the page
        browser_act.py field                print what the address field holds, and
                                            whether it has the focus
-       browser_act.py keys NAME|TEXT...    press keys on the X display: new-tab, or
+       browser_act.py keys NAME|TEXT...    press keys on the X display: new-tab,
+                                           next-tab, address (into its field), or
                                            the letters of a text
        browser_act.py click X Y            click there on the X display
+The field is that of the browser's active window, where one says it is.
 Exits 3 if there is no such tab or field."""
 import ctypes
 import http.server
@@ -17,6 +19,7 @@ import sys
 import time
 
 PAGE_TAB, PAGE, ENTRY = 37, 95, 79
+ACTIVE, FOCUSED, SHOWING = 1, 12, 25
 
 
 class Page(http.server.BaseHTTPRequestHandler):
@@ -51,23 +54,35 @@ def nodes(node, depth=0):
             pass
 
 
+def has(node, state):
+    try:
+        return state in node.getState().getStates()
+    except Exception:  # it went away
+        return False
+
+
 def find(wanted):
+    """The first that is wanted, in the window in front if there is one."""
     import pyatspi
 
+    windows = []
     for app in pyatspi.Registry.getDesktop(0):
         name = (app.name or "").lower() if app else ""
         if any(n in name for n in ("chrom", "firefox", "epiphany", "web")):
-            for node in nodes(app):
-                try:
-                    if wanted(node):
-                        return node
-                except Exception:
-                    pass
+            windows += [app.getChildAtIndex(i) for i in range(app.childCount)]
+    windows = [w for w in windows if w]
+    for window in [w for w in windows if has(w, ACTIVE)] or windows:
+        for node in nodes(window):
+            try:
+                if wanted(node):
+                    return node
+            except Exception:
+                pass
     return None
 
 
 def is_address_field(node):
-    if node.getRole() != ENTRY:
+    if node.getRole() != ENTRY or not has(node, SHOWING):
         return False
     said = dict(a.split(":", 1) for a in node.getAttributes())
     return said.get("id") == "urlbar-input" or said.get("class") == "OmniboxViewViews"
@@ -143,7 +158,7 @@ def main():
     elif what == "field":
         field = wait_for(is_address_field)
         text = field.queryText().getText(0, -1)
-        focus = 12 in field.getState().getStates()
+        focus = has(field, FOCUSED)
         print("browser_act: the field holds", repr(text), "with" if focus else "without", "the focus")
     elif what == "keys":
         control = 0xFFE3
@@ -152,6 +167,12 @@ def main():
             if word == "new-tab":
                 keys.press(control, ord("t"))
                 time.sleep(2)
+            elif word == "next-tab":
+                keys.press(control, 0xFF09)
+                time.sleep(0.8)
+            elif word == "address":
+                keys.press(control, ord("l"))
+                time.sleep(0.3)
             else:
                 for letter in word:
                     keys.press(ord(letter))

@@ -4,8 +4,9 @@
 # L9), hidden as the agent is and as an ordinary user. It opens a page,
 # another in a new tab, goes back to the first, types in the address field
 # of an empty tab, leaves it, does the same in a new tab with a keyboard and
-# a mouse (a text typed and left must never be taken for a page), and then
-# switches the session's accessibility off.
+# a mouse and over a page (a text typed and left must never be taken for a
+# page), goes round the tabs with the keyboard, and then switches the
+# session's accessibility off.
 #
 #   cargo build -p faro-platform-linux --example atspi_probe
 #   sudo RIG_FILES="$PWD/crates/faro-platform-linux/rigs/atspi.sh $PWD/crates/faro-platform-linux/rigs/browser_act.py" \
@@ -16,15 +17,18 @@
 # (gnome: also RIG_SETUP=install_extension. kwin: KDE_XWAYLAND=1 for a
 # browser on X.) BROWSER is a shell command that takes an address, and that
 # opens another tab when run again. NEW_TAB: that command, where it is
-# another. SKIP: words of the steps to leave out (tab type keys off); the
-# keys need an X display, so xvfb, and are left out without one. START: how
-# many seconds the browser needs to start; LENGTH: how long to look.
+# another. SKIP: words of the steps to leave out (tab type keys round off);
+# the keys, and the way round the tabs, need an X display, so xvfb, and are
+# left out without one. START: how many seconds the browser needs to start;
+# LENGTH: how long to look; INTERVAL: how long between looks. Firefox shows
+# no page for some milliseconds when another tab is chosen: to look into
+# that gap, INTERVAL=0.02 ROUND=80 (times another tab is chosen) LENGTH=120.
 cd "$R" || exit 1
 act() { echo "== $*"; "$RIG_PYTHON" "$R/browser_act.py" "$@" 2>&1 | grep -v 'dbind\|^$'; }
 skips() { case " ${SKIP:-} " in *" $1 "*) return 0 ;; esac; return 1; }
 "$RIG_PYTHON" "$R/browser_act.py" serve 8080 &
 SERVER=$!
-"$R/in-group" scope "$PROBE" --for "${LENGTH:-55}" --sites &
+"$R/in-group" scope "$PROBE" --for "${LENGTH:-70}" --interval "${INTERVAL:-0.5}" --sites &
 LOOKS=$!
 sleep 2
 echo "== the first page"
@@ -47,6 +51,12 @@ skips type || {
     # Low on the left, in the page: a new tab has fields of its own above.
     act click 60 640; sleep 1
     act field; sleep 3
+}
+[ -z "${DISPLAY:-}" ] || skips round || {
+    act tab two.localhost; sleep 1
+    act keys address over.example; act click 60 640; sleep 1
+    act field
+    act keys $(yes next-tab | head -n "${ROUND:-8}")
 }
 if ! skips off; then
     echo "== accessibility off"
