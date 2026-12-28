@@ -197,13 +197,15 @@ fn session_lines(all: Option<&[LogindSession]>) -> String {
 pub fn package() -> String {
     const NAMES: [&str; 4] = ["faro", "xdg-desktop-portal", "pipewire", "systemd"];
     let format = faro_platform_linux::install_cmd::installed_format(layout::SERVICE_PROGRAM);
-    let mut o = match format {
-        Some(f) => format!("Installed from: {} ({})\n\n", f.platform(), f.extension()),
-        None => {
+    let mut o = match &format {
+        Ok(Some(f)) => format!("Installed from: {} ({})\n\n", f.platform(), f.extension()),
+        Ok(None) => {
             "Installed from: no package database owns the service (copied by hand?)\n\n".to_owned()
         }
+        Err(e) => format!("Installed from: not known: {e}\n\n"),
     };
     let names = NAMES.to_vec();
+    let format = format.ok().flatten();
     match format {
         Some(PackageFormat::Deb) => {
             let mut args = vec!["-W", "-f", "${Package} ${Version} ${db:Status-Abbrev}\\n"];

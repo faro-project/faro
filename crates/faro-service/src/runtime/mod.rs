@@ -57,8 +57,8 @@ use crate::source::{FrameSource, SourceCommand, SourceEvent, SourceIo};
 use crate::state::{self, Enrollment, StateDir, StateError, ENDORSEMENT_FILE};
 use crate::update::artifacts::{self, ArtifactConfig, Artifacts, Swaps};
 use crate::update::fetch::{FetchError, UpdateFetcher};
-use crate::update::install::{platform_installer, Installer};
-use crate::update::{CheckError, ClientSpec, ClientUpdater};
+use crate::update::install::Installer;
+use crate::update::{CheckError, ClientSpec, ClientUpdater, Package};
 use blocking::{BlockLinks, Blocker, BlockerParts};
 use faro_core::clock::{Clock, SystemClock};
 use faro_core::{
@@ -130,7 +130,8 @@ pub enum ServiceError {
 pub struct UpdateOverrides {
     /// The root of trust instead of the packaged file.
     pub root: Option<Vec<u8>>,
-    /// The installer instead of the platform one.
+    /// The installer instead of the platform one. With this or `spec` the
+    /// computer isn't asked how Faro was installed.
     pub installer: Option<Arc<dyn Installer>>,
     /// This computer, instead of [`ClientSpec::this_machine`].
     pub spec: Option<ClientSpec>,
@@ -384,17 +385,19 @@ impl ServiceBuilder {
             Some(root) => {
                 let fetch = UpdateFetcher::new(client.base_url().clone(), &opts)
                     .map_err(|e| ServiceError::UpdateFetch(Box::new(e)))?;
-                let installer = self
-                    .updates
-                    .installer
-                    .clone()
-                    .or_else(|| platform_installer(dir.path()));
+                let installer = self.updates.installer.clone();
+                let ask = installer.is_none() && self.updates.spec.is_none();
                 let spec = self
                     .updates
                     .spec
                     .clone()
                     .unwrap_or_else(ClientSpec::this_machine);
                 match ClientUpdater::new(dir.clone(), root, fetch, clock.clone(), spec, installer) {
+                    // Not asked here: a package database can keep it waiting.
+                    Ok(u) if ask => {
+                        let dir = dir.clone();
+                        Some(u.asking(Arc::new(move || Package::this_service(dir.path()))))
+                    }
                     Ok(u) => Some(u),
                     Err(e) => {
                         tracing::error!(error = %e, "the update root of trust doesn't load; running with updates off");

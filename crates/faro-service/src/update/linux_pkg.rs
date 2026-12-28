@@ -8,7 +8,7 @@
 //!
 //! 1. **The format this computer was installed from.** The release lists
 //!    the platforms `linux-deb`, `linux-rpm` and `linux-pacman`
-//!    ([`super::ClientSpec::this_machine`]); the envelope must say the same
+//!    ([`super::Package::this_service`]); the envelope must say the same
 //!    format.
 //! 2. **Signed with the package key.** The public key is compiled in from
 //!    `FARO_LINUX_PACKAGE_KEY` (64 hex digits, [`BUILD_KEY`]). It never

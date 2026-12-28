@@ -98,14 +98,16 @@ pub fn pacman_files_own(files: &str, program: &str) -> bool {
 
 /// Which format Faro was installed from: the package database that owns
 /// `program` (LINUX.md §12.1). dpkg and pacman are read from their files;
-/// rpm's database is asked with `rpm -qf`. `None` when none owns it (a
-/// build copied by hand): such a service doesn't update itself.
+/// rpm's database is asked with `rpm -qf`. `Ok(None)` when none owns it (a
+/// build copied by hand): such a service doesn't update itself. An error
+/// when rpm doesn't say, as while another program has its database locked:
+/// that is no answer, so ask again later.
 #[cfg(target_os = "linux")]
-pub fn installed_format(program: &str) -> Option<PackageFormat> {
+pub fn installed_format(program: &str) -> std::io::Result<Option<PackageFormat>> {
     if std::fs::read_to_string("/var/lib/dpkg/info/faro.list")
         .is_ok_and(|l| dpkg_list_owns(&l, program))
     {
-        return Some(PackageFormat::Deb);
+        return Ok(Some(PackageFormat::Deb));
     }
     if let Ok(entries) = std::fs::read_dir("/var/lib/pacman/local") {
         for e in entries.flatten() {
@@ -114,7 +116,7 @@ pub fn installed_format(program: &str) -> Option<PackageFormat> {
                 && std::fs::read_to_string(e.path().join("files"))
                     .is_ok_and(|f| pacman_files_own(&f, program))
             {
-                return Some(PackageFormat::Pacman);
+                return Ok(Some(PackageFormat::Pacman));
             }
         }
     }
@@ -122,8 +124,29 @@ pub fn installed_format(program: &str) -> Option<PackageFormat> {
     rpm.args(["-qf", "--queryformat", "%{NAME}", program])
         .env_clear()
         .env("LC_ALL", "C");
-    let name = answer_within(&mut rpm, RPM_LIMIT)?;
-    (name == crate::pkgfile::PACKAGE_NAME.as_bytes()).then_some(PackageFormat::Rpm)
+    let ours = match answer_within(&mut rpm, RPM_LIMIT) {
+        Ok(said) => rpm_says_faro(&said)?,
+        // No rpm on this computer.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+        Err(e) => return Err(e),
+    };
+    Ok(ours.then_some(PackageFormat::Rpm))
+}
+
+/// Whether what `rpm -qf` printed names Faro's package. It fails both when
+/// no package has the file and when it can't read its database, and prints
+/// "not owned by any package" for either; only the second is an error too.
+#[cfg(target_os = "linux")]
+fn rpm_says_faro(said: &std::process::Output) -> std::io::Result<bool> {
+    if said.status.success() {
+        return Ok(said.stdout == crate::pkgfile::PACKAGE_NAME.as_bytes());
+    }
+    if said.status.code().is_some() && said.stderr.is_empty() {
+        return Ok(false);
+    }
+    Err(std::io::Error::other(
+        "rpm can't say which package a file is from",
+    ))
 }
 
 /// How long rpm may take to say who owns a file. It can wait for its
@@ -131,41 +154,39 @@ pub fn installed_format(program: &str) -> Option<PackageFormat> {
 #[cfg(target_os = "linux")]
 const RPM_LIMIT: std::time::Duration = std::time::Duration::from_secs(10);
 
-/// What a program that says little prints. `None` when it can't be run,
-/// fails, or isn't done in time, and then it is killed.
+/// What a program that says little prints, and how it ends. One that isn't
+/// done in time is killed: [`std::io::ErrorKind::TimedOut`].
 #[cfg(target_os = "linux")]
 fn answer_within(
     command: &mut std::process::Command,
     limit: std::time::Duration,
-) -> Option<Vec<u8>> {
-    use std::io::Read as _;
+) -> std::io::Result<std::process::Output> {
     use std::process::Stdio;
     use std::time::{Duration, Instant};
 
     let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
+        .stderr(Stdio::piped())
+        .spawn()?;
     let until = Instant::now() + limit;
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) => {
-                let mut said = Vec::new();
-                let out = child.stdout.take()?.take(4096).read_to_end(&mut said);
-                return (status.success() && out.is_ok()).then_some(said);
-            }
-            Ok(None) if Instant::now() < until => std::thread::sleep(Duration::from_millis(10)),
-            _ => {
-                tracing::warn!("a program took too long to answer and was stopped");
-                let _ = child.kill();
-                // One that is stuck in the kernel doesn't end at once.
-                std::thread::spawn(move || child.wait());
-                return None;
-            }
+    while child.try_wait()?.is_none() {
+        if Instant::now() >= until {
+            let _ = child.kill();
+            // One that is stuck in the kernel doesn't end at once.
+            std::thread::spawn(move || child.wait());
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                format!(
+                    "{} didn't answer in {} seconds",
+                    command.get_program().to_string_lossy(),
+                    limit.as_secs()
+                ),
+            ));
         }
+        std::thread::sleep(Duration::from_millis(10));
     }
+    child.wait_with_output()
 }
 
 /// Whether the package database is in use (another install, an
@@ -203,20 +224,52 @@ mod tests {
     use super::*;
 
     #[cfg(target_os = "linux")]
+    fn sh(script: &str, limit: u64) -> std::io::Result<std::process::Output> {
+        let mut sh = std::process::Command::new("/bin/sh");
+        answer_within(
+            sh.args(["-c", script]),
+            std::time::Duration::from_secs(limit),
+        )
+    }
+
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_program_that_does_not_answer_is_not_waited_for() {
+        use std::io::ErrorKind;
         use std::time::{Duration, Instant};
-        let sh = |script: &str, limit| {
-            let mut sh = std::process::Command::new("/bin/sh");
-            answer_within(sh.args(["-c", script]), Duration::from_secs(limit))
-        };
-        assert_eq!(sh("printf faro", 60).as_deref(), Some(&b"faro"[..]));
-        assert_eq!(sh("printf faro; exit 1", 60), None);
+        assert_eq!(sh("printf faro", 60).unwrap().stdout, b"faro");
         let began = Instant::now();
-        assert_eq!(sh("exec sleep 60", 1), None);
+        let e = sh("exec sleep 60", 1).unwrap_err();
+        assert_eq!(e.kind(), ErrorKind::TimedOut);
+        assert_eq!(e.to_string(), "/bin/sh didn't answer in 1 seconds");
         assert!(began.elapsed() < Duration::from_secs(30));
         let mut none = std::process::Command::new("/nonexistent/rpm");
-        assert_eq!(answer_within(&mut none, Duration::from_secs(1)), None);
+        let e = answer_within(&mut none, Duration::from_secs(1)).unwrap_err();
+        assert_eq!(e.kind(), ErrorKind::NotFound);
+    }
+
+    /// What rpm 4.18 prints in each case.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn rpm_that_cannot_say_is_not_a_no() {
+        let says = |script| rpm_says_faro(&sh(script, 60).unwrap());
+        assert!(says("printf faro").unwrap());
+        assert!(!says("printf other").unwrap());
+        let nobody = "echo 'file /x is not owned by any package'; exit 1";
+        assert!(!says(nobody).unwrap());
+        let broken = format!("echo 'error: cannot open Packages database' >&2; {nobody}");
+        assert!(says(&broken).is_err());
+        assert!(says("kill -9 $$").is_err());
+    }
+
+    /// By hand, with the computer's own rpm: which format `FARO_PROGRAM` was
+    /// installed from.
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "needs rpm and a file to ask about"]
+    fn asked_of_this_computer() {
+        let program = std::env::var("FARO_PROGRAM").unwrap();
+        println!("{:?}", installed_format(&program));
     }
 
     #[test]

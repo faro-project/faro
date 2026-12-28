@@ -62,8 +62,11 @@ pub trait Installer: Send + Sync + std::fmt::Debug {
 /// update itself. On macOS only the packaged service
 /// (`/Library/Faro/bin/faro-service`, run as root) installs updates: a
 /// development build run from anywhere else must never install a package
-/// over the real one.
-pub fn platform_installer(state_dir: &Path) -> Option<std::sync::Arc<dyn Installer>> {
+/// over the real one. An error when that can't be told now (Linux, whose
+/// package database may be busy).
+pub fn platform_installer(
+    state_dir: &Path,
+) -> std::io::Result<Option<std::sync::Arc<dyn Installer>>> {
     #[cfg(target_os = "macos")]
     {
         let packaged = std::env::current_exe()
@@ -78,9 +81,9 @@ pub fn platform_installer(state_dir: &Path) -> Option<std::sync::Arc<dyn Install
                     "this build has no Team ID (FARO_TEAM_ID): it will refuse every update package"
                 );
             }
-            return Some(std::sync::Arc::new(LaunchdInstaller::new(state_dir)));
+            return Ok(Some(std::sync::Arc::new(LaunchdInstaller::new(state_dir))));
         }
-        None
+        Ok(None)
     }
     #[cfg(windows)]
     {
@@ -99,9 +102,9 @@ pub fn platform_installer(state_dir: &Path) -> Option<std::sync::Arc<dyn Install
                     "this build has no signer requirement (FARO_WINDOWS_SIGNER): it will refuse every update package"
                 );
             }
-            return Some(std::sync::Arc::new(MsiInstaller::new(state_dir)));
+            return Ok(Some(std::sync::Arc::new(MsiInstaller::new(state_dir))));
         }
-        None
+        Ok(None)
     }
     #[cfg(target_os = "linux")]
     {
@@ -113,27 +116,27 @@ pub fn platform_installer(state_dir: &Path) -> Option<std::sync::Arc<dyn Install
         // SAFETY: geteuid has no preconditions and cannot fail.
         let root = unsafe { libc::geteuid() } == 0;
         if !(packaged && root) {
-            return None;
+            return Ok(None);
         }
         // A service no package database owns (copied by hand) doesn't
         // update itself: there is no format to install.
-        let Some(format) = super::installed_format() else {
+        let Some(format) = super::installed_format()? else {
             tracing::warn!("no package database owns this service: it won't install updates");
-            return None;
+            return Ok(None);
         };
         if super::linux_pkg::BUILD_POLICY == super::linux_pkg::KeyPolicy::RefuseAll {
             tracing::warn!(
                 "this build has no Linux package key (FARO_LINUX_PACKAGE_KEY): it will refuse every update package"
             );
         }
-        Some(std::sync::Arc::new(super::linux_pkg::LinuxInstaller::new(
-            state_dir, format,
+        Ok(Some(std::sync::Arc::new(
+            super::linux_pkg::LinuxInstaller::new(state_dir, format),
         )))
     }
     #[cfg(not(any(target_os = "macos", windows, target_os = "linux")))]
     {
         let _ = state_dir;
-        None
+        Ok(None)
     }
 }
 

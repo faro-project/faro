@@ -59,7 +59,9 @@
 //! LocalSystem (Windows, from `C:\Program Files\Faro`) has an installer
 //! ([`install::platform_installer`]). Anywhere else (a development build)
 //! the updater still checks and logs what is available, but installs
-//! nothing.
+//! nothing. On Linux the package database is asked at each check until it
+//! has answered: one that is busy makes that check fail, after the metadata
+//! was verified, and the next one asks again ([`Package`]).
 
 pub mod artifacts;
 pub use faro_client::fetch;
@@ -83,7 +85,7 @@ use serde::{Deserialize, Serialize};
 use signature::PackageCheckError;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 /// The persisted [`TrustedState`].
 pub const TRUST_FILE: &str = "update-trust.json";
@@ -119,6 +121,9 @@ pub enum CheckError {
     State(#[from] StateError),
     #[error(transparent)]
     Install(#[from] InstallError),
+    /// The package database didn't say how Faro was installed.
+    #[error("cannot tell which package this service is from: {0}")]
+    NoPackage(#[source] std::io::Error),
     /// The package's own check (its signature or the version inside it)
     /// couldn't conclude (never a rejection: that is
     /// [`Outcome::Rejected`]).
@@ -135,7 +140,8 @@ pub enum CheckError {
 /// What this computer is, for target selection.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClientSpec {
-    /// `macos`, `windows` or `linux`.
+    /// `macos`, `windows` or `linux`. The client's own package may be listed
+    /// under another one ([`Package::platform`]).
     pub platform: String,
     /// `aarch64`, `x86_64`, ...
     pub arch: String,
@@ -149,7 +155,7 @@ impl ClientSpec {
     /// This computer and this build.
     pub fn this_machine() -> Self {
         ClientSpec {
-            platform: platform(),
+            platform: std::env::consts::OS.to_owned(),
             arch: std::env::consts::ARCH.to_owned(),
             os_version: os_version(),
             installed: Version::parse(env!("CARGO_PKG_VERSION"))
@@ -158,29 +164,52 @@ impl ClientSpec {
     }
 }
 
-/// The platform the release lists this computer's packages under: the OS,
-/// except on Linux, where it is the package format Faro was installed from
-/// (`linux-deb`, `linux-rpm`, `linux-pacman`; LINUX.md §12.1). A Linux
-/// service no package database owns says `linux`, which no client target
-/// uses, so it is offered none.
-fn platform() -> String {
-    #[cfg(target_os = "linux")]
-    if let Some(format) = installed_format() {
-        return format.platform().to_owned();
-    }
-    std::env::consts::OS.to_owned()
+/// How Faro was installed on this computer. On Linux a package database
+/// says it, which another program can keep busy, so the updater asks when it
+/// needs to know ([`ClientUpdater::asking`]) and not once at start.
+#[derive(Debug, Clone)]
+pub struct Package {
+    /// What the release lists this computer's packages under: the OS,
+    /// except on Linux, where it is the package format (`linux-deb`,
+    /// `linux-rpm`, `linux-pacman`; LINUX.md §12.1). A Linux service no
+    /// package database owns says `linux`, which no client target uses, so
+    /// it is offered none.
+    pub platform: String,
+    /// `None`: this service doesn't install updates.
+    pub installer: Option<Arc<dyn Installer>>,
 }
 
-/// Which package format this Linux service was installed from, asked once.
+impl Package {
+    /// This service's. An error when that can't be told now. It may take
+    /// some seconds.
+    pub fn this_service(state_dir: &Path) -> std::io::Result<Self> {
+        #[cfg(target_os = "linux")]
+        let platform = installed_format()?.map(|f| f.platform().to_owned());
+        #[cfg(not(target_os = "linux"))]
+        let platform = None;
+        Ok(Package {
+            platform: platform.unwrap_or_else(|| std::env::consts::OS.to_owned()),
+            installer: install::platform_installer(state_dir)?,
+        })
+    }
+}
+
+/// How the updater learns its [`Package`]. Called on a blocking thread.
+pub type AskPackage = Arc<dyn Fn() -> std::io::Result<Package> + Send + Sync>;
+
+/// Which package format this Linux service was installed from. Asked until
+/// there is an answer, which is kept.
 #[cfg(target_os = "linux")]
-pub(crate) fn installed_format() -> Option<faro_platform_linux::pkgfile::PackageFormat> {
-    static FORMAT: std::sync::OnceLock<Option<faro_platform_linux::pkgfile::PackageFormat>> =
-        std::sync::OnceLock::new();
-    *FORMAT.get_or_init(|| {
-        faro_platform_linux::install_cmd::installed_format(
-            faro_platform_linux::layout::SERVICE_PROGRAM,
-        )
-    })
+pub(crate) fn installed_format(
+) -> std::io::Result<Option<faro_platform_linux::pkgfile::PackageFormat>> {
+    static FORMAT: OnceLock<Option<faro_platform_linux::pkgfile::PackageFormat>> = OnceLock::new();
+    if let Some(known) = FORMAT.get() {
+        return Ok(*known);
+    }
+    let format = faro_platform_linux::install_cmd::installed_format(
+        faro_platform_linux::layout::SERVICE_PROGRAM,
+    )?;
+    Ok(*FORMAT.get_or_init(|| format))
 }
 
 /// The macOS product version (`kern.osproductversion`, e.g. `14.6.1`).
@@ -308,7 +337,8 @@ pub struct ClientUpdater {
     fetch: UpdateFetcher,
     clock: Arc<dyn Clock>,
     spec: ClientSpec,
-    installer: Option<Arc<dyn Installer>>,
+    package: OnceLock<Package>,
+    ask: AskPackage,
     /// The channel the instance named at the last check (for the status).
     last_channel: std::sync::Mutex<Option<String>>,
 }
@@ -319,7 +349,7 @@ impl std::fmt::Debug for ClientUpdater {
             .field("dir", &self.dir)
             .field("fetch", &self.fetch)
             .field("spec", &self.spec)
-            .field("installer", &self.installer)
+            .field("package", &self.package)
             .finish_non_exhaustive()
     }
 }
@@ -336,15 +366,40 @@ impl ClientUpdater {
         installer: Option<Arc<dyn Installer>>,
     ) -> Result<Self, CheckError> {
         Updater::bootstrap(&root).map_err(CheckError::BadRoot)?;
+        let package = Package {
+            platform: spec.platform.clone(),
+            installer,
+        };
         Ok(ClientUpdater {
             dir,
             root,
             fetch,
             clock,
             spec,
-            installer,
+            package: OnceLock::new(),
+            ask: Arc::new(move || Ok(package.clone())),
             last_channel: std::sync::Mutex::new(None),
         })
+    }
+
+    /// Learn from `ask`, at a check, how Faro was installed, in place of
+    /// what [`ClientUpdater::new`] was told. It is asked at every check until
+    /// it answers.
+    pub fn asking(mut self, ask: AskPackage) -> Self {
+        self.ask = ask;
+        self
+    }
+
+    async fn package(&self) -> Result<&Package, CheckError> {
+        if let Some(known) = self.package.get() {
+            return Ok(known);
+        }
+        let ask = self.ask.clone();
+        let answer = tokio::task::spawn_blocking(move || ask())
+            .await
+            .unwrap_or_else(|e| Err(std::io::Error::other(e)))
+            .map_err(CheckError::NoPackage)?;
+        Ok(self.package.get_or_init(|| answer))
     }
 
     pub fn spec(&self) -> &ClientSpec {
@@ -426,8 +481,12 @@ impl ClientUpdater {
 
     /// One check; see the module docs.
     pub async fn check(&self) -> Result<Outcome, CheckError> {
-        if let Some(inst) = &self.installer {
-            inst.cleanup();
+        let package = self.package().await;
+        if let Ok(Package {
+            installer: Some(i), ..
+        }) = package
+        {
+            i.cleanup();
         }
         self.settle_pending()?;
         if let Some(p) = self.attempts()?.pending {
@@ -456,10 +515,14 @@ impl ClientUpdater {
             self.save_attempts(&a)?;
         }
 
+        let Package {
+            platform,
+            installer,
+        } = package?;
         let Some(target) = verified.select_with(&Selection {
             channel: &channel,
             kind: TargetKind::Client,
-            platform: &self.spec.platform,
+            platform,
             arch: &self.spec.arch,
             current_version: Some(&self.spec.installed),
             os_version: self.spec.os_version.as_ref(),
@@ -477,7 +540,7 @@ impl ClientUpdater {
         if failures >= MAX_INSTALL_ATTEMPTS {
             return Ok(Outcome::GaveUp { version });
         }
-        let Some(installer) = &self.installer else {
+        let Some(installer) = installer else {
             tracing::info!(%version, "an update is available; this service doesn't install updates");
             return Ok(Outcome::NotInstallable { version });
         };

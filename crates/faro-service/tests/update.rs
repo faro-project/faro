@@ -17,8 +17,8 @@ use faro_service::update::fetch::UpdateFetcher;
 use faro_service::update::install::{InstallError, Installer};
 use faro_service::update::signature::PackageCheckError;
 use faro_service::update::{
-    CheckError, ClientSpec, ClientUpdater, Outcome, Settled, ATTEMPTS_FILE, MAX_INSTALL_ATTEMPTS,
-    PENDING_GRACE_MS, STALE_AFTER_MS, TRUST_FILE,
+    CheckError, ClientSpec, ClientUpdater, Outcome, Package, Settled, ATTEMPTS_FILE,
+    MAX_INSTALL_ATTEMPTS, PENDING_GRACE_MS, STALE_AFTER_MS, TRUST_FILE,
 };
 use faro_update::testing::{write_release, write_root, Artifact, ToyProject, DAY_MS};
 use faro_update::{TargetInfo, TargetKind, TrustedState, Version};
@@ -268,6 +268,49 @@ async fn installs_the_newest_stable_release_for_this_computer() {
         Outcome::InstallPending { .. }
     ));
     assert_eq!(installer.calls().len(), 1);
+}
+
+/// A package database that is busy at first (LINUX.md §12.1).
+#[tokio::test]
+async fn a_busy_package_database_is_asked_again_and_an_answer_is_kept() {
+    let mut inst = FakeInstance::start().await;
+    inst.publish(&catalog());
+    let dev = device();
+    let installer = Arc::new(FakeInstaller::default());
+    let mut here = spec("1.0.0");
+    let platform = std::mem::replace(&mut here.platform, "not asked yet".into());
+    let asked = Arc::new(Mutex::new(0));
+    let ask = {
+        let (asked, installer) = (asked.clone(), installer.clone());
+        move || {
+            let mut asked = asked.lock().unwrap();
+            *asked += 1;
+            if *asked < 3 {
+                return Err(std::io::Error::other("rpm didn't answer"));
+            }
+            Ok(Package {
+                platform: platform.clone(),
+                installer: Some(installer.clone()),
+            })
+        }
+    };
+    let u = updater(&inst, &dev, here, None, system_clock()).asking(Arc::new(ask));
+    assert_eq!(*asked.lock().unwrap(), 0, "not when the service starts");
+    for _ in 0..2 {
+        assert_eq!(
+            u.check().await.unwrap_err().to_string(),
+            "cannot tell which package this service is from: rpm didn't answer"
+        );
+        assert!(dev.dir.exists(TRUST_FILE), "the metadata was verified");
+        assert_eq!(installer.calls(), []);
+    }
+    assert!(matches!(
+        u.check().await.unwrap(),
+        Outcome::Installing { .. }
+    ));
+    assert_eq!(installer.calls().len(), 1);
+    u.check().await.unwrap();
+    assert_eq!(*asked.lock().unwrap(), 3);
 }
 
 #[tokio::test]

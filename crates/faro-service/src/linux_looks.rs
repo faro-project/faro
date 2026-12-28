@@ -27,10 +27,9 @@ use faro_platform_linux::desktop::SessionKind;
 use faro_platform_linux::logind::LogindSession;
 use faro_platform_linux::session_programs::{self, Note, Role};
 use faro_platform_linux::tamper::{self, By, Edge, Observation, Remote};
-use faro_platform_linux::{install_cmd, integrity, launch, layout};
+use faro_platform_linux::{integrity, launch};
 use faro_proto::body::TamperSignal;
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::OnceLock;
 use std::time::Duration;
 
 /// How often everything is looked at.
@@ -257,13 +256,16 @@ pub async fn look(context: bool) -> Looked {
 }
 
 /// Whether a package installed this service: then its files have to be
-/// there. Asked again until one has, because rpm's database can be busy.
+/// there. Not while rpm doesn't say (its database can be busy); the next
+/// look asks again.
 fn packaged() -> bool {
-    static IT_IS: OnceLock<()> = OnceLock::new();
-    if IT_IS.get().is_none() && install_cmd::installed_format(layout::SERVICE_PROGRAM).is_some() {
-        let _ = IT_IS.set(());
+    match crate::update::installed_format() {
+        Ok(format) => format.is_some(),
+        Err(e) => {
+            tracing::debug!(error = %e, "can't tell whether a package installed this service");
+            false
+        }
     }
-    IT_IS.get().is_some()
 }
 
 /// What to look at in each account: its sessions have one bus and one
