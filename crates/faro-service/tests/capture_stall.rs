@@ -20,6 +20,7 @@
 mod e2e_support;
 
 use e2e_support::*;
+use faro_core::Clock as _;
 use faro_platform::{Frame, PermissionState, PixelFormat, SessionChange};
 use faro_proto::body::{EventBody, TamperSignal};
 use faro_proto::{EventKind, Urgency};
@@ -264,6 +265,19 @@ impl Setup {
         self.dev
             .drive_until("a capture", |st| st.captures > n)
             .await;
+    }
+
+    /// Another app comes to the front, which brings a capture forward: a
+    /// few seconds, not the minute or two that [`Setup::capture`] can take.
+    async fn capture_of(&self, app: &str) {
+        self.send(SourceEvent::Foreground {
+            app: Some(faro_platform::AppInfo {
+                id: app.to_owned(),
+                name: None,
+            }),
+            title: None,
+        });
+        self.capture().await;
     }
 
     fn target(&self, t: Option<(&str, &str)>) {
@@ -1672,6 +1686,96 @@ async fn a_verdict_that_never_comes_is_capture_failing_after_three_minutes() {
     s.dev.shutdown().await;
 }
 
+/// `ms` go by, with a capture every ten seconds that fails because the
+/// desktop offers no way.
+async fn no_way_for(s: &Setup, ms: u64) {
+    for _ in 0..ms / 10_000 {
+        s.fail(1, &no_way()).await;
+        advance(&s.dev, 10_000, |_| false).await;
+    }
+}
+
+/// The three minutes are the account's too: someone who logs out before they
+/// are over goes on with what is left of them, also when the computer was
+/// restarted or somebody else logged in meanwhile.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_new_login_gives_a_desktop_without_a_way_no_more_time() {
+    let mut s = setup_screen_cast().await;
+    s.offline();
+    *s.fails.lock().unwrap() = Some(no_way());
+    let login = |n: u32| format!("uid:501#{n}");
+    s.log_out(ALEX, "alex").await;
+    for n in 0..6 {
+        s.log_in(&login(n), "alex").await;
+        no_way_for(&s, 150_000).await;
+        settle().await;
+        // Two and a half minutes went by in the first; from the second on
+        // there is half a minute, then none.
+        let st = s.dev.status();
+        assert_eq!(st.tamper_events, u64::from(n), "login {n}: {st:?}");
+        s.log_out(&login(n), "alex").await;
+    }
+
+    let before = s.dev.status().tamper_events;
+    s.log_in(BEA, "bea").await;
+    no_way_for(&s, 150_000).await;
+    settle().await;
+    let st = s.dev.status();
+    assert_eq!(st.tamper_events, before, "bea's own: {st:?}");
+    s.log_out(BEA, "bea").await;
+
+    s.restart().await;
+    let before = s.dev.status().tamper_events;
+    s.log_in(&login(7), "alex").await;
+    s.fail(5, &no_way()).await;
+    s.dev
+        .wait("told at once", |st| st.tamper_events == before + 1)
+        .await;
+    s.log_out(&login(7), "alex").await;
+    s.log_in("uid:502#2", "bea").await;
+    no_way_for(&s, 40_000).await;
+    s.fail(5, &no_way()).await;
+    s.dev
+        .wait("bea's were kept too", |st| st.tamper_events == before + 2)
+        .await;
+    s.dev.shutdown().await;
+}
+
+/// Someone whose desktop offers no way logs in to it day after day. The
+/// agent says so each time after a hundred seconds, and that is all allies
+/// hear: the time it takes isn't added up, and what fails after it doesn't
+/// count towards it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_agent_that_reports_its_desktop_has_the_time_for_it_at_every_login() {
+    let mut s = setup_screen_cast().await;
+    s.offline();
+    *s.fails.lock().unwrap() = Some(no_way());
+    s.log_out(ALEX, "alex").await;
+    let mut before = s.dev.status().tamper_events;
+    for n in 1..=5 {
+        let session = format!("uid:501#{n}");
+        s.log_in(&session, "alex").await;
+        no_way_for(&s, 100_000).await;
+        assert_eq!(s.dev.status().tamper_events, before, "login {n}");
+        s.says(hyprland(), true, "alex");
+        s.dev
+            .wait("told", |st| st.tamper_events == before + 1)
+            .await;
+        no_way_for(&s, 200_000).await;
+        settle().await;
+        let st = s.dev.status();
+        assert_eq!(st.tamper_events, before + 1, "login {n}: {st:?}");
+        // The five of a `capture_failing` would be here.
+        assert_eq!(st.capture.consecutive_failures, 0, "login {n}: {st:?}");
+        s.log_out(&session, "alex").await;
+        if n == 3 {
+            s.restart().await;
+        }
+        before = s.dev.status().tamper_events;
+    }
+    s.dev.shutdown().await;
+}
+
 /// A compositor that dies or says nothing fails with other words, and is
 /// reported at the fifth capture as ever: also when the desktop had no way
 /// the moment before, whose failures are not among the five.
@@ -1753,26 +1857,27 @@ async fn a_capture_that_works_for_a_moment_after_a_late_verdict_is_not_back_on()
     s.says(hyprland(), true, "alex");
     settle().await;
     *s.fails.lock().unwrap() = None;
-    s.capture().await;
+    let at = s.dev.clock.mono_ms();
+    s.capture_of("editor").await;
+    let took = s.dev.clock.mono_ms() - at;
+    assert!(took < 30_000, "the minute isn't over: {took}");
     *s.fails.lock().unwrap() = Some(broken.to_owned());
     s.fail(5, broken).await;
     settle().await;
     advance(&s.dev, 3 * MINUTE, |_| false).await;
     settle().await;
+    // Within the first report's minute the same is left out as a repeat, and
+    // told again after it, as captures still fail.
     let told = off_and_on(&s.w, &s.dev).await;
-    assert!(told.len() <= 2, "{told:?}");
-    for t in &told {
-        assert!(
-            matches!(
-                t,
-                EventBody::Tamper {
-                    signal: TamperSignal::CaptureFailing { .. },
-                    ..
-                }
-            ),
-            "{told:?}"
-        );
-    }
+    assert_eq!(told.len(), 2, "{told:?}");
+    assert_eq!(told[0], off_of(all_failing(5), "alex"));
+    let EventBody::Tamper {
+        signal: TamperSignal::CaptureFailing { .. },
+        ..
+    } = &told[1]
+    else {
+        panic!("{told:?}");
+    };
 
     // It is over once, when it is.
     *s.fails.lock().unwrap() = None;
@@ -1782,6 +1887,38 @@ async fn a_capture_that_works_for_a_moment_after_a_late_verdict_is_not_back_on()
     assert!(st.captures >= enough, "{st:?}");
     let seen = std::fs::read_to_string(s.dev.state_dir.join("permissions.json")).unwrap();
     assert!(!seen.contains("told_as_capture_failing"), "{seen}");
+    s.dev.shutdown().await;
+}
+
+/// The late verdict was one session's, and then captures fail in another of
+/// the account's too: allies know of both by the same name, and "back on" is
+/// said once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn failing_captures_of_two_sessions_are_back_on_once() {
+    let mut s = setup_screen_cast().await;
+    let broken = "capture failed: broken";
+    *s.fails.lock().unwrap() = Some(broken.to_owned());
+    s.fail(5, broken).await;
+    s.says(hyprland(), true, "alex");
+    settle().await;
+    advance(&s.dev, 61_000, |_| false).await;
+    s.log_out(ALEX, "alex").await;
+    s.log_in("uid:501#2", "alex").await;
+    s.fail(5, broken).await;
+    s.dev.wait("told", |st| st.tamper_events == 2).await;
+    advance(&s.dev, 61_000, |_| false).await;
+    let failed = off_and_on(&s.w, &s.dev).await;
+    assert_eq!(failed.len(), 2, "{failed:?}");
+
+    *s.fails.lock().unwrap() = None;
+    for n in 0..12 {
+        s.capture_of(&format!("app{n}")).await;
+    }
+    settle().await;
+    advance(&s.dev, 61_000, |_| false).await;
+    settle().await;
+    let told = off_and_on(&s.w, &s.dev).await;
+    assert_eq!(told[2..], [on_of(all_failing(5), "alex")], "{told:?}");
     s.dev.shutdown().await;
 }
 

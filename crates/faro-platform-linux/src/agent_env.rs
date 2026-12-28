@@ -411,6 +411,14 @@ mod tests {
         }
         assert!(check_var("LANG", "en_US.UTF-8 ; rm", &x, &f).is_err());
         assert!(check_var("XDG_CURRENT_DESKTOP", "KDE$(x)", &x, &f).is_err());
+        // The name is part of why a capture failed, and these words in it
+        // would make the service leave every failure apart for a while.
+        for words in [
+            faro_platform::screen_cast::NO_WAY_TO_SHARE,
+            &faro_platform::screen_cast::ASKING_AFTER_CHANGE[..64],
+        ] {
+            assert!(check_var("XDG_CURRENT_DESKTOP", words, &x, &f).is_err());
+        }
     }
 
     #[test]

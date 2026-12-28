@@ -335,19 +335,24 @@ pub const CAPTURE_OUTCOME_WINDOW: usize = 10;
 /// worked, with no failure between them, give the time back, so a desktop
 /// changed again and again gives no more.
 pub const ASKING_MAX_MS: u64 = 600_000;
-/// The time counted towards [`ASKING_MAX_MS`] is written down each time it
-/// has grown by this much: what a restart of the service can lose of it.
+/// The time counted towards [`ASKING_MAX_MS`] or [`NO_WAY_MAX_MS`] is
+/// written down each time it has grown by this much: what a restart of the
+/// service can lose of it.
 const ASKING_SAVE_MS: u64 = 15_000;
-/// How long, in all, a session's captures may fail unheard because its
+/// How long, in all, an account's captures may fail unheard because its
 /// desktop offers no way to share the screen
 /// ([`faro_platform::screen_cast::NO_WAY_TO_SHARE`], docs/LINUX.md §8.3):
 /// awake time in which nothing pauses capture. The agent reports such a
 /// desktop itself (`unsupported_desktop`) after a minute of use and three
 /// tries, which its waits between tries can stretch to about 100 seconds;
 /// the rest is for a slow computer. If it hasn't by then, the failures count
-/// as any others do, those until then included. Nothing gives a session the
-/// time back: not a capture that works, and not a new agent. A new login is
-/// a new session and has its own.
+/// as any others do, those of the session until then included. It is the
+/// account's, over all its logins and over restarts of the service, or
+/// logging out in time would hide them for good. Only the agent's report
+/// gives it back, since allies then know: so an account that logs in to such
+/// a desktop every day has it each time. Captures that work don't, unlike
+/// [`ASKING_MAX_MS`]: without it nothing is reported twice either
+/// ([`Core::told_as_failing`]), only sooner and as `capture_failing`.
 pub const NO_WAY_MAX_MS: u64 = 180_000;
 /// Awake time the session at the screen may go without a capture attempt,
 /// while its agent is connected and nothing pauses capture, before the
@@ -472,6 +477,11 @@ struct SeenPermissions {
     /// [`ASKING_SAVE_MS`]; none for one that has all of it.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     asked_ms: BTreeMap<String, u64>,
+    /// How much of [`NO_WAY_MAX_MS`] each account has used; none for one
+    /// that has all of it. The file is up to [`ASKING_SAVE_MS`] behind. A
+    /// build from before this field ignores it, and drops it when it writes.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    no_way_ms: BTreeMap<String, u64>,
     /// For each account, the [`AGENT_CONDITIONS`] allies were told of and
     /// not yet that they are over. `true`: seen over, which is said once
     /// the report is [`SIGNAL_DEDUPE_MS`] old ([`Core::say_over`]). Kept
@@ -512,9 +522,8 @@ struct CaptureHealth {
     /// ([`TOLD_AS_FAILING`]). Until a capture works.
     told_as_failing: bool,
     /// The last capture failed because the desktop offers no way
-    /// ([`NO_WAY_MAX_MS`]), and for how long that has been so in all.
+    /// ([`NO_WAY_MAX_MS`]), and the agent hasn't reported it yet.
     no_way: bool,
-    no_way_ms: u64,
     /// The captures that failed so and aren't in `outcomes`, since the last
     /// one that worked.
     no_way_failures: u32,
@@ -2708,15 +2717,31 @@ impl Core {
     }
 
     /// `awake_ms` went by. While the desktop offers no way to share the
-    /// screen it counts towards the session's [`NO_WAY_MAX_MS`], unless
+    /// screen it counts towards the account's [`NO_WAY_MAX_MS`], unless
     /// capture is paused, when the agent tries nothing either.
     fn count_no_way(&mut self, awake_ms: u64) {
-        if self.capture_paused() {
+        let health = self.capture_health.get(&self.health_key());
+        if self.capture_paused() || !health.is_some_and(|h| h.no_way) {
             return;
         }
-        let key = self.health_key();
-        if let Some(h) = self.capture_health.get_mut(&key).filter(|h| h.no_way) {
-            h.no_way_ms = h.no_way_ms.saturating_add(awake_ms);
+        let account = self.target_account().unwrap_or_default();
+        let used = self.seen_permissions.no_way_ms.entry(account).or_default();
+        let before = *used;
+        *used = before.saturating_add(awake_ms).min(NO_WAY_MAX_MS);
+        if *used / ASKING_SAVE_MS != before / ASKING_SAVE_MS {
+            self.persist_permissions();
+        }
+    }
+
+    /// The agent reported `session`'s desktop: its captures are waiting for
+    /// that no longer, and `account` has its [`NO_WAY_MAX_MS`] again.
+    fn no_way_reported(&mut self, session: &str, account: Option<&str>) {
+        if let Some(h) = self.capture_health.get_mut(session) {
+            h.no_way = false;
+        }
+        let used = &mut self.seen_permissions.no_way_ms;
+        if used.remove(account.unwrap_or_default()).is_some() {
+            self.persist_permissions();
         }
     }
 
@@ -2727,8 +2752,10 @@ impl Core {
         if !reason.contains(faro_platform::screen_cast::NO_WAY_TO_SHARE) {
             return false;
         }
+        let account = self.target_account().unwrap_or_default();
+        let used = self.seen_permissions.no_way_ms.get(&account).copied();
         let h = self.health();
-        if h.no_way_ms < NO_WAY_MAX_MS {
+        if used.unwrap_or(0) < NO_WAY_MAX_MS {
             h.no_way = true;
             h.asking = false;
             h.no_way_failures = h.no_way_failures.saturating_add(1);
@@ -3468,6 +3495,7 @@ impl Core {
                 let account = account.as_deref().and_then(label);
                 if matches!(signal, TamperSignal::UnsupportedDesktop { .. }) {
                     let session = session.unwrap_or_else(|| self.health_key());
+                    self.no_way_reported(&session, account.as_deref());
                     if self.told_as_failing(session, account.as_deref()) {
                         return;
                     }
@@ -3629,29 +3657,45 @@ mod tests {
         assert!(!name.starts_with("linux "), "{name}");
     }
 
-    /// The file of a build from before [`TOLD_AS_FAILING`] is read as it is,
-    /// and one with it has the shape that build reads: another name among
-    /// the conditions, which are looked up by name.
+    /// The file of a build from before [`TOLD_AS_FAILING`] and
+    /// [`SeenPermissions::no_way_ms`] is read as it is, and that build reads
+    /// one with them: the first is another name among the conditions, which
+    /// are looked up by name, and the second a field it doesn't know.
     #[test]
-    fn a_verdict_told_as_capture_failing_changes_no_file_format() {
+    fn what_is_kept_of_a_desktop_without_a_way_changes_no_file_format() {
         let old = r#"{"screen_granted":false,"screen_granted_accounts":["alex"],
+            "asked_ms":{"alex":15000},
             "conditions":{"alex":{"unsupported_desktop":false}}}"#;
         let mut seen: SeenPermissions = serde_json::from_str(old).unwrap();
+        assert!(seen.no_way_ms.is_empty());
+        let untouched = serde_json::to_string(&seen).unwrap();
+        assert!(!untouched.contains("no_way_ms"), "{untouched}");
         let of_alex = seen.conditions.get_mut("alex").unwrap();
         assert_eq!(of_alex.get(UNSUPPORTED_DESKTOP), Some(&false));
         of_alex.insert(TOLD_AS_FAILING.0.to_owned(), false);
+        seen.no_way_ms.insert("alex".to_owned(), 45_000);
 
+        // As that build declares it.
         #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
-        #[allow(dead_code)]
         struct Before {
+            #[serde(default)]
             screen_granted: bool,
+            #[serde(default)]
             screen_granted_accounts: BTreeSet<String>,
+            #[serde(default)]
+            screen_off_accounts: BTreeSet<String>,
+            #[serde(default)]
+            asked_ms: BTreeMap<String, u64>,
+            #[serde(default)]
             conditions: BTreeMap<String, BTreeMap<String, bool>>,
         }
         let new = serde_json::to_string(&seen).unwrap();
         let read: Before = serde_json::from_str(&new).unwrap();
+        assert!(!read.screen_granted && read.screen_off_accounts.is_empty());
+        assert!(read.screen_granted_accounts.contains("alex"));
+        assert_eq!(read.asked_ms["alex"], 15_000);
         assert_eq!(read.conditions["alex"].len(), 2);
+        assert_eq!(serde_json::from_str::<SeenPermissions>(&new).unwrap(), seen);
         // Never begun or ended by what an agent says.
         assert_eq!(agent_condition(&TOLD_AS_FAILING.1()), None);
     }
