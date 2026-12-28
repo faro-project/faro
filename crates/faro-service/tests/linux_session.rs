@@ -36,7 +36,7 @@ mod login1;
 
 use e2e_support::*;
 use faro_proto::body::{EventBody, TamperSignal};
-use faro_proto::report::DailyReport;
+use faro_proto::report::{DailyReport, TamperRecord};
 use faro_proto::EventKind;
 use futures_util::StreamExt as _;
 use login1::{FakeLogind, Session};
@@ -340,6 +340,15 @@ async fn the_service_watches_a_session(desktop: Desktop) {
     let apps = report.top_apps.as_ref().expect("shared");
     assert!(apps.iter().any(|a| a.name == "zenity"), "{apps:?}");
     assert_eq!(report.health.agent_restarts, 1);
+    // What the service saw of the computer: nothing but that, perhaps.
+    let is_virtual = faro_platform_linux::tamper::running_in_vm();
+    let context = &report.health.context;
+    assert_eq!(!context.is_empty(), is_virtual, "{context:?}");
+    let said = |r: &TamperRecord| (r.signal.clone(), r.account.clone());
+    assert!(
+        (context.iter().map(said)).all(|r| r == (TamperSignal::VirtualMachine, None)),
+        "{context:?}"
+    );
     assert_eq!(kinds(&report, &rig.user), [desktop.words()]);
     assert!(rig.status_names_it());
     assert_eq!(w.tampers(&dev).await, [], "stopping is no tamper");
@@ -382,7 +391,10 @@ async fn the_service_watches_a_session(desktop: Desktop) {
         Desktop::X11 => a_monitor_is_lost_and_back(&rig, &w, &dev, &mut told).await,
         Desktop::Gnome => the_extension_is_off_and_on(&rig, &w, &dev, &mut told).await,
         // KWin's virtual screens can't be taken away; its script can.
-        Desktop::Kwin => the_script_is_kept_from_running(&rig, &w, &dev, &mut told).await,
+        Desktop::Kwin => {
+            the_script_is_kept_from_running(&rig, &w, &dev, &mut told).await;
+            the_portal_s_name_is_taken(&rig, &w, &dev, &mut told).await;
+        }
         Desktop::Hyprland => {}
     }
 
@@ -416,6 +428,27 @@ async fn the_service_watches_a_session(desktop: Desktop) {
     // The agent that saw it, or one started in the meantime.
     rig.assert_ended_quietly(sixth, &w, &dev, &told).await;
     service.stop();
+}
+
+/// A program of the member's takes the name of the portal, which the browser
+/// may have had started: the member ends that first. The service's looks are a
+/// minute apart; it is said once.
+async fn the_portal_s_name_is_taken(rig: &Rig, w: &World, dev: &Device, told: &mut Vec<String>) {
+    step("a program takes the portal's name; the allies hear of it once");
+    let hold = rig.dir.join("hold.py");
+    let name = "org.freedesktop.portal.Desktop";
+    let take = r#"pkill -f 'libexec/xdg-desktop-portal$'; sleep 1; exec "$@""#;
+    let hold = hold.to_str().unwrap();
+    let mut holder = rig.as_the_user(&["sh", "-c", take, "sh", &rig.python, hold, "name", name]);
+    told.push(format!(
+        "off: integrity_failure screen sharing service (not the system's): desktop portal ({})",
+        rig.user
+    ));
+    w.until_told(dev, told, ABSENT).await;
+    holder.assert_runs("hold.py");
+    tokio::time::sleep(Duration::from_secs(70)).await;
+    assert_eq!(w.told(dev).await, *told, "once");
+    holder.stop();
 }
 
 /// The title of the page [`a_listed_site_is_flagged`] opens. None of its words
@@ -1272,6 +1305,7 @@ impl World {
                     let more = match signal {
                         TamperSignal::PermissionRevoked { permission, .. } => permission,
                         TamperSignal::UnsupportedDesktop { desktop } => desktop,
+                        TamperSignal::IntegrityFailure { component } => component,
                         TamperSignal::UnmonitoredUserSession { user } => {
                             // It names the account itself.
                             out.push(format!("{what} {user}"));
