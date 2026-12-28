@@ -48,6 +48,16 @@ impl Bus {
     /// The same, where a call to each of these names starts a program: this
     /// one, to run the ignored test called so.
     pub fn start_with(activatable: &[(&str, &str)]) -> Option<Bus> {
+        Self::start_as(activatable, "")
+    }
+
+    /// The same, with these rules after its own, as a member can write into
+    /// a configuration of theirs.
+    pub fn start_ruled(rules: &str) -> Option<Bus> {
+        Self::start_as(&[], rules)
+    }
+
+    fn start_as(activatable: &[(&str, &str)], rules: &str) -> Option<Bus> {
         let dir = tempfile::tempdir().expect("a temporary directory");
         let me = std::env::current_exe().expect("this program");
         std::fs::create_dir(dir.path().join("services")).expect("the services");
@@ -77,6 +87,7 @@ impl Bus {
     <allow send_destination="*" eavesdrop="true"/>
     <allow eavesdrop="true"/>
     <allow own="*"/>
+    {rules}
   </policy>
 </busconfig>
 "#,
@@ -99,6 +110,10 @@ impl Bus {
         let spawned = command
             .arg(format!("--config-file={}", dir.join("bus.conf").display()))
             .args(["--nofork", "--nopidfile", "--print-address=1"])
+            // Cargo's, for the test program, and the computer's: the service
+            // looks at both.
+            .env_remove("LD_LIBRARY_PATH")
+            .env_remove("XDG_RUNTIME_DIR")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())

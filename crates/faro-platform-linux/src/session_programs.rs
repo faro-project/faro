@@ -30,7 +30,9 @@
 //!   less: with systemd it is the user's manager, whatever answers.
 //! * **The names.** It asks the bus which process holds the names of the
 //!   portal, its backend, the shell, Faro's extension and KWin. Nothing is
-//!   started by asking.
+//!   started by asking. The system's bus answers this for everybody, unless
+//!   the member started it with rules of their own that forbid it: that is
+//!   reported too ([`Finding::BusRefuses`]).
 //! * **Each program found** must run the installed file, or the one an update
 //!   replaced ([`crate::procfs::installed_program`]); nobody but root may be
 //!   able to change it; nobody may be debugging it; and it must not have been
@@ -43,7 +45,9 @@
 //!
 //! The bus is the member's, so every wait has an end and what it sends has a
 //! limit. What couldn't be asked is not known, and is neither reported nor
-//! taken for an all-clear ([`Look::complete`]).
+//! taken for an all-clear ([`Look::complete`]). That goes for a socket that
+//! isn't there, too: there is an agent in the session, so there is a desktop.
+//! It is noted for the log ([`Note`]), as is what is unusual but in order.
 //!
 //! # What it doesn't prove
 //!
@@ -56,6 +60,8 @@
 //! missed.
 
 use crate::desktop::{Desktop, SessionKind, SessionType};
+use std::collections::BTreeSet;
+use std::fmt;
 use std::path::{Path, PathBuf};
 
 /// What a program is to the session.
@@ -188,6 +194,8 @@ pub enum Finding {
     Debugged(Role),
     /// GNOME Shell runs a copy of Faro's extension that isn't the package's.
     AnotherExtension,
+    /// The bus won't say which program holds a name.
+    BusRefuses,
 }
 
 impl Finding {
@@ -198,6 +206,9 @@ impl Finding {
             Finding::NotTheSystems(r) => format!("{WHAT} (not the system's): {}", r.words()),
             Finding::StartedWith(r, v) => format!("{WHAT} (started with {v}): {}", r.words()),
             Finding::Debugged(r) => format!("{WHAT} (being debugged): {}", r.words()),
+            Finding::BusRefuses => {
+                format!("{WHAT} (won't say who provides it): {}", Role::Bus.words())
+            }
             Finding::AnotherExtension => "GNOME Shell extension (not Faro's copy)".to_owned(),
         }
     }
@@ -322,10 +333,39 @@ fn leads_to_roots(entry: &str, place: &Place, roots: impl Fn(&Path) -> bool) -> 
     roots(&place.cwd.join(entry))
 }
 
+/// What is worth a line in the log and no report.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Note {
+    /// It was started with these variables, which lead to root's files only.
+    StartedWith(Role, Vec<&'static str>),
+    /// Root's program of the right name, at a path that isn't in the table.
+    Elsewhere(Role, PathBuf),
+    /// It couldn't be looked at.
+    NotKnown(Role),
+}
+
+impl fmt::Display for Note {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Note::StartedWith(r, v) => write!(
+                f,
+                "{} was started with {}, which leads to root's files only",
+                r.words(),
+                v.join(" and ")
+            ),
+            Note::Elsewhere(r, p) => {
+                write!(f, "{} is {p:?}, which isn't in Faro's table", r.words())
+            }
+            Note::NotKnown(r) => write!(f, "{} couldn't be looked at", r.words()),
+        }
+    }
+}
+
 /// What one look came to.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Look {
     pub found: Vec<Finding>,
+    pub notes: BTreeSet<Note>,
     /// Everything could be asked: what isn't in `found` is in order.
     pub complete: bool,
 }
@@ -335,7 +375,7 @@ pub use imp::{connect_as, look, look_at};
 
 #[cfg(target_os = "linux")]
 mod imp {
-    use super::{variables, Finding, Look, Place, Role};
+    use super::{variables, Finding, Look, Note, Place, Role};
     use crate::gnome;
     use crate::integrity::others_can_change;
     use crate::{launch, netlink, procfs};
@@ -346,6 +386,7 @@ mod imp {
     use std::os::unix::net::UnixStream;
     use std::path::{Path, PathBuf};
     use std::time::Duration;
+    use zbus::names::{BusName, OwnedUniqueName};
 
     /// How long the conversation with one account's bus may take, and how
     /// long one call.
@@ -354,8 +395,8 @@ mod imp {
     /// How long a program may take to accept a connection.
     const ACCEPT_LIMIT: Duration = Duration::from_secs(2);
     /// As much as is read of a process's variables. The kernel lets one start
-    /// with two megabytes.
-    const ENVIRON_LIMIT: u64 = 4 * 1024 * 1024;
+    /// with six megabytes of them, when its stack may grow large enough.
+    const ENVIRON_LIMIT: u64 = 8 * 1024 * 1024;
 
     /// Look at `roles` in the session of account `uid`. Run as root.
     pub async fn look(uid: u32, roles: &[Role]) -> Look {
@@ -365,40 +406,44 @@ mod imp {
     /// As [`look`], with the account's runtime directory (tests).
     pub async fn look_at(runtime: &Path, uid: u32, roles: &[Role]) -> Look {
         let mut found = BTreeSet::new();
-        let mut complete = true;
-        let mut not_known = |what: &str, why: String| {
-            tracing::debug!(uid, %what, %why, "a session program couldn't be looked at");
-            complete = false;
+        let mut notes = BTreeSet::new();
+        // Why may be the member's words, so only what is noted at the usual
+        // level.
+        let mut not_known = |role: Role, why: &str| {
+            tracing::debug!(
+                uid,
+                role = role.words(),
+                ?why,
+                "a session program couldn't be looked at"
+            );
+            notes.insert(Note::NotKnown(role));
         };
+        const NO_SOCKET: &str = "there is no socket";
+        let mut programs = Vec::new();
         if roles.contains(&Role::Bus) {
-            let mut names = Vec::new();
             let asked = tokio::time::timeout(LIMIT, async {
                 let Some(bus) = connect_as(runtime, "bus", uid).map_err(|e| e.to_string())? else {
-                    // The desktop is gone, or never had one.
-                    return Ok(());
+                    return Err(NO_SOCKET.to_owned());
                 };
-                ask(bus, uid, roles, &mut names, &mut found).await
+                ask(bus, uid, roles, &mut programs, &mut found).await
             })
             .await;
             match asked {
                 Ok(Ok(())) => {}
-                Ok(Err(why)) => not_known("the session bus", why),
-                Err(_) => not_known("the session bus", "no answer in time".into()),
-            }
-            // Also where the rest couldn't be asked.
-            for (role, pid) in names {
-                inspect(role, pid, runtime, &mut found);
+                // What it did say is looked at all the same.
+                Ok(Err(why)) => not_known(Role::Bus, &why),
+                Err(_) => not_known(Role::Bus, "no answer in time"),
             }
         }
         if roles.contains(&Role::PipeWire) {
             match connect_as(runtime, "pipewire-0", uid) {
-                Ok(None) => {}
+                Ok(None) => not_known(Role::PipeWire, NO_SOCKET),
                 Ok(Some(socket)) => match holder(Role::PipeWire, &socket).await {
-                    Ok(Some(pid)) => inspect(Role::PipeWire, pid, runtime, &mut found),
+                    Ok(Some(pid)) => programs.push((Role::PipeWire, pid)),
                     Ok(None) => _ = found.insert(Finding::NotTheSystems(Role::PipeWire)),
-                    Err(e) => not_known("PipeWire", e.to_string()),
+                    Err(e) => not_known(Role::PipeWire, &e.to_string()),
                 },
-                Err(e) => not_known("PipeWire", e.to_string()),
+                Err(e) => not_known(Role::PipeWire, &e.to_string()),
             }
         }
         if roles.contains(&Role::SessionManager) {
@@ -408,13 +453,17 @@ mod imp {
                 let its = procfs::status(pid).is_some_and(|s| s.uids[0] == uid)
                     && runs_a_file_of(pid, Role::SessionManager);
                 if its {
-                    inspect(Role::SessionManager, pid, runtime, &mut found);
+                    programs.push((Role::SessionManager, pid));
                 }
             }
         }
+        for (role, pid) in programs {
+            inspect(role, pid, runtime, &mut found, &mut notes);
+        }
         Look {
             found: found.into_iter().collect(),
-            complete,
+            complete: !notes.iter().any(|n| matches!(n, Note::NotKnown(_))),
+            notes,
         }
     }
 
@@ -443,28 +492,63 @@ mod imp {
                 .build()
                 .await?;
             let bus = zbus::fdo::DBusProxy::new(&conn).await?;
+            // The first thing it didn't say; the rest is asked all the same.
+            let mut unsaid = None;
             for &role in roles {
                 for &name in role.bus_names() {
-                    let owner = crate::front::owner_of(&bus, name).await;
-                    let Some(owner) = owner.map_err(zbus::Error::Failure)? else {
-                        continue;
+                    let (owner, pid) = match who_holds(&bus, name).await {
+                        Ok(Some(it)) => it,
+                        Ok(None) => continue,
+                        Err(e) => {
+                            if is_refusal(&e) {
+                                found.insert(Finding::BusRefuses);
+                            }
+                            unsaid.get_or_insert(e.into());
+                            continue;
+                        }
                     };
-                    let pid = bus.get_connection_unix_process_id(owner.clone().into());
-                    // An error: it left the bus since.
-                    let Ok(pid) = pid.await else { continue };
                     names.push((role, pid));
-                    if name == gnome::SHELL_NAME
-                        && runs_a_file_of(pid, role)
-                        && gnome::runs_another_copy(&conn, &owner).await
-                    {
-                        found.insert(Finding::AnotherExtension);
+                    if name == gnome::SHELL_NAME && runs_a_file_of(pid, role) {
+                        match gnome::runs_another_copy(&conn, &owner).await {
+                            Ok(false) => {}
+                            Ok(true) => _ = found.insert(Finding::AnotherExtension),
+                            Err(e) => _ = unsaid.get_or_insert(zbus::Error::Failure(e)),
+                        }
                     }
                 }
             }
-            Ok(())
+            unsaid.map_or(Ok(()), Err)
         })
         .await
         .map_err(|e| e.to_string())
+    }
+
+    /// The connection that holds `name` and its process. `None` when nobody
+    /// does, or it left the bus since.
+    async fn who_holds(
+        bus: &zbus::fdo::DBusProxy<'_>,
+        name: &'static str,
+    ) -> Result<Option<(OwnedUniqueName, u32)>, zbus::fdo::Error> {
+        let said = async {
+            let name = BusName::try_from(name).map_err(zbus::Error::from)?;
+            let owner = bus.get_name_owner(name).await?;
+            let pid = bus.get_connection_unix_process_id(owner.clone().into());
+            let pid = pid.await?;
+            Ok((owner, pid))
+        };
+        match said.await {
+            Ok(it) => Ok(Some(it)),
+            Err(zbus::fdo::Error::NameHasNoOwner(_)) => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Whether this answer comes only from a bus that was set up so: it
+    /// forbids the question, or connects programs in a way that tells it
+    /// nothing of them (over TCP), which the session's own never do.
+    fn is_refusal(e: &zbus::fdo::Error) -> bool {
+        use zbus::fdo::Error::*;
+        matches!(e, AccessDenied(_) | UnixProcessIdUnknown(_))
     }
 
     /// Whether process `pid` runs a file called as one of `role`'s.
@@ -522,29 +606,43 @@ mod imp {
 
     /// What is wrong with process `pid` as the session's `role`. Nothing of
     /// one that has ended.
-    fn inspect(role: Role, pid: u32, runtime: &Path, found: &mut BTreeSet<Finding>) {
+    fn inspect(
+        role: Role,
+        pid: u32,
+        runtime: &Path,
+        found: &mut BTreeSet<Finding>,
+        notes: &mut BTreeSet<Note>,
+    ) {
         let Some(started) = procfs::start_time(pid) else {
             return;
         };
-        let mut wrong = Vec::new();
+        let (mut wrong, mut noted) = (Vec::new(), Vec::new());
         let program = match procfs::installed_program(pid) {
             Ok(p) => p,
             // It is ending.
             Err(e) if e.kind() == io::ErrorKind::NotFound => return,
             Err(e) => {
                 tracing::warn!(role = role.words(), error = %e, "can't see which file a session program runs");
+                notes.insert(Note::NotKnown(role));
                 return;
             }
         };
         match program {
             Some(p) if role.is_system_s(&p) && others_can_change(&p).is_none() => {
                 if !role.files().iter().any(|f| Path::new(f) == p) {
-                    tracing::debug!(role = role.words(), program = %p.display(), "at a place that isn't in the table");
+                    noted.push(Note::Elsewhere(role, p.clone()));
                 }
-                let (set, fine) = its_variables(pid, &p, runtime);
-                wrong.extend(set.into_iter().map(|v| Finding::StartedWith(role, v)));
-                if !fine.is_empty() {
-                    tracing::debug!(role = role.words(), variables = ?fine, "a session program was started with these, which lead to root's files only");
+                match its_variables(pid, &p, runtime) {
+                    Ok((set, fine)) => {
+                        wrong.extend(set.into_iter().map(|v| Finding::StartedWith(role, v)));
+                        if !fine.is_empty() {
+                            noted.push(Note::StartedWith(role, fine));
+                        }
+                    }
+                    Err(e) => {
+                        tracing::debug!(role = role.words(), error = %e, "can't read a session program's variables");
+                        noted.push(Note::NotKnown(role));
+                    }
                 }
                 if procfs::tracer(pid).is_some() {
                     wrong.push(Finding::Debugged(role));
@@ -555,6 +653,7 @@ mod imp {
         // All of it was about that process.
         if procfs::start_time(pid) == Some(started) {
             found.extend(wrong);
+            notes.extend(noted);
         }
     }
 
@@ -562,19 +661,18 @@ mod imp {
         pid: u32,
         program: &Path,
         runtime: &Path,
-    ) -> (Vec<&'static str>, Vec<&'static str>) {
+    ) -> io::Result<(Vec<&'static str>, Vec<&'static str>)> {
         let mut environ = Vec::new();
-        let read = std::fs::File::open(format!("/proc/{pid}/environ"))
-            .and_then(|f| f.take(ENVIRON_LIMIT).read_to_end(&mut environ));
-        if let Err(e) = read {
-            tracing::debug!(pid, error = %e, "can't read a session program's variables");
-        }
+        std::fs::File::open(format!("/proc/{pid}/environ"))?
+            .take(ENVIRON_LIMIT)
+            .read_to_end(&mut environ)?;
         let place = Place {
             runtime: runtime.to_owned(),
             cwd: std::fs::read_link(format!("/proc/{pid}/cwd")).unwrap_or_else(|_| "/".into()),
             origin: program.parent().unwrap_or(Path::new("/")).to_owned(),
         };
-        variables(&environ, &place, |p| others_can_change(p).is_none())
+        let roots = |p: &Path| others_can_change(p).is_none();
+        Ok(variables(&environ, &place, roots))
     }
 
     /// Connect to the socket `name` in `runtime`, as account `uid`: a session

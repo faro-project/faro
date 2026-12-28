@@ -761,16 +761,16 @@ mod backend {
 
     /// Whether the GNOME Shell at `shell` runs a copy of Faro's extension that
     /// isn't the package's, for the service ([`crate::session_programs`]).
-    /// Not when the shell doesn't say, or doesn't know one.
+    /// Not when the shell doesn't know one. An error: it doesn't say.
     pub(crate) async fn runs_another_copy(
         conn: &zbus::Connection,
         shell: &OwnedUniqueName,
-    ) -> bool {
-        match shell_call(conn, shell, "GetExtensionInfo").await {
-            Ok(Reply::Answer(m)) => info(&m).is_some_and(|i| {
+    ) -> Result<bool, String> {
+        match shell_call(conn, shell, "GetExtensionInfo").await? {
+            Reply::Answer(m) => Ok(info(&m).is_some_and(|i| {
                 i.standing(Path::new(GNOME_EXTENSION_DIR), false) == Standing::AnotherCopy
-            }),
-            _ => false,
+            })),
+            Reply::None(why) => Err(why),
         }
     }
 

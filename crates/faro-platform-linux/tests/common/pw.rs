@@ -43,6 +43,8 @@ impl Daemon {
             .env("XDG_RUNTIME_DIR", dir.path())
             .env_remove("PIPEWIRE_REMOTE")
             .env_remove("PIPEWIRE_CONFIG_DIR")
+            // Cargo's, for the test program.
+            .env_remove("LD_LIBRARY_PATH")
             // No session bus to look for: the daemon needs none.
             .env_remove("DBUS_SESSION_BUS_ADDRESS")
             .stdin(Stdio::null())

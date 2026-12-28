@@ -48,7 +48,7 @@ fi
 
 LOOK=$R/log/look.gnome.log
 case $2 in k*) LOOK=$R/log/look.kde.log ;; esac
-bad() { echo "FAILED: $1" >&2; tail -20 "$R"/log/look.*.log >&2; exit 1; }
+bad() { echo "FAILED: $1" >&2; tail -n 20 "$R"/log/look.*.log >&2; exit 1; }
 ok() { echo "ok: $1"; }
 # finds TEXT WHAT: the last look says exactly this.
 finds() {
@@ -99,6 +99,8 @@ kwin_started_with)
     finds "screen sharing service (started with LD_LIBRARY_PATH): KWin" "KWin with a library folder that others can write to"
     ;;
 names)
+    # Without it the look isn't complete, and this desktop has none.
+    pipewire > "$R/log/pipewire.log" 2>&1 &
     in_order "no name is held"
     while read -r name what; do
         LOOK=$R/log/look.gnome.log
@@ -130,6 +132,9 @@ started_with)
     kill "$(pgrep -f -- '^/usr/libexec/xdg-desktop-portal$')"; sleep 1
     LD_PRELOAD=$(ls /usr/lib/*/libz.so.1 | head -1) bash "$R/portal.sh" & sleep 1
     in_order "the portal with a library of root's"
+    grep -q "for the log: desktop portal was started with LD_PRELOAD" "$LOOK" ||
+        bad "the log says so"
+    ok "the log says so"
     stop wireplumber
     SPA_PLUGIN_DIR=$HOME/spa:$(ls -d /usr/lib/*/spa-0.2) wireplumber > "$R/log/wireplumber2.log" 2>&1 & sleep 2
     finds "$with SPA_PLUGIN_DIR): PipeWire's session manager" "WirePlumber with plugins of the member's"

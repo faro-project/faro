@@ -33,7 +33,7 @@ async fn main() -> Result<(), String> {
         _ => return Err(USAGE.into()),
     };
     let uid: u32 = uid.parse().map_err(|_| USAGE)?;
-    let (mut last, mut looks) = (String::new(), 0u32);
+    let (mut last, mut looks) = (Default::default(), 0u32);
     loop {
         let began = std::time::Instant::now();
         let l = look(uid, Role::of(&kind)).await;
@@ -46,9 +46,11 @@ async fn main() -> Result<(), String> {
             (false, true) => found.join(" | "),
             (false, false) => format!("{} | not all known", found.join(" | ")),
         };
-        if what != last {
-            println!("look {looks} ({took} ms): {what}");
-            last = what;
+        let now = (what, l.notes);
+        if now != last {
+            now.1.iter().for_each(|n| println!("for the log: {n}"));
+            println!("look {looks} ({took} ms): {}", now.0);
+            last = now;
         }
         tokio::time::sleep(Duration::from_secs(1)).await;
     }

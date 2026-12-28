@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use common::dbus::Bus;
 use common::pw::Daemon;
-use faro_platform_linux::session_programs::{connect_as, look_at, Finding, Look, Role};
+use faro_platform_linux::session_programs::{connect_as, look_at, Finding, Look, Note, Role};
 
 fn me() -> u32 {
     // SAFETY: no preconditions.
@@ -22,8 +22,15 @@ fn me() -> u32 {
 
 fn in_order() -> Look {
     Look {
-        found: vec![],
         complete: true,
+        ..Look::default()
+    }
+}
+
+fn not_known(roles: &[Role]) -> Look {
+    Look {
+        notes: roles.iter().copied().map(Note::NotKnown).collect(),
+        ..Look::default()
     }
 }
 
@@ -59,7 +66,7 @@ async fn a_program_that_holds_a_name_of_the_system_s() {
             conn.request_name(*name).await.unwrap();
             let want = Look {
                 found: vec![Finding::NotTheSystems(role)],
-                complete: true,
+                ..in_order()
             };
             assert_eq!(look().await, want, "{name}");
             // Another desktop's names are not looked at.
@@ -70,22 +77,47 @@ async fn a_program_that_holds_a_name_of_the_system_s() {
     assert_eq!(look().await, in_order());
 }
 
+/// The system's bus, started with a configuration of the member's that
+/// refuses to say who holds a name.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bus_that_refuses_to_say_who_holds_a_name() {
+    for method in ["GetConnectionUnixProcessID", "GetNameOwner"] {
+        let rule = format!(
+            r#"<deny send_destination="org.freedesktop.DBus" send_interface="org.freedesktop.DBus" send_member="{method}"/>"#
+        );
+        let Some(bus) = Bus::start_ruled(&rule) else {
+            return;
+        };
+        let conn = zbus::connection::Builder::address(bus.address.as_str())
+            .unwrap()
+            .build()
+            .await
+            .unwrap();
+        conn.request_name("org.kde.KWin").await.unwrap();
+        let look = look_at(&runtime(&bus), me(), &[Role::Bus, Role::Kwin]).await;
+        let want = Look {
+            found: vec![Finding::BusRefuses],
+            ..not_known(&[Role::Bus])
+        };
+        assert_eq!(look, want, "{method}");
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn sockets_that_somebody_else_answers() {
     let dir = tempfile::tempdir().unwrap();
     let roles = [Role::Bus, Role::PipeWire];
-    // No desktop.
-    assert_eq!(look_at(dir.path(), me(), &roles).await, in_order());
+    // Not there: that isn't known.
+    assert_eq!(look_at(dir.path(), me(), &roles).await, not_known(&roles));
 
-    // Nobody accepts: that isn't known.
+    // Nobody accepts: nor is that.
     let listeners = ["bus", "pipewire-0"].map(|n| UnixListener::bind(dir.path().join(n)).unwrap());
-    let not_known = Look::default();
-    assert_eq!(look_at(dir.path(), me(), &roles).await, not_known);
+    assert_eq!(look_at(dir.path(), me(), &roles).await, not_known(&roles));
 
     // This program does, and keeps the connection or closes it.
     let another = Look {
         found: roles.map(Finding::NotTheSystems).to_vec(),
-        complete: true,
+        ..in_order()
     };
     let (keep, closes) = (Vec::new(), std::sync::atomic::AtomicBool::new(false));
     let shared = std::sync::Arc::new((std::sync::Mutex::new(keep), closes));
@@ -113,7 +145,7 @@ async fn the_system_s_pipewire() {
     assert_eq!(look().await, in_order());
     // Stopped, it accepts nothing.
     daemon.signal(libc::SIGSTOP);
-    assert_eq!(look().await, Look::default());
+    assert_eq!(look().await, not_known(&[Role::PipeWire]));
     daemon.signal(libc::SIGCONT);
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert_eq!(look().await, in_order());
