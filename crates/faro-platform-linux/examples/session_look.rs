@@ -3,7 +3,7 @@
 //! second. Prints each time it changes. Run as root.
 //!
 //! ```text
-//! sudo target/debug/examples/session_look UID gnome|kde|x11
+//! sudo target/debug/examples/session_look UID gnome|kde|sway|x11
 //! sudo target/debug/examples/session_look context
 //! ```
 //!
@@ -18,7 +18,7 @@ async fn main() -> Result<(), String> {
     use faro_platform_linux::tamper;
     use std::time::Duration;
 
-    const USAGE: &str = "usage: session_look UID gnome|kde|x11, or session_look context";
+    const USAGE: &str = "usage: session_look UID gnome|kde|sway|x11, or session_look context";
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let kind = |t, d| SessionKind::from_vars(Some(t), Some(d)).ok_or("no such session");
@@ -29,6 +29,7 @@ async fn main() -> Result<(), String> {
         }
         [uid, "gnome"] => (uid, kind("wayland", "GNOME")?),
         [uid, "kde"] => (uid, kind("wayland", "KDE")?),
+        [uid, "sway"] => (uid, kind("wayland", "sway")?),
         [uid, "x11"] => (uid, kind("x11", "XFCE")?),
         _ => return Err(USAGE.into()),
     };

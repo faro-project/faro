@@ -40,6 +40,8 @@
 //!   member can write, or use another PipeWire ([`VARIABLES`]). Values that
 //!   lead only to root's files are logged and not reported: graphics drivers
 //!   and some distributions set them.
+//! * **sway** has no name on the bus. Every one of the account's that runs
+//!   the system's file is looked at, as is PipeWire's session manager.
 //! * **The extension.** GNOME Shell says where it loaded Faro's extension
 //!   from. A copy in the member's own directory wins over the package's.
 //!
@@ -79,6 +81,10 @@ pub enum Role {
     KdePortal,
     GnomeShell,
     Kwin,
+    /// sway. It has no name on the bus; the service has looked at who listens
+    /// on the session's display before it started the agent
+    /// ([`crate::session_display`]).
+    Sway,
     PipeWire,
     /// What links PipeWire's streams.
     SessionManager,
@@ -118,6 +124,7 @@ impl Role {
             ],
             Role::GnomeShell => GNOME_SHELL,
             Role::Kwin => KWIN,
+            Role::Sway => &["/usr/bin/sway"],
             Role::PipeWire => &["/usr/bin/pipewire"],
             // The second is what Ubuntu 22.04 has.
             Role::SessionManager => &["/usr/bin/wireplumber", "/usr/bin/pipewire-media-session"],
@@ -132,7 +139,7 @@ impl Role {
             Role::KdePortal => &["org.freedesktop.impl.portal.desktop.kde"],
             Role::GnomeShell => &[crate::gnome::SHELL_NAME, crate::gnome::BUS_NAME],
             Role::Kwin => &[crate::kde::proto::BUS_NAME],
-            Role::Bus | Role::PipeWire | Role::SessionManager => &[],
+            Role::Bus | Role::Sway | Role::PipeWire | Role::SessionManager => &[],
         }
     }
 
@@ -145,6 +152,7 @@ impl Role {
             Role::KdePortal => "KDE's desktop portal",
             Role::GnomeShell => "GNOME Shell",
             Role::Kwin => "KWin",
+            Role::Sway => "sway",
             Role::PipeWire => "PipeWire",
             Role::SessionManager => "PipeWire's session manager",
         }
@@ -177,6 +185,8 @@ impl Role {
             (SessionType::Wayland, Desktop::Kde) => {
                 &[Bus, Portal, KdePortal, Kwin, PipeWire, SessionManager]
             }
+            // Its screens are read from it alone.
+            (SessionType::Wayland, Desktop::Sway) => &[Bus, Sway],
             // Other desktops have programs of their own under some of these
             // names (Budgie and elementary take GNOME Shell's), and what is
             // read there doesn't come through them.
@@ -482,6 +492,20 @@ mod imp {
                     Err(e) => not_known(About::Program(Role::PipeWire), &e.to_string()),
                 },
                 Err(e) => not_known(About::Program(Role::PipeWire), &e.to_string()),
+            }
+        }
+        if roles.contains(&Role::Sway) {
+            // Any of the account's that runs the system's file. One of the
+            // member's own making isn't the session's: that was looked at when
+            // the agent was started, and a sway may run in a sway's window.
+            for pid in procfs::all_pids() {
+                let its = procfs::status(pid).is_some_and(|s| s.uids[0] == uid)
+                    && runs_a_file_of(pid, Role::Sway)
+                    && procfs::installed_program(pid)
+                        .is_ok_and(|p| p.is_some_and(|p| others_can_change(&p).is_none()));
+                if its {
+                    programs.push((Role::Sway, pid));
+                }
             }
         }
         if roles.contains(&Role::SessionManager) {
@@ -857,7 +881,9 @@ mod tests {
         for d in ["KDE", "Budgie:GNOME", "XFCE"] {
             assert_eq!(of("x11", d), [Role::Bus], "{d}");
         }
-        assert_eq!(of("wayland", "sway"), [Role::Bus]);
+        assert_eq!(of("wayland", "sway"), [Role::Bus, Role::Sway]);
+        // Best effort, whatever they are.
+        assert_eq!(of("wayland", "Hyprland"), [Role::Bus]);
     }
 
     #[test]
@@ -870,6 +896,7 @@ mod tests {
             KdePortal,
             GnomeShell,
             Kwin,
+            Sway,
             PipeWire,
             SessionManager,
         ] {
