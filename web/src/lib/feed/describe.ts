@@ -663,6 +663,19 @@ export function describeTamper(s: TamperSignal, platform?: Platform): string {
 		case 'agent_killed_repeatedly':
 			return `Faro was stopped ${s.count} times in ${duration(s.window_secs * 1000)}.`;
 		case 'integrity_failure':
+			// Linux: the programs a session is seen through (docs/LINUX.md §5.4).
+			{
+				const [, how, what] = /^screen sharing service \((.+?)\): (.+)$/.exec(s.component) ?? [];
+				const so = 'so what Faro sees of the screen may not be what is on it';
+				if (how === "not the system's")
+					return `Another program took the place of ${what} on this computer, ${so}.`;
+				if (how === 'being debugged')
+					return `Another program could change ${what} while it ran on this computer, ${so}.`;
+				if (how?.startsWith('started with '))
+					return `${what[0].toUpperCase()}${what.slice(1)} was ${how}, which can put other code into it, ${so}.`;
+			}
+			if (s.component === "GNOME Shell extension (not Faro's copy)")
+				return "GNOME runs a changed copy of Faro's extension, so the app in front may not be the one Faro is told.";
 			return `A part of Faro was changed or damaged (${s.component}).`;
 		case 'clock_manipulation':
 			return "The computer's clock was changed.";

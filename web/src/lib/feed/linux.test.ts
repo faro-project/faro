@@ -213,3 +213,25 @@ test('the kind of session is named beside the account', () => {
 		{ account: 'sam', kinds: ['X11'] }
 	]);
 });
+
+test('a program in the place of the desktop’s own is named', () => {
+	const says = (component: string) =>
+		describeBody(tamper({ signal: 'integrity_failure', component }))[0];
+	const program = (how: string, what: string) => says(`screen sharing service (${how}): ${what}`);
+	assert.match(
+		program("not the system's", 'PipeWire'),
+		/^Another program took the place of PipeWire on this computer, so what Faro sees/
+	);
+	assert.match(
+		program('started with LD_PRELOAD', 'desktop portal'),
+		/^Desktop portal was started with LD_PRELOAD, which can put other code into it/
+	);
+	assert.match(program('being debugged', 'GNOME Shell'), /could change GNOME Shell while it ran/);
+	assert.match(says("GNOME Shell extension (not Faro's copy)"), /changed copy of Faro's extension/);
+	// Faro's own parts, and a component this page doesn't know.
+	assert.equal(
+		says('agent (being debugged)'),
+		'A part of Faro was changed or damaged (agent (being debugged)).'
+	);
+	assert.match(says('screen sharing service (new)'), /A part of Faro was changed/);
+});
