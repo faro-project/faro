@@ -59,6 +59,14 @@ finds() {
     done
     bad "$2"
 }
+# logs FROM TEXT WHAT: a look after line FROM has this for the log.
+logs() {
+    for _ in $(seq 50); do
+        tail -n +$(($1 + 1)) "$LOOK" | grep -qF -- "for the log: $2" && { ok "$3"; return; }
+        sleep 0.2
+    done
+    bad "$3"
+}
 in_order() { finds "in order" "$1"; }
 # in the background, until `ready`
 hold() {
@@ -84,7 +92,17 @@ as_it_is() {
 }
 
 case $2 in
-gnome) as_it_is "GNOME" ;;
+gnome)
+    as_it_is "GNOME"
+    # The bus answers and the shell doesn't: the log names the right one.
+    from=$(wc -l < "$LOOK")
+    kill -STOP "$SHELL_PID"
+    finds "not known" "a GNOME Shell that doesn't answer"
+    kill -CONT "$SHELL_PID"
+    logs "$from" "Faro's extension in GNOME Shell couldn't be looked at" "the log says that it was the shell"
+    tail -n +$((from + 1)) "$LOOK" | grep -q "for the log: D-Bus" && bad "and not the bus"
+    in_order "GNOME Shell as it was"
+    ;;
 kde)
     as_it_is "KDE"
     # That its portal was looked at.
@@ -132,9 +150,7 @@ started_with)
     kill "$(pgrep -f -- '^/usr/libexec/xdg-desktop-portal$')"; sleep 1
     LD_PRELOAD=$(ls /usr/lib/*/libz.so.1 | head -1) bash "$R/portal.sh" & sleep 1
     in_order "the portal with a library of root's"
-    grep -q "for the log: desktop portal was started with LD_PRELOAD" "$LOOK" ||
-        bad "the log says so"
-    ok "the log says so"
+    logs 0 "desktop portal was started with LD_PRELOAD" "the log says so"
     stop wireplumber
     SPA_PLUGIN_DIR=$HOME/spa:$(ls -d /usr/lib/*/spa-0.2) wireplumber > "$R/log/wireplumber2.log" 2>&1 & sleep 2
     finds "$with SPA_PLUGIN_DIR): PipeWire's session manager" "WirePlumber with plugins of the member's"

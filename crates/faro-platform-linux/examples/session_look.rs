@@ -40,7 +40,7 @@ async fn main() -> Result<(), String> {
         looks += 1;
         let took = began.elapsed().as_millis();
         let found: Vec<String> = l.found.iter().map(|f| f.component()).collect();
-        let what = match (found.is_empty(), l.complete) {
+        let what = match (found.is_empty(), l.unknown.is_empty()) {
             (true, true) => "in order".to_owned(),
             (true, false) => "not known".to_owned(),
             (false, true) => found.join(" | "),

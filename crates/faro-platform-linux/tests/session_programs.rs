@@ -13,7 +13,9 @@ use std::time::Duration;
 
 use common::dbus::Bus;
 use common::pw::Daemon;
-use faro_platform_linux::session_programs::{connect_as, look_at, Finding, Look, Note, Role};
+use faro_platform_linux::session_programs::{
+    connect_as, look_at, About, Finding, Look, Note, Role,
+};
 
 fn me() -> u32 {
     // SAFETY: no preconditions.
@@ -21,15 +23,14 @@ fn me() -> u32 {
 }
 
 fn in_order() -> Look {
-    Look {
-        complete: true,
-        ..Look::default()
-    }
+    Look::default()
 }
 
 fn not_known(roles: &[Role]) -> Look {
+    let programs = || roles.iter().copied().map(About::Program);
     Look {
-        notes: roles.iter().copied().map(Note::NotKnown).collect(),
+        notes: programs().map(Note::NotKnown).collect(),
+        unknown: programs().collect(),
         ..Look::default()
     }
 }
@@ -94,9 +95,16 @@ async fn a_bus_that_refuses_to_say_who_holds_a_name() {
             .await
             .unwrap();
         conn.request_name("org.kde.KWin").await.unwrap();
-        let look = look_at(&runtime(&bus), me(), &[Role::Bus, Role::Kwin]).await;
+        // Of a name that nobody has, only one of them is refused.
+        let roles = [Role::Bus, Role::Kwin, Role::Portal];
+        let look = look_at(&runtime(&bus), me(), &roles).await;
+        let unknown = match method {
+            "GetNameOwner" => &roles[..],
+            _ => &roles[..2],
+        };
         let want = Look {
             found: vec![Finding::BusRefuses],
+            unknown: unknown.iter().copied().map(About::Program).collect(),
             ..not_known(&[Role::Bus])
         };
         assert_eq!(look, want, "{method}");
@@ -134,6 +142,32 @@ async fn sockets_that_somebody_else_answers() {
     assert_eq!(look_at(dir.path(), me(), &roles).await, another);
     shared.1.store(true, std::sync::atomic::Ordering::SeqCst);
     assert_eq!(look_at(dir.path(), me(), &roles).await, another);
+}
+
+/// One program that can't be asked says nothing of the others.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_is_not_known_is_only_what_was_not_said() {
+    let desktop = [
+        Role::Bus,
+        Role::Portal,
+        Role::GnomeShell,
+        Role::PipeWire,
+        Role::SessionManager,
+    ];
+    let Some(bus) = Bus::start() else { return };
+    let look = look_at(&runtime(&bus), me(), &desktop).await;
+    assert_eq!(look, not_known(&[Role::PipeWire]));
+
+    // No bus: one cause for the log, and nothing is known that it would say.
+    let nothing = tempfile::tempdir().unwrap();
+    let look = look_at(nothing.path(), me(), &desktop).await;
+    let mut want = not_known(&[Role::Bus, Role::PipeWire]);
+    want.unknown.extend([
+        About::Program(Role::Portal),
+        About::Program(Role::GnomeShell),
+        About::Extension,
+    ]);
+    assert_eq!(look, want);
 }
 
 #[tokio::test(flavor = "multi_thread")]

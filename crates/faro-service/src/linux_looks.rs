@@ -13,7 +13,8 @@
 //!   desktop that is closing down can look wrong for a moment.
 //! * **It is armed again when it is over,** so the same thing next week is
 //!   reported again. A look that couldn't see it is not its end, nor is an
-//!   agent that is being started again; the end of the login is.
+//!   agent that is being started again; the end of the login is, also when
+//!   the next login was there before the next look.
 //! * **Nothing is lost while the service isn't ready:** it is offered until
 //!   the core takes it, as is what happened once ([`Reports::once`]), also
 //!   when it is over by then or the account has logged out.
@@ -25,7 +26,7 @@
 use crate::linux;
 use faro_platform_linux::desktop::SessionKind;
 use faro_platform_linux::logind::LogindSession;
-use faro_platform_linux::session_programs::{self, Note, Role};
+use faro_platform_linux::session_programs::{self, About, Note, Role};
 use faro_platform_linux::tamper::{self, By, Edge, Observation, Remote};
 use faro_platform_linux::{integrity, launch};
 use faro_proto::body::TamperSignal;
@@ -48,6 +49,17 @@ pub enum Subject {
     Account(u32),
 }
 
+/// What a component is about: what has to be seen to say that it is over.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Of {
+    /// Any of Faro's files, or its unit.
+    Files,
+    Session(About),
+}
+
+/// The sessions on a display of each account: their ids.
+pub type Logins = BTreeMap<u32, BTreeSet<String>>;
+
 /// What one look at one [`Subject`] found.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Found {
@@ -55,20 +67,20 @@ pub struct Found {
     /// The name to report it for (§3.6).
     pub account: Option<String>,
     /// The `integrity_failure` components.
-    pub components: BTreeSet<String>,
+    pub components: BTreeMap<String, Of>,
     /// For the log only.
     pub notes: BTreeSet<Note>,
-    /// Everything could be seen: what isn't in `components` is in order.
-    pub complete: bool,
+    /// What couldn't be seen. Anything else that isn't in `components` is
+    /// in order.
+    pub unknown: BTreeSet<Of>,
 }
 
 /// Everything one look found.
 #[derive(Debug)]
 pub struct Looked {
     pub found: Vec<Found>,
-    /// The accounts with a session on a display, agent or none. `None`:
-    /// not known.
-    pub logged_in: Option<BTreeSet<u32>>,
+    /// With an agent or none. `None`: not known.
+    pub logged_in: Option<Logins>,
     /// Only in the minute's look, not in the second one.
     pub context: Option<Observation>,
 }
@@ -76,6 +88,7 @@ pub struct Looked {
 /// One thing that is wrong and stays so.
 #[derive(Debug)]
 struct Standing {
+    of: Of,
     account: Option<String>,
     looks: u32,
     taken: bool,
@@ -88,6 +101,7 @@ pub struct Reports {
     standing: BTreeMap<(Subject, String), Standing>,
     /// What the last look had for the log.
     noted: BTreeSet<(Subject, Note)>,
+    logins: Logins,
     context: tamper::Seen,
 }
 
@@ -113,9 +127,11 @@ impl Reports {
             tracing::info!(?subject, %note, "a look at a session's programs");
         }
         let subjects: BTreeSet<Subject> = looked.found.iter().map(|f| f.subject.clone()).collect();
+        let anew = self.new_logins(looked.logged_in.as_ref());
         self.over(|s, _, standing| match s {
+            Subject::Account(uid) if anew.contains(uid) => true,
             Subject::Account(uid) if !subjects.contains(s) => {
-                let here = |u: &BTreeSet<u32>| u.contains(uid);
+                let here = |l: &Logins| l.contains_key(uid);
                 // Only its agent is missing, perhaps for a moment. What was
                 // seen once is seen twice again when it is back.
                 let stays = looked.logged_in.as_ref().is_none_or(here) && standing.looks >= LOOKS;
@@ -124,12 +140,15 @@ impl Reports {
             _ => false,
         });
         for found in looked.found {
-            if found.complete {
-                self.over(|s, c, _| *s == found.subject && !found.components.contains(c));
-            }
-            for component in found.components {
+            self.over(|s, c, standing| {
+                *s == found.subject
+                    && !found.components.contains_key(c)
+                    && !found.unknown.contains(&standing.of)
+            });
+            for (component, of) in found.components {
                 let key = (found.subject.clone(), component);
                 let standing = self.standing.entry(key).or_insert_with(|| Standing {
+                    of,
                     account: found.account.clone(),
                     looks: 0,
                     taken: false,
@@ -154,6 +173,20 @@ impl Reports {
                 }
             }
         }
+    }
+
+    /// The accounts whose sessions have all ended since the last look, and
+    /// that are in another one by now.
+    fn new_logins(&mut self, now: Option<&Logins>) -> BTreeSet<u32> {
+        let Some(now) = now else {
+            return BTreeSet::new();
+        };
+        let before = std::mem::replace(&mut self.logins, now.clone());
+        before
+            .into_iter()
+            .filter(|(uid, ids)| now.get(uid).is_some_and(|n| n.is_disjoint(ids)))
+            .map(|(uid, _)| uid)
+            .collect()
     }
 
     /// What was wrong and `is_over`. It is still told if nobody has heard
@@ -207,7 +240,7 @@ pub async fn look(context: bool) -> Looked {
     }
     let unit = unit.ok();
     // Without systemd's answer a file only it knows of isn't seen.
-    let complete = unit.is_some();
+    let unknown: BTreeSet<Of> = unit.is_none().then_some(Of::Files).into_iter().collect();
     let files = tokio::task::spawn_blocking(move || {
         integrity::installed_files_tamper(packaged(), unit.as_ref())
     })
@@ -217,9 +250,9 @@ pub async fn look(context: bool) -> Looked {
         .map(|files| Found {
             subject: Subject::Files,
             account: None,
-            components: files.into_iter().collect(),
+            components: files.into_iter().map(|c| (c, Of::Files)).collect(),
             notes: BTreeSet::new(),
-            complete,
+            unknown: unknown.clone(),
         })
         .collect();
     let agents = linux::launched();
@@ -229,9 +262,13 @@ pub async fn look(context: bool) -> Looked {
         found.push(Found {
             subject: Subject::Account(uid),
             account: Some(account_name(uid)),
-            components: look.found.into_iter().map(|f| f.component()).collect(),
+            components: look
+                .found
+                .into_iter()
+                .map(|f| (f.component(), Of::Session(f.about())))
+                .collect(),
             notes: look.notes,
-            complete: look.complete,
+            unknown: look.unknown.into_iter().map(Of::Session).collect(),
         });
     }
     let sessions = linux::logind().and_then(|w| w.sessions());
@@ -241,7 +278,11 @@ pub async fn look(context: bool) -> Looked {
             .iter()
             .filter(on_a_display)
             .filter(|s| s.state != "closing");
-        open.map(|s| s.uid).collect()
+        let mut logins = Logins::new();
+        for s in open {
+            logins.entry(s.uid).or_default().insert(s.id.clone());
+        }
+        logins
     });
     let context = if context {
         Some(tamper::observe(sessions.as_deref()).await)
@@ -295,6 +336,8 @@ mod tests {
 
     type Taken = Vec<(String, Option<String>)>;
 
+    const A_PROGRAM: Of = Of::Session(About::Program(Role::Portal));
+
     fn found(subject: Subject, components: &[&str], complete: bool) -> Found {
         let account = match &subject {
             Subject::Files => None,
@@ -303,9 +346,12 @@ mod tests {
         Found {
             subject,
             account,
-            components: components.iter().map(|c| (*c).to_owned()).collect(),
+            components: components
+                .iter()
+                .map(|c| ((*c).to_owned(), A_PROGRAM))
+                .collect(),
             notes: BTreeSet::new(),
-            complete,
+            unknown: (!complete).then_some(A_PROGRAM).into_iter().collect(),
         }
     }
 
@@ -315,7 +361,7 @@ mod tests {
             self.looked(
                 Looked {
                     found,
-                    logged_in: Some(BTreeSet::new()),
+                    logged_in: Some(Logins::new()),
                     context: None,
                 },
                 |uid| format!("u{uid}"),
@@ -407,7 +453,7 @@ mod tests {
         for _ in 0..2 {
             let looked = Looked {
                 found: files(&["a"]),
-                logged_in: Some(BTreeSet::new()),
+                logged_in: Some(Logins::new()),
                 context: None,
             };
             r.looked(looked, |_| String::new());
@@ -426,7 +472,7 @@ mod tests {
         for look in [account(&["a"]), account(&["a", "b"]), files(&[])] {
             let looked = Looked {
                 found: look,
-                logged_in: Some(BTreeSet::new()),
+                logged_in: Some(Logins::new()),
                 context: None,
             };
             r.looked(looked, |_| String::new());
@@ -444,7 +490,7 @@ mod tests {
         let account = |c: &[&str]| vec![found(Subject::Account(1000), c, true)];
         assert_eq!(r.after(account(&["a"])), NONE);
         assert_eq!(r.after(account(&["a", "b"])).len(), 1);
-        for logged_in in [Some([1000].into()), None] {
+        for logged_in in [Some(login("2")), None] {
             let looked = Looked {
                 found: files(&[]),
                 logged_in,
@@ -456,6 +502,51 @@ mod tests {
         }
         assert_eq!(r.after(account(&["a", "b"])), NONE);
         assert_eq!(r.after(account(&["a", "b"])).len(), 1, "only b");
+    }
+
+    fn login(session: &str) -> Logins {
+        [(1000, [session.to_owned()].into())].into()
+    }
+
+    #[test]
+    fn a_login_between_two_looks_is_a_new_one() {
+        let mut r = Reports::default();
+        let mut after = |logged_in: Option<Logins>| {
+            let looked = Looked {
+                found: vec![found(Subject::Account(1000), &["a"], true)],
+                logged_in,
+                context: None,
+            };
+            r.looked(looked, |_| String::new());
+            r.taken().len()
+        };
+        assert_eq!(after(Some(login("2"))), 0);
+        assert_eq!(after(Some(login("2"))), 1);
+        // One more session, and the first one closed: still logged in.
+        let both = [(1000, ["2", "3"].map(str::to_owned).into())].into();
+        for same in [Some(both), None, Some(login("3")), Some(login("3"))] {
+            assert_eq!(after(same), 0);
+        }
+        assert_eq!(after(Some(login("4"))), 0);
+        assert_eq!(after(Some(login("4"))), 1);
+    }
+
+    #[test]
+    fn what_cannot_be_asked_does_not_keep_the_rest_standing() {
+        let mut r = Reports::default();
+        let mut after = |there: bool| {
+            let mut found = found(Subject::Account(1000), &[], true);
+            let extension = Of::Session(About::Extension);
+            found.unknown = [Of::Session(About::Program(Role::PipeWire)), extension].into();
+            if there {
+                found.components = [("portal".to_owned(), A_PROGRAM)].into();
+            }
+            r.after(vec![found]).len()
+        };
+        for _ in 0..2 {
+            assert_eq!([true, true, true].map(&mut after), [0, 1, 0]);
+            assert_eq!(after(false), 0);
+        }
     }
 
     #[test]
@@ -472,7 +563,7 @@ mod tests {
             "KWin was started with LD_PRELOAD and LD_AUDIT, which leads to root's files only";
         assert_eq!(look(std::slice::from_ref(&library)), [said]);
         assert_eq!(look(std::slice::from_ref(&library)), [""; 0]);
-        let both = [library.clone(), Note::NotKnown(Role::Bus)];
+        let both = [library.clone(), Note::NotKnown(About::Program(Role::Bus))];
         assert_eq!(look(&both), ["D-Bus couldn't be looked at"]);
         assert_eq!(look(&[]), [""; 0]);
         assert_eq!(look(&[library]), [said]);
@@ -488,7 +579,7 @@ mod tests {
         let see = |r: &mut Reports, now: &Observation| {
             let looked = Looked {
                 found: Vec::new(),
-                logged_in: Some(BTreeSet::new()),
+                logged_in: Some(Logins::new()),
                 context: Some(now.clone()),
             };
             r.looked(looked, |uid| format!("u{uid}"));

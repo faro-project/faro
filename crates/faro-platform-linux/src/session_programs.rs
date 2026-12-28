@@ -45,8 +45,10 @@
 //!
 //! The bus is the member's, so every wait has an end and what it sends has a
 //! limit. What couldn't be asked is not known, and is neither reported nor
-//! taken for an all-clear ([`Look::complete`]). That goes for a socket that
-//! isn't there, too: there is an agent in the session, so there is a desktop.
+//! taken for an all-clear, but only of what it is about ([`Look::unknown`]):
+//! a PipeWire that doesn't answer leaves the portal's answer as good as it
+//! was. That goes for a socket that isn't there, too: there is an agent in
+//! the session, so there is a desktop.
 //! It is noted for the log ([`Note`]), as is what is unusual but in order.
 //!
 //! # What it doesn't prove
@@ -198,7 +200,35 @@ pub enum Finding {
     BusRefuses,
 }
 
+/// What a [`Finding`] is about, and what a look may not get to see.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum About {
+    /// A program. The bus's own ([`Role::Bus`]) is also who holds the names.
+    Program(Role),
+    /// Where GNOME Shell loaded Faro's extension from.
+    Extension,
+}
+
+impl About {
+    fn words(self) -> &'static str {
+        match self {
+            About::Program(r) => r.words(),
+            About::Extension => "Faro's extension in GNOME Shell",
+        }
+    }
+}
+
 impl Finding {
+    pub fn about(self) -> About {
+        match self {
+            Finding::NotTheSystems(r) | Finding::StartedWith(r, _) | Finding::Debugged(r) => {
+                About::Program(r)
+            }
+            Finding::AnotherExtension => About::Extension,
+            Finding::BusRefuses => About::Program(Role::Bus),
+        }
+    }
+
     /// The `integrity_failure` component (LINUX.md §8.2).
     pub fn component(self) -> String {
         const WHAT: &str = "screen sharing service";
@@ -341,7 +371,7 @@ pub enum Note {
     /// Root's program of the right name, at a path that isn't in the table.
     Elsewhere(Role, PathBuf),
     /// It couldn't be looked at.
-    NotKnown(Role),
+    NotKnown(About),
 }
 
 impl fmt::Display for Note {
@@ -356,7 +386,7 @@ impl fmt::Display for Note {
             Note::Elsewhere(r, p) => {
                 write!(f, "{} is {p:?}, which isn't in Faro's table", r.words())
             }
-            Note::NotKnown(r) => write!(f, "{} couldn't be looked at", r.words()),
+            Note::NotKnown(a) => write!(f, "{} couldn't be looked at", a.words()),
         }
     }
 }
@@ -366,8 +396,10 @@ impl fmt::Display for Note {
 pub struct Look {
     pub found: Vec<Finding>,
     pub notes: BTreeSet<Note>,
-    /// Everything could be asked: what isn't in `found` is in order.
-    pub complete: bool,
+    /// What couldn't be asked. Anything else that isn't in `found` is in
+    /// order. `notes` has the cause: a bus that says nothing leaves
+    /// everything unknown that it would have said.
+    pub unknown: BTreeSet<About>,
 }
 
 #[cfg(target_os = "linux")]
@@ -375,7 +407,7 @@ pub use imp::{connect_as, look, look_at};
 
 #[cfg(target_os = "linux")]
 mod imp {
-    use super::{variables, Finding, Look, Note, Place, Role};
+    use super::{variables, About, Finding, Look, Note, Place, Role};
     use crate::gnome;
     use crate::integrity::others_can_change;
     use crate::{launch, netlink, procfs};
@@ -409,41 +441,47 @@ mod imp {
         let mut notes = BTreeSet::new();
         // Why may be the member's words, so only what is noted at the usual
         // level.
-        let mut not_known = |role: Role, why: &str| {
-            tracing::debug!(
-                uid,
-                role = role.words(),
-                ?why,
-                "a session program couldn't be looked at"
-            );
-            notes.insert(Note::NotKnown(role));
+        let mut not_known = |what: About, why: &str| {
+            let note = Note::NotKnown(what);
+            tracing::debug!(uid, %note, ?why, "a look at a session's programs");
+            notes.insert(note);
         };
+        // What the bus has to say, until it has.
+        let mut unsaid = BTreeSet::new();
         const NO_SOCKET: &str = "there is no socket";
         let mut programs = Vec::new();
         if roles.contains(&Role::Bus) {
+            unsaid.insert(About::Program(Role::Bus));
+            for role in roles.iter().filter(|r| !r.bus_names().is_empty()) {
+                unsaid.insert(About::Program(*role));
+            }
+            if roles.contains(&Role::GnomeShell) {
+                unsaid.insert(About::Extension);
+            }
             let asked = tokio::time::timeout(LIMIT, async {
                 let Some(bus) = connect_as(runtime, "bus", uid).map_err(|e| e.to_string())? else {
                     return Err(NO_SOCKET.to_owned());
                 };
-                ask(bus, uid, roles, &mut programs, &mut found).await
+                ask(bus, uid, roles, &mut programs, &mut found, &mut unsaid).await
             })
             .await;
             match asked {
-                Ok(Ok(())) => {}
+                Ok(Ok(None)) => {}
+                Ok(Ok(Some(why))) => not_known(About::Extension, &why),
                 // What it did say is looked at all the same.
-                Ok(Err(why)) => not_known(Role::Bus, &why),
-                Err(_) => not_known(Role::Bus, "no answer in time"),
+                Ok(Err(why)) => not_known(About::Program(Role::Bus), &why),
+                Err(_) => not_known(About::Program(Role::Bus), "no answer in time"),
             }
         }
         if roles.contains(&Role::PipeWire) {
             match connect_as(runtime, "pipewire-0", uid) {
-                Ok(None) => not_known(Role::PipeWire, NO_SOCKET),
+                Ok(None) => not_known(About::Program(Role::PipeWire), NO_SOCKET),
                 Ok(Some(socket)) => match holder(Role::PipeWire, &socket).await {
                     Ok(Some(pid)) => programs.push((Role::PipeWire, pid)),
                     Ok(None) => _ = found.insert(Finding::NotTheSystems(Role::PipeWire)),
-                    Err(e) => not_known(Role::PipeWire, &e.to_string()),
+                    Err(e) => not_known(About::Program(Role::PipeWire), &e.to_string()),
                 },
-                Err(e) => not_known(Role::PipeWire, &e.to_string()),
+                Err(e) => not_known(About::Program(Role::PipeWire), &e.to_string()),
             }
         }
         if roles.contains(&Role::SessionManager) {
@@ -460,28 +498,35 @@ mod imp {
         for (role, pid) in programs {
             inspect(role, pid, runtime, &mut found, &mut notes);
         }
+        let noted = notes.iter().filter_map(|n| match n {
+            Note::NotKnown(what) => Some(*what),
+            _ => None,
+        });
         Look {
             found: found.into_iter().collect(),
-            complete: !notes.iter().any(|n| matches!(n, Note::NotKnown(_))),
+            unknown: unsaid.into_iter().chain(noted).collect(),
             notes,
         }
     }
 
     /// Everything the session bus can say: `names` gets which process holds
-    /// each name.
+    /// each name, and `unsaid` loses what it did say. What it gives back is
+    /// why GNOME Shell didn't answer; an error is why the bus didn't.
     async fn ask(
         bus: UnixStream,
         uid: u32,
         roles: &[Role],
         names: &mut Vec<(Role, u32)>,
         found: &mut BTreeSet<Finding>,
-    ) -> Result<(), String> {
+        unsaid: &mut BTreeSet<About>,
+    ) -> Result<Option<String>, String> {
         match holder(Role::Bus, &bus).await.map_err(|e| e.to_string())? {
             Some(pid) => names.push((Role::Bus, pid)),
             None => {
                 found.insert(Finding::NotTheSystems(Role::Bus));
+                unsaid.remove(&About::Program(Role::Bus));
                 // Nothing it says is worth asking.
-                return Ok(());
+                return Ok(None);
             }
         }
         let bus = tokio::net::UnixStream::from_std(bus).map_err(|e| e.to_string())?;
@@ -493,8 +538,10 @@ mod imp {
                 .await?;
             let bus = zbus::fdo::DBusProxy::new(&conn).await?;
             // The first thing it didn't say; the rest is asked all the same.
-            let mut unsaid = None;
+            let mut refused = None;
+            let mut shell_silent = None;
             for &role in roles {
+                let mut said = true;
                 for &name in role.bus_names() {
                     let (owner, pid) = match who_holds(&bus, name).await {
                         Ok(Some(it)) => it,
@@ -503,7 +550,8 @@ mod imp {
                             if is_refusal(&e) {
                                 found.insert(Finding::BusRefuses);
                             }
-                            unsaid.get_or_insert(e.into());
+                            refused.get_or_insert(e.into());
+                            said = false;
                             continue;
                         }
                     };
@@ -512,12 +560,25 @@ mod imp {
                         match gnome::runs_another_copy(&conn, &owner).await {
                             Ok(false) => {}
                             Ok(true) => _ = found.insert(Finding::AnotherExtension),
-                            Err(e) => _ = unsaid.get_or_insert(zbus::Error::Failure(e)),
+                            Err(e) => shell_silent = Some(e),
                         }
                     }
                 }
+                if said && role != Role::Bus {
+                    unsaid.remove(&About::Program(role));
+                }
+                // Without the system's shell nothing runs it.
+                if said && role == Role::GnomeShell && shell_silent.is_none() {
+                    unsaid.remove(&About::Extension);
+                }
             }
-            unsaid.map_or(Ok(()), Err)
+            match refused {
+                Some(e) => Err(e),
+                None => {
+                    unsaid.remove(&About::Program(Role::Bus));
+                    Ok(shell_silent)
+                }
+            }
         })
         .await
         .map_err(|e| e.to_string())
@@ -623,7 +684,7 @@ mod imp {
             Err(e) if e.kind() == io::ErrorKind::NotFound => return,
             Err(e) => {
                 tracing::warn!(role = role.words(), error = %e, "can't see which file a session program runs");
-                notes.insert(Note::NotKnown(role));
+                notes.insert(Note::NotKnown(About::Program(role)));
                 return;
             }
         };
@@ -641,7 +702,7 @@ mod imp {
                     }
                     Err(e) => {
                         tracing::debug!(role = role.words(), error = %e, "can't read a session program's variables");
-                        noted.push(Note::NotKnown(role));
+                        noted.push(Note::NotKnown(About::Program(role)));
                     }
                 }
                 if procfs::tracer(pid).is_some() {
