@@ -227,6 +227,10 @@ test('a program in the place of the desktop’s own is named', () => {
 		/^Desktop portal was started with LD_PRELOAD, which can put other code into it/
 	);
 	assert.match(program('being debugged', 'GNOME Shell'), /could change GNOME Shell while it ran/);
+	assert.match(
+		program("won't say who provides it", 'D-Bus'),
+		/^D-Bus was set on this computer not to say which programs/
+	);
 	assert.match(says("GNOME Shell extension (not Faro's copy)"), /changed copy of Faro's extension/);
 	// Faro's own parts, and a component this page doesn't know.
 	assert.equal(

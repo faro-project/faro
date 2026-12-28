@@ -671,6 +671,8 @@ export function describeTamper(s: TamperSignal, platform?: Platform): string {
 					return `Another program took the place of ${what} on this computer, ${so}.`;
 				if (how === 'being debugged')
 					return `Another program could change ${what} while it ran on this computer, ${so}.`;
+				if (how === "won't say who provides it")
+					return `${what} was set on this computer not to say which programs Faro sees the screen through, ${so}.`;
 				if (how?.startsWith('started with '))
 					return `${what[0].toUpperCase()}${what.slice(1)} was ${how}, which can put other code into it, ${so}.`;
 			}
