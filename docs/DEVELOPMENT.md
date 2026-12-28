@@ -445,7 +445,9 @@ The scripts' own comments have the settings, the packages they need (Ubuntu 24.0
 
 `sudo crates/faro-platform-linux/rigs/test.sh` checks these last three in a few seconds: that an X11 rig works beside an X server on `:0`; that a file written in each of those places, and a line added to `/etc/passwd`, are not there afterwards; that the rig has no network interface but the loopback; that a second rig is refused; and that a killed one leaves no process. It doesn't look for changes in the places that are not the rig's own (`/dev`, `/var/log`, other homes).
 
-`sudo crates/faro-platform-linux/rigs/session-programs.sh [CASE…]` tries the service's look at the programs a session is seen through ([LINUX.md §5.4](LINUX.md)), about six minutes for all: nothing found on GNOME and KDE as they are, and then each thing a member can put in their place, `hold.py` being most of them. Build first: `cargo build -p faro-platform-linux --example session_look --example portal_probe` and `cargo test -p faro-platform-linux --test pipewire_stream --no-run`. On a computer of your own, `sudo target/debug/examples/session_look UID gnome|kde|x11` prints what the service would find, and changes nothing; `session_look context` says whether it takes the computer for a virtual machine, behind a VPN or used from elsewhere.
+`sudo crates/faro-platform-linux/rigs/session-programs.sh [CASE…]` tries the service's look at the programs a session is seen through ([LINUX.md §5.4](LINUX.md)), about eight minutes for all: nothing found on GNOME, KDE and sway as they are, and then each thing a member can put in their place, `hold.py` being most of them. Build first: `cargo build -p faro-platform-linux --example session_look --example portal_probe` and `cargo test -p faro-platform-linux --test pipewire_stream --no-run`. On a computer of your own, `sudo target/debug/examples/session_look UID gnome|kde|sway|x11` prints what the service would find, and changes nothing; `session_look context` says whether it takes the computer for a virtual machine, behind a VPN or used from elsewhere.
+
+`sudo crates/faro-platform-linux/rigs/sway.sh [PART…]` tries the backend for sway and other Wayland desktops ([LINUX.md §6.4](LINUX.md)) on a real sway and labwc that draw to memory, about four minutes for all: two screens with their colours in the right corners, turned in all eight ways, off, plugged in and unplugged; the app in front; a sway of the member's own, which must not be believed; a locked screen; and `portal`, the same through `xdg-desktop-portal-wlr`. `BROWSER` names a browser's command for the part `browser`. Build first: `cargo build -p faro-platform-linux --examples`. On such a desktop of your own, `cargo run -p faro-platform-linux --example wlroots_probe` shows what the agent would see, and never writes a picture anywhere.
 
 `sudo crates/faro-platform-linux/rigs/app-names.sh [xvfb|kwin|gnome]` opens a few programs in each desktop and checks what Faro calls them, and that it names nothing behind a lock ([LINUX.md §7.1](LINUX.md)); one to two minutes each, as `ubuntu` unless `RIG_USER` says otherwise. Build first: `cargo build -p faro-platform-linux --examples`.
 
@@ -485,12 +487,14 @@ The user must be able to read what `cargo` built (a checkout in a home that othe
 - an agent that can't be started is reported to the ally as `unmonitored_user_session` after 90 seconds;
 - the ally's report and `faro-service status` name the kind of session ("GNOME on Wayland");
 - on GNOME, Faro's extension is switched off and on, and off again to be on at the next login: the ally is told of each, and of nothing else. On X11 the same with one monitor more than is captured (`xrandr --setmonitor`), which then goes away;
-- on X11, KWin and GNOME, where there is a Chromium (`FARO_TEST_CHROMIUM`, or one of the usual places), it opens a page on a site of the test's domain list, and the ally decrypts the flag: medium, with the app, the title and the reduced address;
+- on sway, one of two screens is switched off and then unplugged, and nobody is told of anything;
+- on X11, KWin, GNOME and sway, where there is a Chromium (`FARO_TEST_CHROMIUM`, or one of the usual places), it opens a page on a site of the test's domain list, and the ally decrypts the flag: medium, with the app, the title and the reduced address;
 - logging out ends the agent, and nothing is reported for two minutes after. This is done twice, with a login in between that shares GNOME's screen with no dialog. The first time logind drops the session and the desktop ends at the same moment; the second time the desktop is gone 15 seconds before logind says so. Each time the test sees that the X server or compositor, the portal, PipeWire and the session bus have really ended.
 
 ```sh
-sudo crates/faro-service/tests/linux_session.sh            # x11, kwin, gnome and hyprland, up to fifteen minutes each
+sudo crates/faro-service/tests/linux_session.sh            # all but false_lock, up to fifteen minutes each
 sudo crates/faro-service/tests/linux_session.sh gnome      # one of them
+sudo crates/faro-service/tests/linux_session.sh sway_console # sway started from a text console, a shorter test
 sudo crates/faro-service/tests/linux_session.sh hyprland   # a desktop Faro can't capture, then an X11 one
 sudo crates/faro-service/tests/linux_session.sh false_lock # X11, a member who works behind a false lock: 15 to 20 minutes
 ```
@@ -507,7 +511,7 @@ The logs, which the rig writes as root, are then handed to the owner of the buil
 
 `cargo test` lists these tests as ignored; run by themselves they refuse to start.
 
-**The desktop that can't be captured** is Weston, which the stand-in for logind calls Hyprland. The ally must get one `unsupported_desktop` and nothing for the captures that go on failing. Then the account logs in to an X11 desktop, which ends it, and the report names both.
+**The desktop that can't be captured** is Weston, which the stand-in for logind calls Hyprland. The agent finds no way to capture in it, and no portal. The ally must get one `unsupported_desktop` and nothing for the captures that go on failing. Then the account logs in to an X11 desktop, which ends it, and the report names both.
 
 **How the X server passes.** The service starts an agent only on the system's own `Xorg` for a session at a seat, never on an `Xvfb`, which a member could point it at ([LINUX.md §5.2](LINUX.md)). The rig installs a copy of Xvfb, as root's file, under the name `/usr/lib/faro-rig/Xorg`. Only root can do that, and root could replace the service itself, so nothing in the shipped programs has a switch for the test.
 

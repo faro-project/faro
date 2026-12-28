@@ -184,16 +184,16 @@ trait TamperSignals   { fn poll(&self) -> Vec<TamperSignal>; }
 
 *Status (Windows, `0.1.0-beta.1`): implemented for x64 only (arm64 later), on Windows 10 22H2 (build 19045) and Windows 11. Capture is DXGI Desktop Duplication, with GDI as the fallback (for example in some Remote Desktop sessions and VMs). Browser addresses come from UI Automation in Edge, Chrome, Brave, Firefox, LibreWolf, Waterfox, Zen and Floorp, since the browser extension isn't built yet. The service is a LocalSystem service (`FaroService`) that starts automatically and restarts 10 s after a failure, whether it crashed or stopped with an error. Standard users can't stop, change or delete it. State lives in `%ProgramData%\Faro`, which only SYSTEM and Administrators can access. The MSI is per-machine and built with WiX 5.0.2. No Windows release is published yet, because the signing provider (SignPath Foundation or Azure Trusted Signing) isn't chosen.*
 
-#### Linux (Ubuntu 22.04+, supported Fedora releases, Arch; GNOME and KDE on Wayland, X11; wlroots later): planned
+#### Linux (Ubuntu 22.04+, supported Fedora releases, Arch; GNOME and KDE on Wayland, X11; sway and others best effort): planned
 
 *Status: not built. The service can list logind sessions (`crates/faro-service/src/source/sessions.rs`), but there is no Linux platform crate, and the agent refuses to run on Linux ([STATUS.md](STATUS.md)). The design, with the questions still open and the spikes on real desktops, is [LINUX.md](LINUX.md); the table is its short form.*
 
 | Concern | Approach (LINUX.md, signed off 2026-12-12) |
 |---|---|
-| Capture | X11: `xcb` + MIT-SHM. GNOME: the **xdg-desktop-portal ScreenCast** with `persist_mode=2` and a restore token, so the member consents once; losing it is `wayland_token_lost` (LINUX.md §6.5). KDE: KWin's `ScreenShot2` for programs its desktop file names, the portal as fallback. wlroots (later): `ext-image-copy-capture-v1` or `wlr-screencopy`. |
+| Capture | X11: `xcb` + MIT-SHM. GNOME: the **xdg-desktop-portal ScreenCast** with `persist_mode=2` and a restore token, so the member consents once; losing it is `wayland_token_lost` (LINUX.md §6.5). KDE: KWin's `ScreenShot2` for programs its desktop file names, the portal as fallback. sway and other Wayland desktops, best effort: `ext-image-copy-capture-v1` or `wlr-screencopy`, else the portal. |
 | ⚠ Risk | Every desktop differs, and part of the capture path (the portal, PipeWire, the X server's clients) runs as the member, who can interfere with it without root (LINUX.md §5.4, §16). |
 | Service | A systemd system unit. **The service starts an agent in every graphical logind session itself** and accepts only the processes it started, in place of a code signature (LINUX.md §5); not a systemd user unit, which the user controls. |
-| Active window | X11 `_NET_ACTIVE_WINDOW`. GNOME: a Faro GNOME Shell extension. KDE: a KWin script. wlroots: `wlr-foreign-toplevel-management`. Browser addresses through AT-SPI. |
+| Active window | X11 `_NET_ACTIVE_WINDOW`. GNOME: a Faro GNOME Shell extension. KDE: a KWin script. sway and others: `wlr-foreign-toplevel-management`, and the process from sway itself. Browser addresses through AT-SPI. |
 | Distribution | `.deb`, `.rpm` and Arch packages, updated through Faro's own signed path from the instance's mirror, with no apt, dnf or pacman repository (LINUX.md §12, §13). |
 
 ### 3.4 Capture scheduling
