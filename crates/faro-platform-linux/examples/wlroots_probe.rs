@@ -23,7 +23,8 @@
 //! ```
 //!
 //! What to try: sway on a real computer; screens at mixed scales, one on its
-//! side, one switched off (`swaymsg output NAME power off`), one plugged in or
+//! side, one switched off (`swaymsg output NAME power off`) and on again with
+//! nothing moving on it, which must bring its picture back; one plugged in or
 //! out; a locked screen (`swaylock`), which logind mostly isn't told of;
 //! Hyprland, COSMIC, niri and river, where nobody has run this yet: which way
 //! it takes is in the log (`RUST_LOG`-like: always on here), and where that is
