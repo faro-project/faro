@@ -2,7 +2,7 @@
 # Brings up a desktop with no screen as an ORDINARY USER, runs a command in
 # it, and stops everything again.
 #
-#   sudo rig.sh xvfb|kwin|gnome COMMAND [ARGS...]
+#   sudo rig.sh xvfb|kwin|gnome|sway|labwc COMMAND [ARGS...]
 #   e.g.  sudo RIG_FILES=/path/try.sh rig.sh gnome bash /tmp/faro-rig/try.sh
 #
 # An ordinary user matters: root may read every /proc/PID/exe, a member may
@@ -12,6 +12,9 @@
 #   xvfb    an X server with openbox as the window manager
 #   kwin    KDE's compositor (Wayland), without the rest of Plasma
 #   gnome   GNOME Shell (Wayland) with its portal, PipeWire and WirePlumber
+#   sway    sway (Wayland, wlroots)
+#   labwc   labwc: another wlroots compositor, which has no way to say which
+#           process a window belongs to
 #
 # Needs (Ubuntu 24.04): util-linux dbus-daemon python3-gi python3-dbusmock
 # libglib2.0-bin; xvfb xauth openbox; kwin-wayland; gnome-shell
@@ -57,6 +60,16 @@
 #                   Plasma) the dialog opens and can't be answered
 #   KDE_XWAYLAND    1: Xwayland too (without a graphics card, as here, with -shm: it crashes else)
 #
+#   SWAY_OUTPUTS    sway and labwc: how many screens (default 2)
+#   SWAY_CONFIG     sway: lines for its configuration, e.g.
+#                   'output HEADLESS-1 mode 1280x720 transform 90'
+#   SWAY_XWAYLAND   sway: enable (default disable)
+#   SWAY_ENV        sway and labwc: VAR=VALUE words for it alone
+#   SWAY_PORTAL     sway, 1: PipeWire and the portal with wlroots' backend too,
+#                   which shares the first screen without a question
+#   SWAY_QUIET      sway and labwc, 1: the user's manager and the session bus
+#                   aren't told of the display, as sway by itself doesn't
+#
 # In the session, besides what session.sh says, in $R:
 #   act.py share|cancel|none|one|all [SECONDS]   answers GNOME's Share
 #                 Screen dialog; dump.py prints it; watch.py asks the
@@ -80,7 +93,7 @@ set -u
 RIGS=$(cd "$(dirname "$0")" && pwd)
 if [ "${1:-}" != --inside ]; then
     case ${1:-} in
-    xvfb | kwin | gnome) [ $# -gt 1 ] ;;
+    xvfb | kwin | gnome | sway | labwc) [ $# -gt 1 ] ;;
     *) false ;;
     esac || { sed -n '2,/^set -u/p' "$0" | grep '^#'; exit 2; }
     for v in ${RIG_PASS:-}; do
@@ -172,6 +185,8 @@ home=$(getent passwd "$RIG_USER" | cut -d: -f6)
     LOGNAME="$RIG_USER" SHELL=/bin/bash R="$R" RIG_PYTHON="$RIG_PYTHON" \
     RIG_SCREEN="${RIG_SCREEN:-}" GNOME_MONITORS="${GNOME_MONITORS:-1280x720}" \
     KWIN_ARGS="${KWIN_ARGS:---width 1280 --height 720 --output-count 2}" \
+    SWAY_OUTPUTS="${SWAY_OUTPUTS:-2}" SWAY_CONFIG="${SWAY_CONFIG:-}" SWAY_ENV="${SWAY_ENV:-}" \
+    SWAY_XWAYLAND="${SWAY_XWAYLAND:-disable}" SWAY_PORTAL="${SWAY_PORTAL:-}" SWAY_QUIET="${SWAY_QUIET:-}" \
     KWIN_ENV="${KWIN_ENV:-}" KWIN_HOME="${KWIN_HOME:-}" KDE_PORTAL="${KDE_PORTAL:-}" KDE_LOCK="${KDE_LOCK:-}" \
     KDE_XWAYLAND="${KDE_XWAYLAND:-}" KDE_NESTED="${KDE_NESTED:-}" KDE_WRAPPER="${KDE_WRAPPER:-}" \
     "${keep[@]}" bash "$RIGS/session.sh" "$desktop" "$@" )

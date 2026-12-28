@@ -5,7 +5,7 @@
 # desktop with it: when the command is done, or when it is told to
 # (SIGTERM), which is a logout.
 #
-#   session.sh xvfb|kwin|gnome|weston COMMAND [ARGS...]
+#   session.sh xvfb|kwin|gnome|sway|labwc|weston COMMAND [ARGS...]
 #
 # Like a real login it has its runtime directory at /run/user/<uid>, the
 # session bus at `bus` in it, and a user manager to ask for the display
@@ -149,6 +149,41 @@ gnome)
     bash "$R/portal.sh" & export PORTAL_PID=$!
     sleep 2
     publish LANG=C.UTF-8 WAYLAND_DISPLAY=wayland-0 XDG_CURRENT_DESKTOP=GNOME
+    ;;
+sway | labwc)
+    # wlroots compositors: their screens are pictures in memory, drawn without
+    # a graphics card. The compositor chooses the socket's name.
+    export XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=$desktop XDG_SESSION_DESKTOP=$desktop
+    export WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 WLR_RENDERER=pixman
+    export WLR_HEADLESS_OUTPUTS=${SWAY_OUTPUTS:-2}
+    if [ "$desktop" = sway ]; then
+        printf '%s\n' "xwayland ${SWAY_XWAYLAND:-disable}" "${SWAY_CONFIG:-}" > "$R/sway.conf"
+        env ${SWAY_ENV:-} sway --config "$R/sway.conf" > "$L/shell.log" 2>&1 &
+    else
+        mkdir -p "$R/labwc"
+        env ${SWAY_ENV:-} labwc --config-dir "$R/labwc" > "$L/shell.log" 2>&1 &
+    fi
+    export SHELL_PID=$!
+    for _ in $(seq 150); do
+        for s in "$XDG_RUNTIME_DIR"/wayland-[0-9]; do [ -S "$s" ] && break 2; done
+        kill -0 $SHELL_PID 2> /dev/null || die "$desktop stopped" shell
+        sleep 0.1
+    done
+    [ -S "$s" ] || die "no $desktop" shell
+    export WAYLAND_DISPLAY=${s##*/}
+    # Where swaymsg finds it.
+    export SWAYSOCK=$XDG_RUNTIME_DIR/sway-ipc.$(id -u).$SHELL_PID.sock
+    [ "${SWAY_QUIET:-0}" = 1 ] ||
+        publish LANG=C.UTF-8 "WAYLAND_DISPLAY=$WAYLAND_DISPLAY" "XDG_CURRENT_DESKTOP=$desktop"
+    if [ "${SWAY_PORTAL:-0}" = 1 ]; then
+        screen_share
+        # Which screen, without a question: the member's own setting.
+        printf '%s\n' '[screencast]' chooser_type=none output_name=HEADLESS-1 > "$R/xdpw.conf"
+        LD_PRELOAD=$R/xdpw-shm.so /usr/libexec/xdg-desktop-portal-wlr -l DEBUG -c "$R/xdpw.conf" > "$L/portal-wlr.log" 2>&1 &
+        sleep 1
+        bash "$R/portal.sh" & export PORTAL_PID=$!
+        sleep 2
+    fi
     ;;
 weston)
     # A Wayland desktop Faro has no way to capture. The one at logind gives it

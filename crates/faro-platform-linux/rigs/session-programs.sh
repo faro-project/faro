@@ -13,7 +13,7 @@
 # target/debug.
 set -u
 RIGS=$(cd "$(dirname "$0")" && pwd)
-CASES="gnome kde kwin_started_with names started_with own_programs own_extension producer"
+CASES="gnome kde kwin_started_with sway sway_started_with names started_with own_programs own_extension producer"
 
 if [ "${1:-}" != --inside ]; then
     [ "$(id -u)" = 0 ] || { echo "session-programs.sh: needs root" >&2; exit 1; }
@@ -24,11 +24,13 @@ if [ "${1:-}" != --inside ]; then
     export RIG_FILES="$RIGS/session-programs.sh ${RIG_FILES:-}"
     failed=()
     for c in ${@:-$CASES}; do
-        desktop=gnome kind=gnome more= kwin=
+        desktop=gnome kind=gnome more= kwin= sway=
         case $c in
         gnome | started_with | own_programs | producer) more=install_extension ;;
         kde) desktop=kwin kind=kde ;;
         kwin_started_with) desktop=kwin kind=kde kwin="LD_LIBRARY_PATH=/var/tmp" ;;
+        sway) desktop=sway kind=sway ;;
+        sway_started_with) desktop=sway kind=sway sway="LD_LIBRARY_PATH=/var/tmp" ;;
         # A desktop of neither kind has the names free.
         names) desktop=xvfb ;;
         own_extension) more='install_extension; own=$(getent passwd $RIG_USER | cut -d: -f6)/.local/share/gnome-shell/extensions
@@ -38,7 +40,7 @@ if [ "${1:-}" != --inside ]; then
         esac
         echo "== $c"
         look='for k in '$kind$([ "$c" = names ] && echo " kde")'; do "$BUILT/examples/session_look" "$RIG_UID" $k > "$R/log/look.$k.log" 2>&1 & done'
-        KWIN_ENV=$kwin KDE_PORTAL=1 RIG_SETUP="$more
+        KWIN_ENV=$kwin SWAY_ENV=$sway KDE_PORTAL=1 RIG_SETUP="$more
 $look" RIG_LOG=$RIGS/../../../target/session-programs/$c \
             "$RIGS/rig.sh" "$desktop" bash /tmp/faro-rig/session-programs.sh --inside "$c" || failed+=("$c")
     done
@@ -47,7 +49,7 @@ $look" RIG_LOG=$RIGS/../../../target/session-programs/$c \
 fi
 
 LOOK=$R/log/look.gnome.log
-case $2 in k*) LOOK=$R/log/look.kde.log ;; esac
+case $2 in k*) LOOK=$R/log/look.kde.log ;; sway*) LOOK=$R/log/look.sway.log ;; esac
 bad() { echo "FAILED: $1" >&2; tail -n 20 "$R"/log/look.*.log >&2; exit 1; }
 ok() { echo "ok: $1"; }
 # finds TEXT WHAT: the last look says exactly this.
@@ -115,6 +117,19 @@ kwin_started_with)
     # It has a file capability, so no debugger of the member's gets to it,
     # and the loader ignores this; the member set it all the same.
     finds "screen sharing service (started with LD_LIBRARY_PATH): KWin" "KWin with a library folder that others can write to"
+    ;;
+sway)
+    as_it_is "sway"
+    # One in its window, of the member's own making: theirs to run.
+    mkdir "$R/own" && cp /usr/bin/sway "$R/own/sway"
+    printf 'xwayland disable\n' > "$R/own/conf"
+    env -u SWAYSOCK "$R/own/sway" --config "$R/own/conf" > "$R/log/own.log" 2>&1 & own=$!
+    sleep 5
+    in_order "a sway of the member's in another place"
+    kill $own
+    ;;
+sway_started_with)
+    finds "screen sharing service (started with LD_LIBRARY_PATH): sway" "sway with a library folder that others can write to"
     ;;
 names)
     # Without it the look isn't complete, and this desktop has none.
