@@ -392,17 +392,22 @@ pub async fn move_to_scope(pid: u32, uid: u32, session: &str) -> zbus::Result<()
 /// The user's systemd manager environment (`KEY=value` strings), read as
 /// root from the manager's private socket `/run/user/<uid>/systemd/private`.
 ///
-/// Spike L5 (not run): GNOME and KDE put `WAYLAND_DISPLAY`, `DISPLAY`,
-/// `XAUTHORITY` and `XDG_CURRENT_DESKTOP` there at login; systemd's
-/// private manager socket admits root as well as the user (its peer check
-/// allows uid 0). The socket must belong to the user, so a file someone
-/// else put there is never asked.
+/// GNOME and KDE put `WAYLAND_DISPLAY`, `DISPLAY`, `XAUTHORITY` and
+/// `XDG_CURRENT_DESKTOP` there at login (spike L5); systemd's private
+/// manager socket admits root as well as the user. The socket must belong to
+/// the user, so a file someone else put there is never asked.
 pub async fn manager_environment(uid: u32) -> zbus::Result<Vec<String>> {
     let path = format!("/run/user/{uid}/systemd/private");
     manager_environment_at(Path::new(&path), uid).await
 }
 
 /// As [`manager_environment`], from the manager that listens at `path`.
+///
+/// The one call is made by hand and not on a `zbus::Connection`: on this
+/// socket, where there is no bus, systemd names itself
+/// `org.freedesktop.systemd1` as the sender. That is no unique name, and
+/// zbus (5.19) panics in its reading task over such a message, so the answer
+/// never came. Seen with systemd 255 (LINUX.md §19).
 pub async fn manager_environment_at(path: &Path, uid: u32) -> zbus::Result<Vec<String>> {
     match RealFiles.socket_owner(path) {
         Some((owner, true)) if owner == uid => {}
@@ -413,27 +418,105 @@ pub async fn manager_environment_at(path: &Path, uid: u32) -> zbus::Result<Vec<S
         }
     }
     within(async {
-        let theirs = tokio::net::UnixStream::connect(path).await?;
-        limited(theirs, MANAGER_READ_LIMIT, async |ours| {
-            let conn = zbus::connection::Builder::unix_stream(ours)
-                .p2p()
-                .build()
-                .await?;
-            let reply = conn
-                .call_method(
-                    Some("org.freedesktop.systemd1"),
-                    "/org/freedesktop/systemd1",
-                    Some("org.freedesktop.DBus.Properties"),
-                    "Get",
-                    &("org.freedesktop.systemd1.Manager", "Environment"),
-                )
-                .await?;
-            let value: zbus::zvariant::OwnedValue = reply.body().deserialize()?;
-            Ok(Vec::<String>::try_from(value)?)
-        })
-        .await
+        let mut theirs = tokio::net::UnixStream::connect(path).await?;
+        ask_for_environment(&mut theirs).await
     })
     .await
+}
+
+/// How long the user's systemd manager has for an answer before it is asked
+/// once more.
+const ASK_AGAIN_AFTER: Duration = Duration::from_millis(200);
+
+async fn ask_for_environment(theirs: &mut tokio::net::UnixStream) -> zbus::Result<Vec<String>> {
+    use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
+    let (from, mut to) = theirs.split();
+    let mut from = BufReader::new(from.take(MANAGER_READ_LIMIT));
+    // Who we are, in the way of D-Bus: the uid's digits, in hexadecimal. The
+    // kernel tells the other side the same.
+    // SAFETY: no preconditions.
+    let me = unsafe { libc::geteuid() }.to_string();
+    let me: String = me.bytes().map(|b| format!("{b:02x}")).collect();
+    to.write_all(format!("\0AUTH EXTERNAL {me}\r\n").as_bytes())
+        .await?;
+    let mut said = Vec::new();
+    from.read_until(b'\n', &mut said).await?;
+    if !said.starts_with(b"OK ") {
+        return Err(zbus::Error::Failure("it lets nobody in".into()));
+    }
+    let call = zbus::Message::method_call("/org/freedesktop/systemd1", "Get")?
+        .interface("org.freedesktop.DBus.Properties")?
+        .build(&("org.freedesktop.systemd1.Manager", "Environment"))?;
+    to.write_all(b"BEGIN\r\n").await?;
+    // systemd leaves a call that it reads together with `BEGIN` lying until
+    // more comes (seen with 255). So it is asked again until it answers.
+    let ask = async {
+        loop {
+            to.write_all(call.data()).await?;
+            tokio::time::sleep(ASK_AGAIN_AFTER).await;
+        }
+    };
+    let hear = async {
+        loop {
+            if let Some(environment) = answer(&next_message(&mut from).await?)? {
+                return Ok(environment);
+            }
+        }
+    };
+    tokio::select! {
+        environment = hear => environment,
+        failed = ask => failed,
+    }
+}
+
+/// The next message, whole. Its header's size is known after 16 bytes.
+async fn next_message(from: &mut (impl tokio::io::AsyncRead + Unpin)) -> io::Result<Vec<u8>> {
+    use tokio::io::AsyncReadExt as _;
+    let mut start = [0; 16];
+    from.read_exact(&mut start).await?;
+    let (_, size) = message_sizes(&start)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "not a D-Bus message"))?;
+    let mut message = start.to_vec();
+    // Not made room for in advance: the size is their word.
+    from.take(size - 16).read_to_end(&mut message).await?;
+    if message.len() as u64 != size {
+        return Err(io::ErrorKind::UnexpectedEof.into());
+    }
+    Ok(message)
+}
+
+/// Where the body begins, and where the message ends, by its first 16 bytes.
+fn message_sizes(start: &[u8]) -> Option<(u64, u64)> {
+    let number = |at: usize| -> Option<u64> {
+        let bytes: [u8; 4] = start.get(at..at + 4)?.try_into().ok()?;
+        Some(u64::from(match start[0] {
+            b'l' => u32::from_le_bytes(bytes),
+            b'B' => u32::from_be_bytes(bytes),
+            _ => return None,
+        }))
+    };
+    let body = (16 + number(12)?).next_multiple_of(8);
+    Some((body, body + number(4)?))
+}
+
+/// `message`'s environment, if it is the answer; there was only one call. A
+/// signal is passed over.
+fn answer(message: &[u8]) -> zbus::Result<Option<Vec<String>>> {
+    use zbus::zvariant::{serialized, Endian, OwnedValue, BE, LE};
+    const RETURN: u8 = 2;
+    const ERROR: u8 = 3;
+    match message[1] {
+        RETURN => {}
+        ERROR => return Err(zbus::Error::Failure("it refuses to say".into())),
+        _ => return Ok(None),
+    }
+    let endian: Endian = if message[0] == b'l' { LE } else { BE };
+    let body = message_sizes(message)
+        .and_then(|(body, _)| message.get(usize::try_from(body).ok()?..))
+        .ok_or(zbus::Error::InvalidField)?;
+    let body = serialized::Data::new(body, serialized::Context::new_dbus(endian, 0));
+    let (value, _): (OwnedValue, _) = body.deserialize()?;
+    Ok(Some(Vec::<String>::try_from(value)?))
 }
 
 /// Talk to `theirs`, a program of the member's, through a stream that brings
@@ -493,8 +576,38 @@ mod tests {
 
     /// A stand-in manager on the other end of the real connection.
     async fn manager(l: tokio::net::UnixListener, value: String) {
+        let (theirs, _) = l.accept().await.unwrap();
+        let (ours, stream) = tokio::net::UnixStream::pair().unwrap();
+        tokio::join!(as_systemd_reads(theirs, ours), answers(stream, value));
+    }
+
+    /// What comes along with `BEGIN` waits for the next that comes.
+    async fn as_systemd_reads(theirs: tokio::net::UnixStream, ours: tokio::net::UnixStream) {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        let (mut from, mut to) = theirs.into_split();
+        let (mut answers, mut asked) = ours.into_split();
+        let there = async {
+            let mut held = Vec::new();
+            loop {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                let mut read = vec![0; 4096];
+                let n = from.read(&mut read).await.unwrap_or(0);
+                held.extend_from_slice(&read[..n]);
+                if n == 0 || !read.starts_with(b"BEGIN") {
+                    let _ = asked.write_all(&std::mem::take(&mut held)).await;
+                }
+                if n == 0 {
+                    break;
+                }
+            }
+        };
+        tokio::join!(there, async {
+            let _ = tokio::io::copy(&mut answers, &mut to).await;
+        });
+    }
+
+    async fn answers(stream: tokio::net::UnixStream, value: String) {
         use futures_util::StreamExt as _;
-        let (stream, _) = l.accept().await.unwrap();
         let conn = zbus::connection::Builder::unix_stream(stream)
             .server(zbus::Guid::generate())
             .unwrap()
@@ -504,8 +617,16 @@ mod tests {
             .unwrap();
         let mut calls = zbus::MessageStream::from(&conn);
         while let Some(Ok(m)) = calls.next().await {
+            // Something else first, which isn't the answer.
+            conn.emit_signal(None::<&str>, "/x", "org.example.X", "Changed", &())
+                .await
+                .unwrap();
             let v = zbus::zvariant::Value::from(vec![format!("DISPLAY={value}")]);
-            let _ = conn.reply(&m.header(), &(v,)).await;
+            let answer = zbus::Message::method_return(&m.header()).unwrap();
+            // As systemd names itself here.
+            let me = zbus::names::UniqueName::from_static_str_unchecked("org.freedesktop.systemd1");
+            let answer = answer.sender(me).unwrap().build(&(v,)).unwrap();
+            let _ = conn.send(&answer).await;
         }
     }
 
