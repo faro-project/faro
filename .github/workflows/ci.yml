@@ -186,7 +186,8 @@ jobs:
   # (crates/faro-platform-linux/rigs/).
   #
   # Written where GitHub's runners couldn't be tried, so `continue-on-error`
-  # keeps them from failing the run. Take it from a job once it has passed
+  # keeps them from failing the run. They first ran on 2026-12-29; how each
+  # ended is in docs/LINUX.md §19. Take it from a job once it has passed
   # here a few times. Until then look at the jobs themselves: the run is
   # green also when they are not.
   #
@@ -241,7 +242,9 @@ jobs:
           installers/linux/build-packages.sh --dev --no-onnx --programs target/debug
       - name: The rigs themselves
         run: sudo crates/faro-platform-linux/rigs/test.sh
-      # The runner's own systemd, booted in a sandbox.
+      # The runner's own systemd, booted in a sandbox. This and the two steps
+      # below begin by putting right what the runner's image has wrong and
+      # Faro would report (`make_sound` in rigs/install.sh).
       - name: The package under systemd
         if: ${{ !cancelled() }}
         run: |
