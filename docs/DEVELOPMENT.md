@@ -20,6 +20,7 @@
 - [Testing without real hardware](#testing-without-real-hardware)
 - [The image model](#the-image-model)
 - [Model benchmark](#model-benchmark)
+- [The Linux packages](#the-linux-packages)
 - [The macOS installer](#the-macos-installer)
 - [The Windows client](#the-windows-client)
 - [The Windows installer](#the-windows-installer)
@@ -494,6 +495,7 @@ The user must be able to read what `cargo` built (a checkout in a home that othe
 ```sh
 sudo crates/faro-service/tests/linux_session.sh            # all but false_lock, up to fifteen minutes each
 sudo crates/faro-service/tests/linux_session.sh gnome      # one of them
+sudo FARO_DEB=target/linux-packages/faro_….deb crates/faro-service/tests/linux_session.sh gnome # with a package installed (from --dry-run, not --dev)
 sudo crates/faro-service/tests/linux_session.sh sway_console # sway started from a text console, a shorter test
 sudo crates/faro-service/tests/linux_session.sh hyprland   # a desktop Faro can't capture, then an X11 one
 sudo crates/faro-service/tests/linux_session.sh false_lock # X11, a member who works behind a false lock: 15 to 20 minutes
@@ -627,6 +629,22 @@ $B --manifest target/models/manifest-fp32.json --set /Volumes/FaroEval/set \
 3. Update the baseline from a run with the new manifest, as for any model change.
 
 A manifest without `resize` keeps meaning `direct`, and a `direct` manifest is written without it, so switching back is the same steps with the field removed.
+
+## The Linux packages
+
+`installers/linux/build-packages.sh` builds the `.deb`, the `.rpm` and the Arch package, and each in its signed envelope for the updater, into `target/linux-packages` ([LINUX.md §13](LINUX.md#13-packages-the-layout-on-disk-and-uninstalling)). It needs `cargo-about` (without it a `--dev` package has a stand-in for the third-party notices), PipeWire's library and libclang. It fetches nFPM, and PipeWire's headers where the system's are too old, by digest.
+
+```sh
+installers/linux/build-packages.sh --dev --no-onnx          # for this computer's distribution and newer, for testing only
+installers/linux/build-packages.sh --dry-run --no-onnx      # the programs members get, with a throwaway key; in an ubuntu:22.04 container for all distributions
+installers/linux/build-packages.sh --dry-run --no-onnx --programs DIR # programs that are built already
+installers/linux/check-packages.sh --no-onnx                # install, install again and remove them in containers (docker)
+installers/linux/check-packages.sh --no-onnx --no-deps target/linux-packages archlinux:latest # one distribution, without its dependencies
+installers/linux/test-uninstall.sh                          # what the package scripts and faro-uninstall decide (bubblewrap)
+```
+
+- **`--no-onnx` leaves out the image model.** It is refused without `--dev` or `--dry-run`.
+- **A `--dev` package is not safe to rely on,** as on a Mac: its service takes any program of a logged-in user for the agent.
 
 ## The macOS installer
 
