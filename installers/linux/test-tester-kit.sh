@@ -8,8 +8,10 @@
 # The script is run as it is, as an ordinary user with a terminal, in a file
 # system of its own (bubblewrap: `apt install bubblewrap`) that has this
 # computer's programs, but stand-ins for Faro, sudo, systemctl, ps, pgrep and
-# SELinux's tools. What the stand-in for ausearch prints, and how it fails, was
-# taken from ausearch 3.1.2.
+# SELinux's tools. What the stand-ins for ausearch and journalctl print, and how
+# they fail, was taken from ausearch 3.1.2 and systemd 255. The refusals decided
+# outside the kernel are worded as in the sources of systemd 255, dbus-daemon
+# 1.14 and dbus-broker 35: no computer here has SELinux to make a real one.
 #
 # Works as an ordinary user where such a user may make namespaces. Ubuntu
 # 24.04 forbids it, so there it needs root.
@@ -50,10 +52,40 @@ refusal() { # PID COMM PERMISSION
     echo "time->Tue Dec 29 17:15:51 2026"
     echo "type=AVC msg=audit(1798564551.100:11): avc:  denied  { $3 } for  pid=$1 comm=\"$2\" name=\"secret-name\" dev=\"tmpfs\" ino=12 scontext=system_u:system_r:unconfined_service_t:s0 tcontext=user_u:object_r:user_tmp_t:s0 tclass=sock_file permissive=0"
 }
-ausearch() { # STATUS, standard input is what it finds, $ERR what it complains of
+# What systemd (as the first process) and the system's bus have written down.
+user_refusal() { # MESSAGE
+    echo "----"
+    echo "time->Tue Dec 29 17:15:51 2026"
+    echo "type=USER_AVC msg=audit(1798564551.100:12): pid=1 uid=0 auid=4294967295 ses=4294967295 subj=system_u:system_r:init_t:s0 msg='$1 permissive=0 exe=\"/usr/lib/systemd/systemd\" sauid=0 hostname=? addr=? terminal=?'"
+}
+SYSTEM="scontext=system_u:system_r:unconfined_service_t:s0 tcontext=system_u:system_r:init_t:s0 tclass=system"
+BUS="scontext=system_u:system_r:unconfined_service_t:s0 tcontext=system_u:system_r:systemd_logind_t:s0 tclass=dbus"
+by_systemd() { # PERMISSION COMMAND
+    echo "avc:  denied  { $1 } for auid=n/a uid=0 gid=0 path=\"/secret-unit\" cmdline=\"$2\" function=\"method_secret\" $SYSTEM"
+}
+by_daemon() { echo "avc:  denied  { send_msg } for msgtype=method_call interface=secret.Name member=Secret dest=secret.Name spid=$1 tpid=$2 $BUS"; }
+by_broker() { echo "avc:  denied  { send_msg } for  $BUS"; } # it doesn't say whose
+ausearch() { # STATUS, standard input is what the log has, $ERR what it complains of
     cat > "$work/found"
     printf '%s' "$ERR" > "$work/complaint"
-    { echo "cat '$work/found'; cat '$work/complaint' >&2; exit $1"; } | stub ausearch
+    # Like the real one, it finds only the types it is asked for.
+    stub ausearch <<EOS
+[ "\$1 \$3 \$4" = "-m -ts boot" ] || { echo "stand-in: \$*" >&2; exit 2; }
+if [ $1 = 0 ]; then
+    grep -iE "^type=(\${2//,/|}) " '$work/found' | sed 's/^/----\n/' | grep . && exit 0
+    echo '<no matches>' >&2; exit 1
+fi
+cat '$work/complaint' >&2; exit $1
+EOS
+}
+journal() { # the same; it says nothing when there is nothing
+    cat > "$work/journal"
+    printf '%s' "$ERR" > "$work/journal-complaint"
+    stub journalctl <<EOS
+[ "\$1 \$2" = "-b -q" ] || { echo "stand-in: \$*" >&2; exit 2; }
+cat '$work/journal-complaint' >&2
+grep 'avc: .*denied' '$work/journal'
+EOS
 }
 cp "$work/stubs/faro-service" "$work/faro/faro-service"
 
@@ -87,6 +119,7 @@ CLEAN="OK: SELinux refused nothing of Faro's since the start of the computer"
 FORM="scontext=system_u:system_r:unconfined_service_t:s0 tcontext=user_u:object_r:user_tmp_t:s0 tclass=sock_file"
 
 # ---- nothing refused --------------------------------------------------------
+ERR="" journal < /dev/null
 ERR=$'<no matches>\n' ausearch 1 < /dev/null
 kit "nothing refused" installed
 [ $CODE = 0 ] || wrong "ended with $CODE"
@@ -98,6 +131,12 @@ refusal 77 httpd getattr | ERR="" ausearch 0
 kit "somebody else's refusal" installed
 says "$CLEAN"
 silent '^NOT AS EXPECTED|^COULD NOT LOOK|httpd'
+{ user_refusal "$(by_systemd start "/usr/bin/httpd -k")"; user_refusal "$(by_daemon 77 78)"; } | ERR="" ausearch 0
+{ echo "selinux: $(by_systemd status /usr/bin/httpd)"; echo "somebody wrote avc:  denied  { faro }"; } | ERR="" journal
+kit "somebody else's, refused by systemd and the bus" installed
+says "$CLEAN"
+silent '^NOT AS EXPECTED|^COULD NOT LOOK|httpd'
+ERR="" journal < /dev/null
 
 # ---- something refused ------------------------------------------------------
 { refusal 4242 faro-service "read write"; refusal 77 httpd getattr
@@ -111,8 +150,35 @@ for AUDITD in yes no; do
 done
 AUDITD=yes
 grep -q '^Not as expected in this run: 2' "$work/screen" || wrong "counts them"
+# Not by the kernel, but by systemd and by the bus, which name Faro's program or
+# the processes at both ends.
+{ user_refusal "$(by_systemd start "/usr/lib/faro/faro-service run")"; user_refusal "$(by_daemon 4242 78)"
+  user_refusal "$(by_daemon 78 4242)"; } | ERR="" ausearch 0
+kit "refused by systemd and the bus" installed
+says "NOT AS EXPECTED: refused, how often and what: 1 { start } $SYSTEM"
+says "NOT AS EXPECTED: refused, how often and what: 2 { send_msg } $BUS"
+silent '^OK|^COULD NOT LOOK|[Ss]ecret'
+# A person's own systemd and bus may not write to the audit log.
+ERR=$'<no matches>\n' ausearch 1 < /dev/null
+{ echo "selinux: $(by_systemd status "/usr/lib/faro/faro-service run")"; by_daemon 4242 78; } | ERR="" journal
+kit "refused by a person's systemd and bus" installed
+says "NOT AS EXPECTED: refused, how often and what: 1 { status } $SYSTEM"
+says "NOT AS EXPECTED: refused, how often and what: 1 { send_msg } $BUS"
+silent '^OK|^COULD NOT LOOK|[Ss]ecret'
+ERR="" journal < /dev/null
 
 # ---- could not look ---------------------------------------------------------
+user_refusal "$(by_broker)" | ERR="" ausearch 0
+by_broker | ERR="" journal
+kit "the bus doesn't say whose" installed
+says "COULD NOT LOOK: whose refusal this is, how often and what: 2 { send_msg } $BUS"
+silent '^OK|^NOT AS EXPECTED'
+ERR=$'<no matches>\n' ausearch 1 < /dev/null
+ERR=$'No journal files were opened due to insufficient permissions.\n' journal < /dev/null
+kit "no journal" installed
+says "COULD NOT LOOK: what a person's own systemd and bus refused (No journal files were opened due to insufficient permissions.)"
+silent '^OK|^NOT AS EXPECTED'
+ERR="" journal < /dev/null
 ERR=$'<no matches>\n' ausearch 1 < /dev/null
 AUDITD=no kit "auditd is stopped" installed
 says "COULD NOT LOOK: what SELinux refused (auditd, which writes it down, is not running)"
@@ -127,6 +193,12 @@ ERR=$'Error opening /var/log/audit/audit.log (Permission denied)\n' ausearch 1 <
 kit "no log" installed
 says "COULD NOT LOOK: what SELinux refused (Error opening /var/log/audit/audit.log (Permission denied))"
 silent '^OK|^NOT AS EXPECTED'
+refusal 4242 faro-service read | ERR="" ausearch 0
+stub awk <<< 'echo "awk: broken" >&2; exit 127'
+kit "the log can't be read through" installed
+says "COULD NOT LOOK: what SELinux refused (awk: broken)"
+silent '^OK|^NOT AS EXPECTED'
+rm "$work/stubs/awk"
 rm "$work/stubs/ausearch"
 if [[ ! -e /usr/bin/ausearch ]]; then
     kit "no ausearch" installed
