@@ -8,11 +8,12 @@
 # The script is run as it is, as an ordinary user with a terminal, in a file
 # system of its own (bubblewrap: `apt install bubblewrap`) that has this
 # computer's programs, but stand-ins for Faro, sudo, systemctl, ps and
-# SELinux's tools. What the stand-ins for ausearch and journalctl print, and how
-# they fail, was taken from ausearch 3.1.2 and systemd 255. The refusals decided
-# outside the kernel are worded as in the sources of systemd 255, dbus-daemon
-# 1.14 and dbus-broker 35 to 37 (37 puts "selinux/avc: " in front where it can't
-# write to the audit log): no computer here has SELinux to make a real one.
+# SELinux's tools. What the stand-ins for ausearch and journalctl print, and
+# how they fail or complain, was taken from ausearch 3.1.2 and systemd 255. The
+# refusals decided outside the kernel are worded as in the sources of systemd
+# 255, dbus-daemon 1.14 and dbus-broker 35 to 37 (37 puts "selinux/avc: " in
+# front where it can't write to the audit log): no computer here has SELinux to
+# make a real one.
 #
 # Works as an ordinary user where such a user may make namespaces. Ubuntu
 # 24.04 forbids it, so there it needs root.
@@ -60,10 +61,11 @@ case "$*" in
 esac
 EOS
 WHEN=$(($(date +%s) - 60)) # after the start of what runs
-refusal() { # PID COMM PERMISSION [CONTEXT]
+refusal() { # PID COMM PERMISSION [CONTEXT [WHAT WAS REFUSED, with its context and class]]
+    local what=" ${5:-name=\"secret-name\" dev=\"tmpfs\" ino=12 to user_u:object_r:user_tmp_t:s0 tclass=sock_file}"
     echo "----"
     echo "time->Tue Dec 29 17:15:51 2026"
-    echo "type=AVC msg=audit($WHEN.100:11): avc:  denied  { $3 } for  pid=$1 comm=\"$2\" name=\"secret-name\" dev=\"tmpfs\" ino=12 scontext=${4:-$SERVICE_TYPE} tcontext=user_u:object_r:user_tmp_t:s0 tclass=sock_file permissive=0"
+    echo "type=AVC msg=audit($WHEN.100:11): avc:  denied  { $3 } for  pid=$1 comm=\"$2\"${what% to *} scontext=${4:-$SERVICE_TYPE} tcontext=${what##* to } permissive=0"
 }
 # What systemd (as the first process) and the system's bus have written down.
 user_refusal() { # MESSAGE
@@ -85,11 +87,12 @@ ausearch() { # STATUS, standard input is what the log has, $ERR what it complain
     # Like the real one, it finds only the types it is asked for.
     stub ausearch <<EOS
 [ "\$1 \$3 \$4" = "-m -ts boot" ] || { echo "stand-in: \$*" >&2; exit 2; }
+case "\$*" in *--debug*) cat ;; *) grep -v '^Malformed' ;; esac < '$work/complaint' >&2
 if [ $1 = 0 ]; then
     grep -iE "^(node=[^ ]+ )?type=(\${2//,/|}) " '$work/found' | sed 's/^/----\n/' | grep . && exit 0
     echo '<no matches>' >&2; exit 1
 fi
-cat '$work/complaint' >&2; exit $1
+exit $1
 EOS
 }
 journal() { # the same; it says nothing when there is nothing
@@ -97,7 +100,7 @@ journal() { # the same; it says nothing when there is nothing
     printf '%s' "$ERR" > "$work/journal-complaint"
     stub journalctl <<EOS
 [ "\$1 \$2" = "-b -q" ] || { echo "stand-in: \$*" >&2; exit 2; }
-case "\$*" in *-o\ verbose*) cat '$work/history'; exit ;; esac
+case "\$*" in *-o\ verbose*) cat '$work/history'; echo '${HISTORY_ERR:-}' >&2; exit ;; esac
 cat '$work/journal-complaint' >&2
 [ -z "${KILLED:-}" ] || exit 137
 grep -iE 'avc: +denied' '$work/journal'
@@ -219,6 +222,19 @@ says "NOT AS EXPECTED: refused, how often and what: 1 { read } comm=\"faro-servi
 silent '^OK'
 ERR=$'<no matches>\n' ausearch 1 < /dev/null
 
+# The kernel names Faro's process as what was refused.
+LOGIND=system_u:system_r:systemd_logind_t:s0
+refusal 78 systemd-logind signal $LOGIND "opid=4242 ocomm=\"tokio-rt-worker\" to $SERVICE_TYPE tclass=process" | ERR="" ausearch 0
+kit "somebody else's, of the service's process" installed
+says "NOT AS EXPECTED: refused, how often and what: 1 { signal } comm=\"systemd-logind\" ocomm=\"tokio-rt-worker\" scontext=$LOGIND tcontext=$SERVICE_TYPE tclass=process"
+silent '^OK|^COULD NOT LOOK'
+{ refusal 78 systemd-logind signal $LOGIND "to $SERVICE_TYPE tclass=process"
+  echo "type=OBJ_PID msg=audit($WHEN.100:11): opid=4242 oauid=-1 ouid=0 oses=-1 obj=$SERVICE_TYPE ocomm=\"tokio-rt-worker\""; } > "$work/event"
+stub ausearch <<< "cat '$work/event'"
+kit "the process is in a record beside the refusal" installed
+says "NOT AS EXPECTED: refused, how often and what: 1 { signal } comm=\"systemd-logind\" scontext=$LOGIND tcontext=$SERVICE_TYPE tclass=process"
+silent '^OK|^COULD NOT LOOK'
+
 # ---- could not look ---------------------------------------------------------
 # The process is gone, and nothing else says whose it was.
 unsure() { # WHAT IT SHOWS, but for the words in front
@@ -253,6 +269,43 @@ by_daemon 78 999999 | ERR="" journal
 kit "a person's bus names one that is gone" installed
 unsure "1 { send_msg } $BUS"
 ERR="" journal < /dev/null
+# The other end may be Faro: its entry in /proc, its open file, its socket.
+to_faro() { # WHAT SHOWN ARGS-OF-refusal...
+    local what=$1 shown=$2; shift 2
+    refusal "$@" | ERR="" ausearch 0
+    kit "$what" installed
+    unsure "1 { $3 } comm=\"$2\" ${shown}scontext=$4 tcontext=${5##*to }"
+}
+POLKIT=system_u:system_r:policykit_t:s0
+{ service_runs; agent_runs; others_run; echo "79 9000 $POLKIT 0::/system.slice/polkit.service polkitd"; } | running
+to_faro "polkit may not look at the service" "" 79 polkitd search $POLKIT "name=\"4242\" dev=\"proc\" ino=9 to $SERVICE_TYPE tclass=dir"
+to_faro "an entry of /proc without its process" "" 79 polkitd read $POLKIT "name=\"stat\" dev=\"proc\" ino=9 to $SERVICE_TYPE tclass=file"
+to_faro "a number in /proc that is no process" "" 79 polkitd read $POLKIT "name=\"77\" dev=\"proc\" ino=9 to $SERVICE_TYPE tclass=lnk_file"
+to_faro "an open file of an agent" "" 78 systemd-logind use $LOGIND "path=\"anon_inode:x\" dev=\"anon_inodefs\" ino=9 to $AGENT_TYPE tclass=fd"
+to_faro "Faro's type at both ends" "" 77 httpd connectto $SERVICE_TYPE "path=002F746D70 to $SERVICE_TYPE tclass=unix_stream_socket"
+to_faro "a process that is gone, of Faro's type" 'ocomm="sh" ' 78 systemd-logind signal $LOGIND "opid=999999 ocomm=\"sh\" to $SERVICE_TYPE tclass=process"
+to_faro "a runtime's thread that is gone" 'ocomm="tokio-rt-worker" ' 78 systemd-logind signal $LOGIND "opid=999999 ocomm=\"tokio-rt-worker\" to $HTTPD tclass=process"
+user_refusal "$(by_daemon 78 "" | sed "s/ tpid=//; s/tcontext=[^ ]*/tcontext=$SERVICE_TYPE/")" | ERR="" ausearch 0
+kit "the bus names one end, and the other is of Faro's type" installed
+unsure "1 { send_msg } scontext=$SERVICE_TYPE tcontext=$SERVICE_TYPE tclass=dbus"
+# But not when the record shows that it is another program's.
+{ refusal 79 polkitd search $POLKIT "name=\"77\" dev=\"proc\" ino=9 to $SERVICE_TYPE tclass=dir"
+  refusal 78 systemd-logind signal $LOGIND "opid=77 ocomm=\"httpd\" to $SERVICE_TYPE tclass=process"
+  refusal 77 httpd execmem $SERVICE_TYPE "to $SERVICE_TYPE tclass=process"
+  refusal 77 httpd "execmem execstack" $SERVICE_TYPE "to $SERVICE_TYPE tclass=process"
+  refusal 77 httpd sys_admin $SERVICE_TYPE "capability=21 to $SERVICE_TYPE tclass=capability"
+  refusal 77 httpd connectto $SERVICE_TYPE "path=002F746D70 to $LOGIND tclass=unix_stream_socket"; } | ERR="" ausearch 0
+kit "between other programs" installed
+says "$CLEAN"
+silent '^NOT AS EXPECTED|^COULD NOT LOOK|httpd|polkitd'
+to_faro "a file of Faro's type" "" 78 systemd-logind read $LOGIND "name=\"x\" to ${SERVICE_TYPE/system_r/object_r} tclass=file"
+to_faro "a signal beside execmem" "" 77 httpd "execmem signal" $SERVICE_TYPE "to $SERVICE_TYPE tclass=process"
+{ service_runs; others_run; } | running
+to_faro "no agent runs, and its type isn't known" "" 78 systemd-logind use $LOGIND "path=\"x\" to $AGENT_TYPE tclass=fd"
+refusal 77 httpd getattr | ERR="" ausearch 0
+kit "no agent runs, and a file was refused" installed
+says "$CLEAN"
+{ service_runs; agent_runs; others_run; } | running
 # A type clears nobody while Faro's own aren't all known.
 refusal 999999 httpd getattr $HTTPD | ERR="" ausearch 0
 { service_runs; others_run; } | running
@@ -263,6 +316,10 @@ unsure "1 { getattr } comm=\"httpd\" ${FORM/$SERVICE_TYPE/$HTTPD}"
 kit "nothing of the service in the journal" installed
 unsure "1 { getattr } comm=\"httpd\" ${FORM/$SERVICE_TYPE/$HTTPD}"
 AGENTS=4300 history 4242
+HISTORY_ERR="Journal file /var/log/journal/0123456789abcdef0123456789abcdef/system.journal corrupted, ignoring file." ERR="" journal < /dev/null
+kit "not all of the service's journal was read" installed
+unsure "1 { getattr } comm=\"httpd\" ${FORM/$SERVICE_TYPE/$HTTPD}"
+ERR="" journal < /dev/null
 ERR=$'<no matches>\n' ausearch 1 < /dev/null
 by_broker_37 | ERR="" journal
 kit "dbus-broker 37" installed
@@ -298,6 +355,40 @@ kit "no journal" installed
 says "COULD NOT LOOK: what a person's own systemd and bus refused (No journal files were opened due to insufficient permissions.)"
 silent '^OK|^NOT AS EXPECTED'
 ERR="" journal < /dev/null
+ERR=$'<no matches>\n' ausearch 1 < /dev/null
+# What was found is only part of it, though the program ended well.
+CUT="Journal file /var/log/journal/0123456789abcdef0123456789abcdef/user-1000.journal corrupted, ignoring file."
+CUT_SAID="COULD NOT LOOK: what a person's own systemd and bus refused (${CUT/0123456789abcdef0123456789abcdef/...})"
+echo "selinux: $(by_systemd status /usr/bin/httpd)" | ERR="$CUT"$'\n' journal
+kit "a journal that is damaged, beside somebody else's refusal" installed
+says "$CUT_SAID"
+silent '^OK|^NOT AS EXPECTED'
+by_daemon 4242 78 | ERR="$CUT"$'\n' journal
+kit "a journal that is damaged, beside a refusal of Faro's" installed
+says "$CUT_SAID"
+says "NOT AS EXPECTED: refused, how often and what: 1 { send_msg } $BUS"
+silent '^OK'
+ERR="" journal < /dev/null
+MALFORMED='Malformed event skipped, rc=11. type=SYSCALL msg=audit(1.1:1): secret'
+SKIPPED="COULD NOT LOOK: what SELinux refused (Malformed event skipped, rc=11 type=SYSCALL)"
+ERR="$MALFORMED"$'\n' ausearch 0 < /dev/null
+kit "a record left out, and no other" installed
+says "$SKIPPED"
+silent '^OK|^NOT AS EXPECTED|secret'
+{ refusal 77 httpd getattr; refusal 4242 faro-service read; } | ERR="$MALFORMED"$'\n' ausearch 0
+kit "a record left out beside others" installed
+says "$SKIPPED"
+says "NOT AS EXPECTED: refused, how often and what: 1 { read } comm=\"faro-service\" $FORM"
+silent '^OK|secret|httpd'
+refusal 77 httpd getattr | ERR=$'Config file /etc/audit/auditd.conf doesn\'t exist, skipping\n' ausearch 0
+kit "where the log is isn't known" installed
+says "COULD NOT LOOK: what SELinux refused (Config file /etc/audit/auditd.conf doesn't exist, skipping)"
+silent '^OK|^NOT AS EXPECTED'
+# These leave nothing out. The second has no end of line of its own.
+ERR=$'sudo: unable to resolve host here: Name or service not known\nUnparsed type:-1\n - skippedUnparsed type:1999\n - skipped' ausearch 0 < /dev/null
+kit "harmless words" installed
+says "$CLEAN"
+silent '^NOT AS EXPECTED|^COULD NOT LOOK'
 ERR=$'<no matches>\n' ausearch 1 < /dev/null
 AUDITD=no kit "auditd is stopped" installed
 says "COULD NOT LOOK: what SELinux refused (auditd, which writes it down, is not running)"

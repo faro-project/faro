@@ -456,7 +456,23 @@ part_other() {
 # What could not be asked is said to be so, and is never taken for a good answer.
 # unseen WHAT [WHY]
 unseen() { note "COULD NOT LOOK: $1${2:+ ($2)}"; }
-error() { grep . "$STATE/err" | tail -n1; }
+# What a program complained of, but for a damaged record's text and the number of
+# the computer in a path.
+error() {
+    grep . "$STATE/err" | tail -n1 | sed -E 's/[0-9a-f]{32}/.../g; s/^(Error extracting time stamp).*/\1/
+        s/^(Malformed event skipped, rc=[0-9]+)[.] (node=[^ ]+ )?(type=[A-Z0-9_]+)?.*/\1 \3/'
+}
+# Whether a program complained. One that ends well may still have left something
+# out ("... corrupted, ignoring file"), so anything it says counts, but for what
+# is known to be harmless: sudo on the computer's name and on a mistyped
+# password, and ausearch on a record of a type that it doesn't know, which it
+# shows all the same. That there is no auditd.conf isn't harmless: it says where
+# the log is.
+complained() {
+    sed -i -E 's/^ - skipped//; /^Unparsed type:-?[0-9]+$/d
+        /^sudo: unable to resolve host /d; /^Sorry, try again[.]$/d' "$STATE/err"
+    grep -q . "$STATE/err"
+}
 part_installed() {
     local said line running=
     head_ "installed (L4, L23)"
@@ -483,28 +499,37 @@ part_installed() {
 # agent also call, may not write there: theirs are in the journal.
 #
 # OK is said only when every refusal that was found is somebody else's. One that
-# can't be told is COULD NOT LOOK: it isn't known to be Faro's either.
+# can't be told is COULD NOT LOOK: it isn't known to be Faro's either. The same
+# goes for a log that ausearch or journalctl did not read to the end.
 refusals() {
-    local said theirs history now code=0 clean=1 count whose what
+    local said theirs history now code=0 clean=1 known="" count whose what
     if [ "$(getenforce)" = Disabled ]; then unseen "what SELinux refuses" "it is switched off"; return; fi
     now=$(date +%s)
-    said=$(as_root ausearch -m avc,user_avc -ts boot 2> "$STATE/err") || code=$?
+    # Without --debug it leaves out an event with a damaged record silently.
+    said=$(as_root ausearch -m avc,user_avc -ts boot --debug 2> "$STATE/err") || code=$?
+    complained
     # With nothing to show ausearch fails too, and says this.
-    if [ $code != 0 ] && ! grep -qxF '<no matches>' "$STATE/err"; then
-        unseen "what SELinux refused" "$(error)"; return
+    if [ $code = 1 ] && grep -qxF '<no matches>' "$STATE/err"; then
+        code=0; sed -i '/^<no matches>$/d' "$STATE/err"
+    fi
+    if [ $code != 0 ] || complained; then
+        clean=; unseen "what SELinux refused" "$(error)"
+        [ $code = 0 ] || [ -n "$said" ] || return
     fi
     code=0
     theirs=$(as_root journalctl -b -q -o cat -g 'avc: +denied' \
         _TRANSPORT=journal _TRANSPORT=stdout _TRANSPORT=syslog 2> "$STATE/err") || code=$?
     # With nothing to show journalctl fails too, with 1, and says nothing.
-    if [ $code -gt 1 ] || { [ $code != 0 ] && grep -q . "$STATE/err"; }; then
+    if complained || [ $code -gt 1 ]; then
         clean=; unseen "what a person's own systemd and bus refused" "$(error)"
     fi
     # What the service has written since the start of the computer: which
     # processes it and its agents were, and what the service ran as, before a
-    # restart too. Without it a refusal can still be Faro's, but not be cleared.
+    # restart too. Without all of it a refusal can still be Faro's, but not be
+    # cleared by its type.
     history=$(as_root journalctl -b -q -o verbose --output-fields=_PID,_SELINUX_CONTEXT,MESSAGE \
-        _SYSTEMD_UNIT=faro-service.service 2> /dev/null) || history=
+        _SYSTEMD_UNIT=faro-service.service 2> "$STATE/err") && known=1
+    ! complained || known=
     # Whose a refusal is:
     # - Faro's, if it names Faro or comes from one of its processes. Their
     #   threads have names of their own ("tokio-rt-worker").
@@ -512,11 +537,17 @@ refusals() {
     #   and isn't in one of Faro's control groups; or if its type is none that
     #   Faro's processes have or the service had, and those are all known.
     # - else it can't be told: the process is gone.
+    # The kernel also names what was refused: another process (opid=), or
+    # something of a process, which has that process's type: its entry in /proc,
+    # its socket, its open file. When polkitd may not look at the service, it is
+    # the service's request that fails. So a refusal is somebody else's only if
+    # both ends are, and one end of a type Faro has can't be told, unless the
+    # record gives the process, or it can only be the asking process itself.
     # In a USER_AVC, pid= is who refused: systemd gives the command line of who
     # asked, dbus-daemon the processes at both ends (spid=, tpid=), and
     # dbus-broker nothing but the types. Of a line of the journal that isn't in
     # a form known here nothing is concluded, whatever it says.
-    said=$(set -o pipefail; awk -v now="$now" '
+    said=$(set -o pipefail; awk -v now="$now" -v known="$known" '
         function part(pattern) { return match($0, pattern) ? " " substr($0, RSTART, RLENGTH) : "" }
         function value(name,  v) { v = part(" " name "=[^ ]*"); sub(/^[^=]*=/, "", v); return v }
         function type(context,  p) { split(context, p, ":"); return p[3] }
@@ -526,10 +557,29 @@ refusals() {
             if (pid in was) return (pid in other) ? "unknown" : "ours"
             return (pid in other) && other[pid] < when ? "other" : "unknown"
         }
-        function whose_end(pid, context,  w, t) {
-            if ((w = whose_pid(pid)) != "unknown" || pid in was) return w
+        function whose_type(context,  t) {
             t = type(context)
-            return service && agent && before && t != "" && !(t in types) ? "other" : "unknown"
+            return service && agent && before && known && t != "" && !(t in types) ? "other" : "unknown"
+        }
+        function whose_end(pid, context,  w) {
+            return (w = whose_pid(pid)) != "unknown" || pid in was ? w : whose_type(context)
+        }
+        # The same for the kernel, which also gives the name of the thread. Many
+        # programs have threads of this name, and systemd gives a service it is
+        # about to start this one: Faro of another type?
+        function whose_task(pid, context, comm,  w) {
+            w = whose_end(pid, context)
+            return w == "other" && whose_pid(pid) != "other" && comm ~ /^"(tokio-|[(]-service[)])/ ? "unknown" : w
+        }
+        # Whose what was refused is.
+        function whose_target(  context, class, name) {
+            context = value("tcontext"); class = value("tclass"); name = value("name")
+            if (/ opid=/) return whose_task(value("opid"), context, value("ocomm"))
+            if (class ~ /^cap/ || class == "process" && /[{]( (exec(mem|stack|heap)|set(exec|fscreate|current|keycreate|sockcreate)|fork))+ [}]/) return "other"
+            if (value("dev") == "\"proc\"" && class == "dir" && gsub(/^"|"$/, "", name) == 2 && whose_pid(name) == "other") return "other"
+            # A file on a disk has a type of its own, and this role.
+            if (context ~ /^[^:]*:object_r:/ && !(type(context) in types)) return "other"
+            return whose_type(context)
         }
         function worse(a, b) {
             if (a == "ours" || b == "ours") return "ours"
@@ -563,24 +613,22 @@ refusals() {
         }
         /^----/ { flush() }
         tolower($0) ~ /faro/ { ours = 1 }
+        # Of a signal, what it was for may be in a record beside the refusal.
+        /^(node=[^ ]+ )?type=OBJ_PID / && whose_pid(value("opid")) == "ours" { ours = 1 }
         # A log that several computers write to has node=NAME in front.
         /^(node=[^ ]+ )?type=(USER_)?AVC / && tolower($0) ~ /denied/ {
             when = part("audit[(][0-9]+"); sub(/.*[(]/, "", when); when += 0
             comm = value("comm"); from = value("scontext")
             if (!/avc: +denied +[{]/) w = "unknown"
-            else if (/type=AVC /) {
-                w = whose_end(value("pid"), from)
-                # Many programs have threads of this name, and systemd gives a
-                # service it is about to start this one: Faro of another type?
-                if (w == "other" && whose_pid(value("pid")) != "other" && comm ~ /^"(tokio-|[(]-service[)])/) w = "unknown"
-            }
+            else if (/type=AVC /)
+                w = worse(whose_task(value("pid"), from, comm), whose_target())
             else if (/ spid=[0-9]/) {
                 w = whose_end(value("spid"), from)
-                if (/ tpid=[0-9]/) w = worse(w, whose_end(value("tpid"), value("tcontext")))
+                w = worse(w, / tpid=[0-9]/ ? whose_end(value("tpid"), value("tcontext")) : whose_type(value("tcontext")))
             }
             else w = / cmdline="[^"[]/ && !/ cmdline="n\/a"/ ? "other" : "unknown"
             whose[++n] = w
-            lines[n] = substr(part("[{][^}]*[}]") part("comm=[^ ]*") part("scontext=[^ ]*") \
+            lines[n] = substr(part("[{][^}]*[}]") part("comm=[^ ]*") part("ocomm=[^ ]*") part("scontext=[^ ]*") \
                 part("tcontext=[^ ]*") part("tclass=[^ ]*"), 2)
         }
         END { flush() }' input=running <(printf '%s\n' "$running") input=history <(printf '%s\n' "$history") \
@@ -599,7 +647,7 @@ refusals() {
         unseen "what SELinux refused" "auditd, which writes it down, is not running"
     else
         ok "SELinux refused nothing of Faro's since the start of the computer"
-        note "that is as far as the audit log and the journal go back; it says nothing of errors in the policy (SELINUX_ERR), or of refusals that the policy keeps to itself (dontaudit)"
+        note "that is as far as the audit log and the journal go back; it says nothing of errors in the policy (SELINUX_ERR), of refusals that the policy keeps to itself (dontaudit), or of another program that was refused a file of Faro's if the record doesn't say faro"
     fi
 }
 
