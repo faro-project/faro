@@ -322,18 +322,48 @@ mod worker {
     /// The newest word on the window in front; `None` while nobody who is
     /// believed says anything.
     #[derive(Clone, Default)]
-    pub(crate) struct Latest(Arc<Mutex<Option<Focus>>>);
+    pub(crate) struct Latest(Arc<Mutex<Word>>);
+
+    #[derive(Default)]
+    struct Word {
+        focus: Option<Focus>,
+        /// The program of `focus`'s process, as it was when that process was
+        /// first named. A program that ends is gone a moment before its
+        /// window, which would go by its own word until then: perhaps
+        /// another app's name.
+        program: Option<(u32, Program)>,
+    }
 
     impl Latest {
         pub(crate) fn set(&self, focus: Option<Focus>) {
-            *self.0.lock().unwrap_or_else(PoisonError::into_inner) = focus;
+            let pid = focus.as_ref().map_or(0, |f| f.pid);
+            let known = |w: &Word| w.program.as_ref().is_some_and(|(p, _)| *p == pid);
+            // Only the backend's own thread sets it, so this can't have
+            // changed below; the disk isn't read while others wait.
+            let is_known = known(&self.word());
+            let program = (pid != 0 && !is_known).then(|| Program::of(pid)).flatten();
+            let mut word = self.word();
+            word.focus = focus;
+            if !is_known {
+                word.program = program.map(|p| (pid, p));
+            }
+        }
+
+        fn word(&self) -> std::sync::MutexGuard<'_, Word> {
+            self.0.lock().unwrap_or_else(PoisonError::into_inner)
         }
 
         fn get(&self) -> Option<Focus> {
-            self.0
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .clone()
+            self.word().focus.clone()
+        }
+
+        /// What process `pid`, the one in front, runs now; or ran, if it has
+        /// just ended.
+        fn program(&self, pid: u32) -> Option<Program> {
+            Program::of(pid).or_else(|| {
+                let kept = self.word().program.clone();
+                kept.filter(|(p, _)| *p == pid).map(|(_, program)| program)
+            })
         }
     }
 
@@ -439,7 +469,9 @@ mod worker {
                 .filter(|f| f.is_window() && !self.facts.hides_windows());
             self.pair.keep(focus.as_ref().and_then(Focus::window_title));
             let focus = focus?;
-            let program = (focus.pid != 0).then(|| Program::of(focus.pid)).flatten();
+            let program = (focus.pid != 0)
+                .then(|| self.latest.program(focus.pid))
+                .flatten();
             focus.app(program.as_ref(), &self.desktop_files.apps())
         }
 

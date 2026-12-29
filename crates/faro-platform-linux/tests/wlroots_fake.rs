@@ -601,6 +601,46 @@ fn a_late_answer_about_the_window_before_does_not_cover_the_one_in_front() {
     }
 }
 
+/// A program that is killed is gone a moment before its window is. The
+/// window doesn't go by its own word in that moment, which can be another
+/// app's name.
+#[test]
+fn a_window_whose_program_has_just_ended_keeps_its_name() {
+    let desk = Desk::new(wlr::Offers::sway(), two());
+    let front = std::sync::Arc::new(std::sync::Mutex::new((0, "")));
+    fake_sway(&desk, {
+        let front = front.clone();
+        move || {
+            let (pid, title) = *front.lock().unwrap();
+            format!(r#"{{"focused":true,"pid":{pid},"app_id":"firefox","name":"{title}"}}"#)
+        }
+    });
+    let compositor = desk.connect();
+    let window = compositor
+        .foreground(SessionFacts::default(), DesktopFiles::in_dirs([]))
+        .expect("a connection");
+    compositor.link(Duration::from_secs(5));
+    // Whether or not anybody asked for the app while the program ran.
+    for (title, asked) in [("one", true), ("two", false)] {
+        let mut program = std::process::Command::new("sleep")
+            .arg("60")
+            .spawn()
+            .expect("sleep");
+        *front.lock().unwrap() = (program.id(), title);
+        let shown = desk.fake().open_window("firefox", title);
+        wait_until("the window", || window.pid() == Some(program.id()));
+        let app = || window.active_app().map(|a| a.id);
+        if asked {
+            assert_eq!(app().as_deref(), Some("sleep"));
+        }
+        program.kill().expect("killed");
+        program.wait().expect("gone");
+        assert_eq!(app().as_deref(), Some("sleep"), "{title}");
+        desk.fake().close_window(shown);
+        wait_until("none", || app().is_none());
+    }
+}
+
 #[test]
 fn elsewhere_an_app_goes_by_its_id() {
     let desk = Desk::new(wlr::Offers::sway(), two());
