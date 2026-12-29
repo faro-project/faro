@@ -40,7 +40,9 @@ if [ "${1:-}" != --inside ]; then
     ${CARGO:-cargo} test -p faro-service --test linux_session --no-run 2>&1 | tee "$build"
     test=$(sed -n 's/.*Executable.*linux_session.rs (\(.*\)).*/\1/p' "$build")
     [ -n "$test" ] && ${CARGO:-cargo} build -p faro-service -p faro-agent --bins || exit 1
-    target=$(realpath "$(dirname "$test")/..")
+    # Where cargo put it below target/debug depends on the cargo.
+    test=$(realpath "$test")
+    target=${test%/debug/*}/debug
     if [ -n "${FARO_DEB:-}" ]; then
         FARO_DEB=$(realpath -e "$FARO_DEB") || exit 1
         # Inside, /tmp is another one.
@@ -51,7 +53,7 @@ if [ "${1:-}" != --inside ]; then
     for d in "${desktops[@]}"; do
         echo "== $d"
         RIG_LOG=$target/../linux-session/$d "$RIGS/sandbox.sh" \
-            bash "$HERE/linux_session.sh" --inside "$d" "$target" "$(realpath "$test")" ||
+            bash "$HERE/linux_session.sh" --inside "$d" "$target" "$test" ||
             failed+=("$d")
         # The logs are root's, in a folder that is whoever's built.
         chown -R --reference="$target" "$target/../linux-session"

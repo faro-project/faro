@@ -18,8 +18,10 @@ CASES="gnome kde kwin_started_with sway sway_started_with names started_with own
 if [ "${1:-}" != --inside ]; then
     [ "$(id -u)" = 0 ] || { echo "session-programs.sh: needs root" >&2; exit 1; }
     BUILT=$(realpath -e "${BUILT:-$RIGS/../../../target/debug}") || exit 1
-    # The newest: cargo leaves the older ones.
-    MONITOR=$(ls -t "$BUILT"/deps/pipewire_stream-* | grep -v '\.d$' | head -1)
+    # The newest: cargo leaves the older ones. Where they are depends on the
+    # cargo: deps/, or a folder of each below build/.
+    MONITOR=$(find "$BUILT/deps" "$BUILT/build" -name 'pipewire_stream-*' -type f -perm -u+x \
+        -printf '%T@ %p\n' 2> /dev/null | sort -rn | head -1 | cut -d' ' -f2-)
     export BUILT MONITOR RIG_PASS="BUILT MONITOR ${RIG_PASS:-}"
     export RIG_FILES="$RIGS/session-programs.sh ${RIG_FILES:-}"
     failed=()
