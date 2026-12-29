@@ -165,13 +165,13 @@ class ScreensTest {
 
     @Test
     fun settings() = both {
-        SettingsScreen("0.8.2-beta.1", LeaveUi.Idle, null, SettingsActions())
+        SettingsScreen("0.9.0-beta.1", LeaveUi.Idle, null, SettingsActions())
     }
 
     @Test
     fun settingsLeaveFailed() = both {
         SettingsScreen(
-            "0.8.2-beta.1",
+            "0.9.0-beta.1",
             LeaveUi.Failed(
                 ErrorText(
                     "Couldn't reach your instance",
@@ -187,7 +187,7 @@ class ScreensTest {
     @Test
     fun leftFaro() = both {
         SettingsScreen(
-            "0.8.2-beta.1",
+            "0.9.0-beta.1",
             LeaveUi.Done("Your allies were told, and Faro's device protection is off on this phone."),
             null,
             SettingsActions(),
