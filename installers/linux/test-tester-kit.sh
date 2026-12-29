@@ -103,7 +103,7 @@ journal() { # the same; it says nothing when there is nothing
     printf '%s' "$ERR" > "$work/journal-complaint"
     stub journalctl <<EOS
 [ "\$1 \$2" = "-b -q" ] || { echo "stand-in: \$*" >&2; exit 2; }
-case "\$*" in *-o\ verbose*) cat '$work/history'; echo '${HISTORY_ERR:-}' >&2; exit ;; esac
+case "\$*" in *-o\ verbose*) cat '$work/history'; echo '${HISTORY_ERR:-}' >&2; exit ${HISTORY_CODE:-0} ;; esac
 cat '$work/journal-complaint' >&2
 [ -z "${KILLED:-}" ] || exit 137
 grep -iE 'avc: +denied' '$work/journal'
@@ -425,8 +425,33 @@ ERR=$'No journal files were opened due to insufficient permissions.\n' journal <
 kit "no journal" installed
 says "COULD NOT LOOK: what a person's own systemd and bus refused (No journal files were opened due to insufficient permissions.)"
 silent '^OK|^NOT AS EXPECTED'
-ERR="" journal < /dev/null
+# Without any journal, journalctl says nothing at all, as when it finds nothing.
+# Only what the service wrote shows that there is one.
+NO_JOURNAL="COULD NOT LOOK: what a person's own systemd and bus refused"
+NOTHING_THERE="$NO_JOURNAL (the journal has nothing of Faro's service since the start of the computer)"
+history
+for HISTORY_CODE in 1 0; do
+    ERR="" journal < /dev/null
+    kit "nothing in the journal, and journalctl ends with $HISTORY_CODE" installed
+    says "$NOTHING_THERE"
+    silent '^OK|^NOT AS EXPECTED'
+done
+refusal 4242 faro-service read | ERR="" ausearch 0
+kit "nothing in the journal, beside a refusal of Faro's" installed
+says "$NOTHING_THERE"
+says "NOT AS EXPECTED: refused, how often and what: 1 { read } comm=\"faro-service\" $FORM"
+silent '^OK'
 ERR=$'<no matches>\n' ausearch 1 < /dev/null
+AGENTS=4300 history 4242
+HISTORY_CODE=1 ERR="" journal < /dev/null
+kit "the service's journal was not read to the end" installed
+says "$NO_JOURNAL (journalctl ended with 1)"
+silent '^OK|^NOT AS EXPECTED'
+HISTORY_ERR="Journal file x corrupted, ignoring file." ERR="" journal < /dev/null
+kit "the service's journal is damaged, and nothing was refused" installed
+says "$NO_JOURNAL (Journal file x corrupted, ignoring file.)"
+silent '^OK|^NOT AS EXPECTED'
+ERR="" journal < /dev/null
 # What was found is only part of it, though the program ended well.
 CUT="Journal file /var/log/journal/0123456789abcdef0123456789abcdef/user-1000.journal corrupted, ignoring file."
 CUT_SAID="COULD NOT LOOK: what a person's own systemd and bus refused (${CUT/0123456789abcdef0123456789abcdef/...})"

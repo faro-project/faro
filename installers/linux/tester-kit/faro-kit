@@ -502,7 +502,7 @@ part_installed() {
 # can't be told is COULD NOT LOOK: it isn't known to be Faro's either. The same
 # goes for a log that ausearch or journalctl did not read to the end.
 refusals() {
-    local said theirs history now code=0 clean=1 known="" count whose what
+    local said theirs history now why code=0 clean=1 known=1 journal=1 count whose what
     if [ "$(getenforce)" = Disabled ]; then unseen "what SELinux refuses" "it is switched off"; return; fi
     now=$(date +%s)
     # Without --debug it leaves out an event with a damaged record silently.
@@ -519,17 +519,28 @@ refusals() {
     code=0
     theirs=$(as_root journalctl -b -q -o cat -g 'avc: +denied' \
         _TRANSPORT=journal _TRANSPORT=stdout _TRANSPORT=syslog 2> "$STATE/err") || code=$?
-    # With nothing to show journalctl fails too, with 1, and says nothing.
+    # With nothing to show journalctl fails too, with 1, and says nothing. It does
+    # the same where there is no journal; what follows tells the two apart.
     if complained || [ $code -gt 1 ]; then
-        clean=; unseen "what a person's own systemd and bus refused" "$(error)"
+        journal=; clean=; unseen "what a person's own systemd and bus refused" "$(error)"
     fi
     # What the service has written since the start of the computer: which
     # processes it and its agents were, and what the service ran as, before a
     # restart too. Without all of it a refusal can still be Faro's, but not be
-    # cleared by its type.
+    # cleared by its type. The service writes when it starts (unless its log_level
+    # is changed), so with nothing of it there is no journal, or not enough of one
+    # to say that nothing was refused.
+    code=0; why=
     history=$(as_root journalctl -b -q -o verbose --output-fields=_PID,_SELINUX_CONTEXT,MESSAGE \
-        _SYSTEMD_UNIT=faro-service.service 2> "$STATE/err") && known=1
-    ! complained || known=
+        _SYSTEMD_UNIT=faro-service.service 2> "$STATE/err") || code=$?
+    if complained; then why=$(error)
+    elif ! grep -qE '^ +_PID=[0-9]+$' <<< "$history"; then
+        why="the journal has nothing of Faro's service since the start of the computer"
+    elif [ $code != 0 ]; then why="journalctl ended with $code"; fi
+    if [ -n "$why" ]; then
+        known=; clean=
+        [ -z "$journal" ] || unseen "what a person's own systemd and bus refused" "$why"
+    fi
     # Whose a refusal is:
     # - Faro's, if it names Faro or comes from one of its processes. Their
     #   threads have names of their own ("tokio-rt-worker"). A name with a space
