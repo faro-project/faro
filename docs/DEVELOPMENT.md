@@ -409,7 +409,7 @@ The extension answers only a process that hides itself, as the agent and the pro
 
 The KWin backend (`faro_platform_linux::kde`, [LINUX.md §6.3](LINUX.md#63-kde-plasma-on-wayland)) is tested against a stand-in for KWin (`tests/common/kwin.rs`, `tests/kde_fake.rs`) on the same private `dbus-daemon`. The helper process that calls KWin is the test program itself, started again, so `kwin_capture_helper` shows as an ignored test. The app in front (`kde::front`, [LINUX.md §7.1](LINUX.md#71-the-app-in-front-and-its-window-title)) has its own tests in `tests/kde_front.rs`. The stand-in only makes the calls the KWin script would make. The script itself, `kde/front.js`, runs in `tests/kwin_script.rs` with Node.js against stand-ins for what KWin gives a script (the cases are in `kwin_script.js`). What a real KWin gives it, they can't tell: after a change, run it in one too.
 
-`cargo run -p faro-platform-linux --example kde_probe` does in the session it is run in what the agent does, and prints each frame's display, size and average colour, how long the round took, and whether KWin or the portal gave it. It writes no pixels. KWin answers only a program that a desktop file in `/usr/share/applications` names; the example's own documentation has the file to install, and to remove afterwards. That is the tool for spike L3. With `--front 60` it captures nothing and prints for a minute the app in front each time it changes (its title only with `--titles`), which needs no desktop file: the tool for spike L7. `gdbus call --session --dest org.kde.KWin --object-path /Scripting --method org.kde.kwin.Scripting.unloadScript faro-window-in-front` takes the script away; it should be back within about ten seconds. What a script prints or gets wrong is in KWin's own log.
+`cargo run -p faro-platform-linux --example kde_probe` does in the session it is run in what the agent does, and prints each frame's display, size and the average colour of each quarter, how long the round took, and whether KWin or the portal gave it. It writes no pixels. KWin answers only a program that a desktop file in `/usr/share/applications` names; the example's own documentation has the file to install, and to remove afterwards. That is the tool for spike L3. With `--front 60` it captures nothing and prints for a minute the app in front each time it changes (its title only with `--titles`), which needs no desktop file: the tool for spike L7. `gdbus call --session --dest org.kde.KWin --object-path /Scripting --method org.kde.kwin.Scripting.unloadScript faro-window-in-front` takes the script away; it should be back within about ten seconds. What a script prints or gets wrong is in KWin's own log.
 
 `sudo crates/faro-platform-linux/rigs/kde-capture.sh [PART…]` tries the backend on a headless KWin (build first: `cargo build -p faro-platform-linux --examples`): `screens` (four at once), `replaced` (the program's file replaced and removed while it runs), `shadowed` (a member's desktop file takes the permission away), `reworded` (the same with files that hide it, or that Faro and KDE could read differently, some by a link to the program), `linked` (a link in the member's folder by the name of a system's program, and more files than can be looked through), `impostor` (another program under KWin's name), `unloaded` (the script unloaded again and again), `gone` (KWin leaves while the script counts as off) and `xwayland` (an X11 window that lies about its process). Eight to thirteen minutes in all, as some parts try again until KWin takes the entry they mean.
 
@@ -447,6 +447,8 @@ The scripts' own comments have the settings, the packages they need (Ubuntu 24.0
 `sudo crates/faro-platform-linux/rigs/test.sh` checks these last three in a few seconds: that an X11 rig works beside an X server on `:0`; that a file written in each of those places, and a line added to `/etc/passwd`, are not there afterwards; that the rig has no network interface but the loopback; that a second rig is refused; and that a killed one leaves no process. It doesn't look for changes in the places that are not the rig's own (`/dev`, `/var/log`, other homes).
 
 `sudo crates/faro-platform-linux/rigs/session-programs.sh [CASE…]` tries the service's look at the programs a session is seen through ([LINUX.md §5.4](LINUX.md)), about four minutes for all its ten cases: nothing found on GNOME, KDE and sway as they are, and then each thing a member can put in their place, `hold.py` being most of them. Build first: `cargo build -p faro-platform-linux --example session_look --example portal_probe` and `cargo test -p faro-platform-linux --test pipewire_stream --no-run`. On a computer of your own, `sudo target/debug/examples/session_look UID gnome|kde|sway|x11` prints what the service would find, and changes nothing; `session_look context` says whether it takes the computer for a virtual machine, behind a VPN or used from elsewhere.
+
+`sudo crates/faro-platform-linux/rigs/capture.sh [kwin|gnome]` is the short run of the two for CI, about a minute (build first: `cargo build -p faro-platform-linux --examples`; needs `swaybg`): each screen's picture at its size and in its colours, GNOME's dialog answered once and not shown again, the app in front, and who is refused.
 
 `sudo crates/faro-platform-linux/rigs/sway.sh [PART…]` tries the backend for sway and other Wayland desktops ([LINUX.md §6.4](LINUX.md)) on a real sway and labwc that draw to memory, about four minutes for all: two screens with their colours in the right corners, turned in all eight ways, off, plugged in and unplugged; `woken`, which shows that this sway gives no picture of a screen in memory after it was off, and that the agent reports it ([LINUX.md §19](LINUX.md)); the app in front; a sway of the member's own, which must not be believed; a locked screen; and `portal`, the same through `xdg-desktop-portal-wlr`. `BROWSER` names a browser's command for the part `browser`. Build first: `cargo build -p faro-platform-linux --examples`. On such a desktop of your own, `cargo run -p faro-platform-linux --example wlroots_probe` shows what the agent would see, and never writes a picture anywhere.
 
@@ -510,6 +512,27 @@ sudo CARGO="sudo -H -u $USER $(command -v cargo)" crates/faro-service/tests/linu
 ```
 
 The logs, which the rig writes as root, are then handed to the owner of the build, so that a later `cargo clean` of yours can remove them.
+
+#### The package under a real systemd (Linux)
+
+`linux_session.sh` has stand-ins for logind and systemd. `crates/faro-service/tests/systemd_session.sh` has the real ones: this computer's own systemd, booted in the sandbox by `rigs/systemd.sh`, with its journal, its D-Bus and logind. dpkg installs the package, its unit runs as it is with its hardening, sessions are opened as `login` or a display manager opens them (through PAM), and the desktop's compositor runs in the account's own systemd manager. The checks (`tests/linux_session/systemd.rs`):
+
+- the unit is enabled and runs, its directories have their modes, and the journal gets each line with its priority;
+- the agent and its helpers are in `/user.slice/user-<uid>.slice/faro-agent-<session>.scope`, keep the unit's system-call filters and private mounts, and still capture and name the app in front;
+- `systemctl restart` replaces the agent, `stop` leaves none, and after a crash systemd starts the service again;
+- another program of the account's, and a copy of the agent, are refused; on X11 also an agent that root traces from its first moment, and one whose file others may write;
+- on X11: two accounts on one seat and switching between them, a logout, and a session from a text console, whose type stays `tty`;
+- `dpkg --purge` while an agent runs tells the allies, and leaves no agent, scope or file.
+
+```sh
+cargo build -p faro-service -p faro-agent --bins
+installers/linux/build-packages.sh --dev --no-onnx --programs target/debug
+sudo FARO_DEB=$(ls $PWD/target/linux-packages/faro_*.deb) crates/faro-service/tests/systemd_session.sh   # or x11, gnome, kwin
+```
+
+Three to ten minutes each. It needs what the rigs need, and `libpam-systemd` and `dbus-user-session`. The output stays in `target/systemd-session/<desktop>/`, with the whole journal. `--here` uses the systemd that runs the computer and is for CI's throwaway runners alone: it installs and purges Faro and makes accounts.
+
+`sudo crates/faro-platform-linux/rigs/systemd.sh COMMAND` boots the same systemd for something else.
 
 `cargo test` lists these tests as ignored; run by themselves they refuse to start.
 
@@ -1284,7 +1307,7 @@ Every workflow runs on GitHub's hosted runners, and **no workflow may use a self
 |---|---|
 | `macos-15` (Apple Silicon) | `test (macos)` (also `faro-detect` with ONNX Runtime), `macos-pkg`, the release package (`release.yml`), `model` in `android.yml` (the image model) |
 | `macos-15-intel` | `test (macos-intel)` (also `faro-detect` with ONNX Runtime), `macos-pkg-intel` |
-| `ubuntu-24.04` | `android` (`android.yml`: the Android app and its Rust core, on pushes to `main` and pull requests that touch them), `workflows`, `fmt`, `test (linux)`, `web`, `deny`, `release-scripts`, the amd64 container build and the multi-arch publish, the nightly `fuzz` workflow; in `release.yml` everything else on Linux, including the signing jobs; all of `update-timestamp.yml` |
+| `ubuntu-24.04` | `android` (`android.yml`: the Android app and its Rust core, on pushes to `main` and pull requests that touch them), `workflows`, `fmt`, `test (linux)`, `linux-session`, `linux-desktops`, `linux-packages` (in an `ubuntu:22.04` container), `linux-packages-check`, `web`, `deny`, `release-scripts`, the amd64 container build and the multi-arch publish, the nightly `fuzz` workflow; in `release.yml` everything else on Linux, including the signing jobs; all of `update-timestamp.yml` |
 | `xcode-27` (Xcode 27 on macOS 27, Apple Silicon) | `ios` |
 | `ubuntu-24.04-arm` | the arm64 container build, and the arm64 server build in `release.yml` |
 | `windows-2025` | `test (windows)`, `windows-msi`, the release MSI (`release.yml`) |
@@ -1293,10 +1316,12 @@ Both container platforms build natively, never under QEMU. The repository variab
 
 **Cost.** The repository is public, so GitHub's standard hosted runners cost nothing; larger runners would. A new push to a pull request still cancels its older CI run.
 
-**Artifacts and logs are public.** Anyone signed in to GitHub can read a run's log and download its artifacts. So nothing that only the project should see goes in either: the unsigned development packages (whose service accepts any program as the agent) are uploaded only when a manual CI run asks for them (`dev_packages`, kept 3 days), and otherwise only as a one-day handoff from `macos-pkg` to `macos-pkg-intel`, which deletes it; a release dry run deletes its artifacts once its draft has them; and fuzzing crashes are uploaded only encrypted ([Fuzzing](#fuzzing)).
+**Artifacts and logs are public.** Anyone signed in to GitHub can read a run's log and download its artifacts. So nothing that only the project should see goes in either: the unsigned development packages (whose service accepts any program as the agent) are uploaded only when a manual CI run asks for them (`dev_packages`, kept 3 days), and otherwise only as a one-day handoff from `macos-pkg` to `macos-pkg-intel` and from `linux-packages` to `linux-packages-check`, which delete it; the Linux desktop jobs upload nothing; a release dry run deletes its artifacts once its draft has them; and fuzzing crashes are uploaded only encrypted ([Fuzzing](#fuzzing)).
 
 **Registry credentials.** The image is pushed with the job's `GITHUB_TOKEN`; there is no other registry secret. Only the `build` job (pushes to `main` and manual runs) and the `publish multi-arch image` job have `packages: write`, and only they log in to `ghcr.io`, logging out when the job ends. On a pull request the `test` job builds and smoke-tests both platforms with a read-only token, and pushes nothing. Both jobs show as `build (linux/amd64)` and `build (linux/arm64)`.
 
 The workflows install Rust (`dtolnay/rust-toolchain`), Node (`actions/setup-node`), cargo-about, cargo-deny and WiX themselves; everything else comes with GitHub's runner images. The `ios` job installs `xcodegen` with Homebrew. The jobs that read an update signing key (`layout` in `release.yml`, `timestamp` and `renew-targets` in `update-timestamp.yml`) use the runner's own `rustup` instead (`release/build-faro-release.sh`), so the only actions in them are checkout and the artifact actions.
+
+**Jobs that don't fail the run yet.** `linux-session`, `linux-desktops`, `linux-packages`, `linux-packages-check`, and the steps for the Linux package scripts and the Linux notices have `continue-on-error`, because they were written before any run on GitHub ([LINUX.md §17](LINUX.md)). The run is green when they fail: open the job. Take the line away from one that has passed a few times.
 
 **Pinned actions.** Every `uses:` names a full commit SHA, with the release it is in as a comment (`actions/checkout@<sha> # v5.1.0`), so a tag or branch moved upstream can't change what runs here. `dtolnay/rust-toolchain` has no releases: it is pinned to a commit of its `master` branch, which needs the `toolchain:` input. The `workflows` job in `ci.yml` runs `.github/check-workflows.sh`, which fails on an unpinned action and runs actionlint over every workflow (a workflow GitHub can't parse runs nothing, and nothing says so on the pull request). Dependabot (`.github/dependabot.yml`) proposes new SHAs once a month. To pin a new action, look up the commit of its release tag with `gh api repos/<owner>/<repo>/commits/<tag> --jq .sha`.

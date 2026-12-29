@@ -32,6 +32,7 @@ Monitoring on Linux. The same protocol version as `0.8.2-beta.1`, which was neve
 
 - **Updates for Linux could not have been released.** The names a release lists Linux packages under (`linux-deb` and the like) were refused by the program that signs the list, and by every client that reads it, on all platforms.
 - **Linux: on Ubuntu 22.04 one monitor's lost stream no longer ends them all.**
+- **Linux: monitoring starts five seconds sooner after a login.** The service asked the account's systemd for the desktop's settings and never understood the answer of a real one, so it waited and went on without them.
 - **Linux: a desktop without screen sharing no longer counts as one whose sharing failed.** Its portal answers in a way the agent didn't recognise.
 - **Linux, X11: a program could shrink what is captured** ([LINUX.md §6.1](docs/LINUX.md)). One `xrandr --setmonitor` command made every capture ten by ten pixels, and nobody was told. What the screens really show is now captured whole, whatever the monitor list says. Xwayland 22.1, which Ubuntu 22.04 has, is now recognised and refused like newer ones.
 - **Linux: one app had up to three names** ([LINUX.md §7.1](docs/LINUX.md)). The name in a report is now the one in the app's desktop file, the same on X11, GNOME and KDE. Python, Java, Electron and Wine programs are told apart instead of all being "python3.12" or "java". Tor Browser is recognised as such, and no longer passes for Firefox.
