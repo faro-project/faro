@@ -23,6 +23,14 @@
 #                  Android app, for the draft release. A real release builds
 #                  none until the APK has a signing key and an update path
 #                  (docs/ANDROID.md §11)
+#   linux-packages dry runs only: Faro's .deb, .rpm and Arch package with the
+#                  image model, built in an Ubuntu 22.04 container with a
+#                  throwaway package key, for the draft release. A real
+#                  release builds none, and warns, until there is a Linux
+#                  package key (docs/LINUX.md §12.2, §13.3)
+#   linux-packages-check
+#                  dry runs only: installs and removes those packages in a
+#                  container of each distribution
 #   ally           dry runs only: unsigned development builds of Faro Ally
 #                  (a .dmg for Apple Silicon Macs, an installer for 64-bit
 #                  Windows), for the draft release. A real release builds
@@ -176,6 +184,7 @@ jobs:
             channels="stable and beta"
             [[ "$prerelease" == true ]] && channels="beta only"
             echo "::notice title=Release::Releasing $version to $channels."
+            echo "::warning title=NO LINUX PACKAGES::This release has NO Linux packages: there is no Linux package key yet, and packages with a throwaway key are never released (docs/LINUX.md §12.2). Only a dry run builds them."
           fi
 
   macos-pkg:
@@ -615,6 +624,101 @@ jobs:
           retention-days: 1
       - if: always()
         run: rm -rf dist "$RUNNER_TEMP/model" "$RUNNER_TEMP/domains"
+
+  # Faro's own .deb, .rpm and Arch package, for a dry run's draft release
+  # only. --dry-run, not --dev: these are the programs members would get,
+  # whose service checks which program its agent is, with a package key made
+  # in this job and thrown away. No update root is in them, so they never
+  # update themselves. A real release has none until the project has a Linux
+  # package key (docs/LINUX.md §12.2) and this job a way to use it (§19,
+  # T20); `prepare` warns of it. Built in an Ubuntu 22.04 container on the
+  # 24.04 runner, for that release's glibc (§13.3), as ci.yml's job of the
+  # same name does without the model. The model is the one the macOS job
+  # built.
+  #
+  # Not a `release-*` artifact, so `layout` never lists them. The signed
+  # envelopes, which only an update channel has a use for, stay here.
+  linux-packages:
+    needs: [prepare, macos-pkg]
+    if: needs.prepare.outputs.dry_run == 'true'
+    runs-on: ubuntu-24.04
+    container: ubuntu:22.04
+    timeout-minutes: 90
+    # In a container the default is sh.
+    defaults:
+      run:
+        shell: bash
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+      DEBIAN_FRONTEND: noninteractive
+    steps:
+      - name: System packages
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            ca-certificates curl git build-essential pkg-config \
+            libpipewire-0.3-dev libclang-dev binutils unzip python3
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: echo "::warning title=DEVELOPMENT LINUX PACKAGES::Dry run. The .deb, .rpm and Arch package are unsigned development builds with a throwaway package key, and they never update themselves. Only for a test machine, or a tester who has been told so (docs/DEVELOPMENT.md, Development builds for testers)."
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, 2026-11-15
+        with:
+          toolchain: stable
+      # No build cache: a release builds from clean sources.
+      - name: cargo-about
+        run: release/notices/third-party.sh --install-cargo-about
+      # Into the workspace, not `runner.temp`: in a container that expression
+      # is the path on the runner, and the steps see another one.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: data-model
+          path: target/release-model
+      - name: Build the packages
+        run: installers/linux/build-packages.sh --dry-run --model target/release-model/model
+      # `-dev` in each name, as the other development builds have. GitHub
+      # also changes a `~`, which the .deb's and the .rpm's own names have, in
+      # the name of a release's file, and SHA256SUMS would no longer fit.
+      - name: Name them
+        run: |
+          shopt -s nullglob
+          mkdir -p dist
+          for kind in amd64.deb x86_64.rpm x86_64.pkg.tar.zst; do
+            files=(target/linux-packages/faro[-_]*"$kind")
+            (( ${#files[@]} == 1 )) || { echo "::error::Expected one $kind, found ${#files[@]}"; exit 1; }
+            cp "${files[0]}" "dist/Faro-$VERSION-dev-$kind"
+          done
+          ls -l dist
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: draft-linux
+          path: dist/Faro-*
+          if-no-files-found: error
+          retention-days: 1
+      - if: always()
+        run: rm -rf dist target/release-model target/linux-packages
+
+  # Those packages, installed, installed again and removed in a container of
+  # each distribution with its own package manager, and the model loaded there
+  # (installers/linux/check-packages.sh). On the runner itself, which has
+  # docker. A failure fails the run, not the draft: `publish` says so, and the
+  # maintainer decides before anyone gets them.
+  linux-packages-check:
+    needs: linux-packages
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: draft-linux
+          path: target/linux-packages
+      - name: Install and remove them
+        run: |
+          # The script wants the build's list. The artifact actions have
+          # already compared the files with what was uploaded.
+          (cd target/linux-packages && sha256sum -- Faro-* > SHA256SUMS)
+          installers/linux/check-packages.sh
+      - if: always()
+        run: rm -rf target/linux-packages
 
   # Development builds of Faro Ally (apps/ally), for a dry run's draft
   # release only: unsigned, with no push relay and no update check. A real
@@ -1065,9 +1169,9 @@ jobs:
         run: rm -rf "$RUNNER_TEMP/layout"
 
   publish:
-    needs: [prepare, server, layout, publish-layout, android-apk, ally, ally-android, ally-linux]
+    needs: [prepare, server, layout, publish-layout, android-apk, linux-packages, linux-packages-check, ally, ally-android, ally-linux]
     # A release after its layout is live; a dry run after its layout is
-    # verified. A dry run also waits for the Android and Faro Ally
+    # verified. A dry run also waits for the Android, Linux and Faro Ally
     # development builds, and makes the draft with whichever of them built:
     # a failed one fails the run, not the draft.
     if: >-
@@ -1096,8 +1200,8 @@ jobs:
           pattern: release-*
           path: ${{ runner.temp }}/dist
           merge-multiple: true
-      # A dry run's development builds of the Android app and Faro Ally,
-      # for the draft only. They are not on the update channel.
+      # A dry run's development builds of the Android app, the Linux packages
+      # and Faro Ally, for the draft only. They are not on the update channel.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: env.DRY_RUN == 'true'
         with:
@@ -1141,6 +1245,20 @@ jobs:
           mapfile -t tags < <(jq -r '.tags[] | "-t", .' <<< "$DOCKER_METADATA_OUTPUT_JSON")
           docker buildx imagetools create "${tags[@]}" "${refs[@]}"
           docker buildx imagetools inspect "$IMAGE:$VERSION"
+
+      # The failed job fails the run already. This says what the draft lacks,
+      # or has and shouldn't be handed on.
+      - name: The Linux packages
+        if: env.DRY_RUN == 'true'
+        env:
+          BUILD: ${{ needs.linux-packages.result }}
+          CHECK: ${{ needs.linux-packages-check.result }}
+        run: |
+          if [[ "$BUILD" != success ]]; then
+            echo "::error title=No Linux packages::The draft has NO Linux packages: linux-packages ended with \"$BUILD\"."
+          elif [[ "$CHECK" != success ]]; then
+            echo "::error title=Linux packages not checked::The draft has Linux packages that did not pass linux-packages-check (\"$CHECK\"). Read that job before you give them to anyone."
+          fi
 
       - name: Release notes and checksums
         run: |

@@ -31,7 +31,7 @@ names() {
 docs="$repo_url/blob/$commit/docs"
 
 echo "> [!WARNING]"
-echo "> **Development builds, for testers. Not a release.** Nothing here is signed by the Faro project, and nothing here updates itself. On a computer, a development build's monitoring can be got around: its service accepts any program as the agent. Install one only if you agreed to test Faro and an instance has invited you, and read [If you were given a test build]($docs/BETA.md#if-you-were-given-a-test-build) first."
+echo "> **Development builds, for testers. Not a release.** Nothing here is signed by the Faro project, and nothing here updates itself. On a Mac or a Windows PC, a development build's monitoring can be got around: its service accepts any program as the agent. The Linux packages check that, but nobody has used them yet. Install one only if you agreed to test Faro and an instance has invited you, and read [If you were given a test build]($docs/BETA.md#if-you-were-given-a-test-build) first."
 echo
 echo "## Faro $version, development builds"
 echo
@@ -53,7 +53,20 @@ ally="$(names 'Faro-Ally-*')"
 if [[ -n "$ally" ]]; then
     echo "- **Faro Ally** (the Mac and Windows ones are unsigned, so macOS and Windows will warn before opening them, and the Android one is signed with a throwaway key): $ally. The Mac build is for Apple Silicon only. The Android build is for Android 7 or later, on arm64 phones and x86_64 emulators. No update check."
 fi
-echo "- **Not here:** there is no Linux package of Faro yet, and the iPhone apps can only be installed through Xcode or TestFlight."
+deb="$(names 'Faro-*-dev-amd64.deb')"
+rpm="$(names 'Faro-*-dev-x86_64.rpm')"
+arch="$(names 'Faro-*-dev-x86_64.pkg.tar.zst')"
+if [[ -n "$deb$rpm$arch" ]]; then
+    echo "- **Linux** (64-bit x86_64), monitoring only: no website blocking, no icon and no notice at sign-in. **It has never run on a desktop that a person uses:** you would be the first. Read [A Linux test build]($docs/BETA.md#a-linux-test-build) before you install it, and [On Linux]($docs/MEMBER-GUIDE.md#on-linux) for enrolling and the rest."
+    [[ -z "$deb" ]] || echo "  - **Ubuntu** (22.04 or later): $deb. \`sudo apt install ./<file>\`"
+    [[ -z "$rpm" ]] || echo "  - **Fedora** (44 or 45): $rpm. \`sudo dnf install ./<file>\`"
+    [[ -z "$arch" ]] || echo "  - **Arch**: $arch. \`sudo pacman -U ./<file>\`"
+    echo "  - Remove it with \`sudo /usr/lib/faro/faro-uninstall\`, which tells your allies first."
+    echo "  - They are not signed, and the package key in them was made for this build and thrown away. Before this build, packages without the image check were installed and removed in containers: on Ubuntu 22.04, 24.04 and 26.04, and on Fedora 44 and 45 and Arch only without the packages Faro depends on ([what was run]($docs/LINUX.md#19-phases-and-tasks))."
+    echo "- **Not here:** the iPhone apps can only be installed through Xcode or TestFlight."
+else
+    echo "- **Not here:** this build has no Linux package of Faro, and the iPhone apps can only be installed through Xcode or TestFlight."
+fi
 server="$(names 'faro-server-*')"
 if [[ -n "$server" ]]; then
     echo "- **Instances:** the \`faro-server\` binaries for Linux (glibc 2.41 or newer, as in Debian 13), each with its third-party licences (\`-third-party.txt\`). No container image is made for a development build. See [SELF-HOSTING.md]($docs/SELF-HOSTING.md)."
