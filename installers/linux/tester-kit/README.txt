@@ -27,9 +27,11 @@ What you need: Ubuntu 22.04 or later, Fedora or Arch, with PipeWire's library
 4. Repeat it in the other desktops you have (GNOME, KDE, "on Xorg").
 
 5. Read ~/faro-results.txt. It holds versions, times, sizes and the names of
-   the apps that were in front while a part ran. No picture, window title,
-   website, account name or computer name should be in it; if you find one,
-   take it out and tell us. Then send it to whoever gave you this kit.
+   the apps that were in front while a part ran. The part "installed", which is
+   for a computer with Faro, also names the programs that SELinux refused
+   something, where they may be Faro's. No picture, window title, website,
+   account name or computer name should be in it; if you find one, take it out
+   and tell us. Then send it to whoever gave you this kit.
 
 6. When you are done:
 
