@@ -1,6 +1,7 @@
 //! What the Linux service looks at once a minute, and what it says of it
 //! (LINUX.md §8.1): Faro's own files and unit
-//! ([`faro_platform_linux::integrity`]), the programs each member's session
+//! ([`faro_platform_linux::integrity`]), its extension of GNOME Shell, which
+//! it also puts in place ([`faro_platform_linux::gnome_install`]), the programs each member's session
 //! is seen through ([`faro_platform_linux::session_programs`]), and whether
 //! the computer is a virtual machine, behind a VPN or used from elsewhere
 //! ([`faro_platform_linux::tamper`]).
@@ -25,12 +26,14 @@
 
 use crate::linux;
 use faro_platform_linux::desktop::SessionKind;
+use faro_platform_linux::gnome_install::Extension;
 use faro_platform_linux::logind::LogindSession;
 use faro_platform_linux::session_programs::{self, About, Note, Role};
 use faro_platform_linux::tamper::{self, By, Edge, Observation, Remote};
 use faro_platform_linux::{integrity, launch};
 use faro_proto::body::TamperSignal;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 /// How often everything is looked at.
@@ -233,7 +236,8 @@ impl Reports {
 }
 
 /// Take a look. `context`: also at the things [`Observation`] is about.
-pub async fn look(context: bool) -> Looked {
+/// `extension`: what is kept from one look to the next.
+pub async fn look(context: bool, extension: Arc<Mutex<Extension>>) -> Looked {
     let unit = integrity::loaded_unit().await;
     if let Err(e) = &unit {
         tracing::debug!(error = %e, "systemd doesn't say which files Faro's unit has");
@@ -242,7 +246,10 @@ pub async fn look(context: bool) -> Looked {
     // Without systemd's answer a file only it knows of isn't seen.
     let unknown: BTreeSet<Of> = unit.is_none().then_some(Of::Files).into_iter().collect();
     let files = tokio::task::spawn_blocking(move || {
-        integrity::installed_files_tamper(packaged(), unit.as_ref())
+        let mut found = integrity::installed_files_tamper(packaged(), unit.as_ref());
+        let mut extension = extension.lock().unwrap_or_else(PoisonError::into_inner);
+        found.extend(extension.look());
+        found
     })
     .await;
     let mut found: Vec<Found> = files

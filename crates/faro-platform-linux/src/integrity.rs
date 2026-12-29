@@ -65,7 +65,8 @@ pub fn checked_paths() -> Vec<&'static str> {
 }
 
 /// The files that must be there on an installed Faro. Not the GNOME Shell
-/// extension, which isn't on every computer, nor the model and the lists,
+/// extension where GNOME looks for it, which isn't on every computer and is
+/// [`crate::gnome_install`]'s to watch, nor the model and the lists,
 /// which the service reports itself when it can't load them.
 pub const REQUIRED: &[&str] = &[
     crate::layout::AGENT_PROGRAM,
@@ -73,6 +74,10 @@ pub const REQUIRED: &[&str] = &[
     crate::layout::DESKTOP_FILE,
     crate::layout::POLKIT_POLICY,
     crate::layout::PIPEWIRE_CLIENT_CONF,
+    "/usr/share/faro/gnome-shell-extension/esm/extension.js",
+    "/usr/share/faro/gnome-shell-extension/esm/metadata.json",
+    "/usr/share/faro/gnome-shell-extension/legacy/extension.js",
+    "/usr/share/faro/gnome-shell-extension/legacy/metadata.json",
 ];
 
 /// What systemd goes by for Faro's unit.
@@ -394,13 +399,20 @@ mod tests {
         assert!(installed.len() >= 9, "{installed:?}");
         let checked = checked_paths();
         for path in &installed {
+            // The directories above a checked path are checked with it.
+            let above = |c: &&str| Path::new(c).starts_with(path);
             assert!(
-                checked.iter().any(|c| Path::new(path).starts_with(c)),
+                checked
+                    .iter()
+                    .any(|c| Path::new(path).starts_with(c) || above(c)),
                 "{path} is installed and not checked"
             );
         }
         for path in REQUIRED {
-            assert!(checked.contains(path), "{path}");
+            assert!(
+                checked.iter().any(|c| Path::new(path).starts_with(c)),
+                "{path} is required and not checked"
+            );
             assert!(
                 installed.iter().any(|i| Path::new(path).starts_with(i)),
                 "{path} is required and not installed"
@@ -463,7 +475,10 @@ mod tree_tests {
                     t.write(f);
                 }
             }
-            t.write(&format!("{}/esm/extension.js", l::GNOME_EXTENSION_DIR));
+            for f in REQUIRED {
+                t.write(f);
+            }
+            t.write(&format!("{}/extension.js", l::GNOME_EXTENSION_DIR));
             t.write("/usr/lib/systemd/system/service.d/10-timeout-abort.conf");
             std::fs::create_dir_all(t.at("/usr/bin")).unwrap();
             symlink(l::SERVICE_PROGRAM, t.at(l::SERVICE_LINK)).unwrap();
@@ -505,7 +520,7 @@ mod tree_tests {
         // A file nobody listed, below a directory that is.
         for f in [
             "/usr/share/faro/models/opennsfw/model.onnx",
-            "/usr/share/gnome-shell/extensions/faro@faro-project.org/esm/extension.js",
+            "/usr/share/gnome-shell/extensions/faro@faro-project.org/extension.js",
         ] {
             t.write(f);
             chown(t.at(f), Some(1000), None).unwrap();

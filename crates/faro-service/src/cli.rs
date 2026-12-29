@@ -1543,6 +1543,7 @@ mod linux_service {
         // One look at a time, beside this loop: a member's session can take
         // its time to answer.
         let mut looking = tokio::task::JoinSet::new();
+        let extension = Arc::default();
         let mut next_look = Instant::now();
         let mut next_full_look = next_look;
         loop {
@@ -1601,7 +1602,7 @@ mod linux_service {
                     if full {
                         next_full_look = Instant::now() + linux_looks::EVERY;
                     }
-                    looking.spawn(linux_looks::look(full));
+                    looking.spawn(linux_looks::look(full, Arc::clone(&extension)));
                 },
                 Some(looked) = looking.join_next() => {
                     match looked {

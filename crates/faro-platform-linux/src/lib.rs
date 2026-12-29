@@ -13,6 +13,7 @@
 //! | KDE Plasma on Wayland | [`kde`]: KWin's `ScreenShot2`, one picture per screen, asked for by a helper process; the portal when KWin can't be asked. The app in front from a script the agent has KWin run ([`kde::front`]) | agent |
 //! | GNOME on Wayland (and KDE's fallback) | [`portal`]: the screen-cast portal with a restore token, a share held open, the talking done by a helper process; [`pipewire`]: the newest picture of each monitor from it | agent |
 //! | sway, and any other Wayland desktop | [`wlroots`]: capture, idle, dark screens and the app in front from the compositor where it offers them, else the portal | agent |
+//! | Faro's GNOME Shell extension, put where GNOME looks for it | [`gnome_install`]: the copy for this computer's GNOME, and whether somebody changed it since | service |
 //! | The app in front on GNOME's Wayland session | [`gnome`]: Faro's GNOME Shell extension, believed only from the shell's own connection and the installed copy; switched on once, reported when off or unable to run | agent |
 //! | What every desktop shares for the app in front | [`front`]: from the desktop's words to an app and a title, the same on each, and neither behind a lock; [`xdg::apps`]: the names in the computer's desktop files | agent |
 //! | The browser's address, on every desktop | [`atspi`]: the accessibility bus, switched on once; only the connection of the browser in front counts; the page is never entered; `scheme://host/` is all that is kept | agent |
@@ -64,6 +65,7 @@ pub mod desktop;
 pub mod display_server;
 pub mod front;
 pub mod gnome;
+pub mod gnome_install;
 pub mod install_cmd;
 pub mod integrity;
 pub mod journal;

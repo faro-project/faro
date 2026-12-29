@@ -11,7 +11,7 @@ Two copies, because GNOME 45 changed how extensions are loaded:
 
 Everything between the imports and the last class is the same text in both; `crates/faro-platform-linux/tests/gnome_extension.rs` fails if they drift apart. With every change, raise the version in both `metadata.json`, both `extension.js` and `gnome::VERSION`, and only add to the interface (LINUX.md §7.1). The agent's side is `crates/faro-platform-linux/src/gnome.rs`.
 
-Not built yet: the top-bar menu and the block screen (§10.2, BLOCKING.md §10a). The packages don't install the extension yet: one directory holds one copy, so the package has to pick `esm/` or `legacy/` for the computer's GNOME when it is installed (`installers/linux/scripts/`, task T21).
+Not built yet: the top-bar menu and the block screen (§10.2, BLOCKING.md §10a). The packages install both copies in `/usr/share/faro/gnome-shell-extension`, and Faro's service puts the one for the computer's GNOME where GNOME looks for it (docs/LINUX.md §13.4, `crates/faro-platform-linux/src/gnome_install.rs`).
 
 ## The interface
 

@@ -29,7 +29,12 @@ pub const DOMAINS_MANIFEST: &str = "/usr/share/faro/domains/domains.manifest.jso
 pub const NOTICES_DIR: &str = "/usr/share/faro/notices";
 /// The agent's PipeWire client configuration (§5.3).
 pub const PIPEWIRE_CLIENT_CONF: &str = "/usr/share/faro/pipewire/client.conf";
-/// The GNOME Shell extension (§7.1).
+/// Both copies of the GNOME Shell extension, `esm/` and `legacy/`, as the
+/// packages install them. GNOME doesn't look here.
+pub const GNOME_EXTENSION_SOURCE: &str = "/usr/share/faro/gnome-shell-extension";
+/// The GNOME Shell extension (§7.1): the copy for this computer's GNOME,
+/// which the service puts here ([`crate::gnome_install`]). No package
+/// database knows of it.
 pub const GNOME_EXTENSION_DIR: &str = "/usr/share/gnome-shell/extensions/faro@faro-project.org";
 /// The GNOME Shell extension's uuid.
 pub const GNOME_EXTENSION_UUID: &str = "faro@faro-project.org";
@@ -128,7 +133,14 @@ mod tests {
                 "{p}"
             );
         }
-        for p in [UPDATE_ROOT, MODEL_MANIFEST, DOMAINS_MANIFEST, NOTICES_DIR] {
+        for p in [
+            UPDATE_ROOT,
+            MODEL_MANIFEST,
+            DOMAINS_MANIFEST,
+            NOTICES_DIR,
+            PIPEWIRE_CLIENT_CONF,
+            GNOME_EXTENSION_SOURCE,
+        ] {
             assert!(p.starts_with(DATA_DIR), "{p}");
         }
         assert!(AGENT_SOCKET.starts_with(RUNTIME_DIR));

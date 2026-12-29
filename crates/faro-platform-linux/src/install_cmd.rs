@@ -7,8 +7,7 @@
 //! from: the package database that owns its program.
 //!
 //! Spike L19 (not run): the tools' behaviour with `unattended-upgrades`
-//! holding the lock, with a package hold, and pacman's with a failing
-//! `pre_remove`. A database that is busy is found before the install
+//! holding the lock and with a package hold. A database that is busy is found before the install
 //! ([`busy_lock_files`]) and counts as "try again later", not as a failed
 //! install.
 
@@ -157,7 +156,7 @@ const RPM_LIMIT: std::time::Duration = std::time::Duration::from_secs(10);
 /// What a program that says little prints, and how it ends. One that isn't
 /// done in time is killed: [`std::io::ErrorKind::TimedOut`].
 #[cfg(target_os = "linux")]
-fn answer_within(
+pub(crate) fn answer_within(
     command: &mut std::process::Command,
     limit: std::time::Duration,
 ) -> std::io::Result<std::process::Output> {

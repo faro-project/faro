@@ -41,6 +41,10 @@ pub struct StatusView {
     /// (`program_files`); `None` where there is none.
     #[serde(default)]
     pub program_files: Option<String>,
+    /// Linux: whether Faro's GNOME Shell extension is where GNOME looks for
+    /// it, or why not; `None` without a GNOME Shell.
+    #[serde(default)]
+    pub gnome_extension: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -80,6 +84,10 @@ pub fn gather(config: &Config, now_ms: i64) -> Result<StatusView, GatherError> {
         service_error: None,
         thresholds: crate::thresholds::build_use(config.dev_thresholds.as_ref()).report(),
         program_files: crate::program_files::status_text(config),
+        #[cfg(target_os = "linux")]
+        gnome_extension: faro_platform_linux::gnome_install::Extension::default().status(),
+        #[cfg(not(target_os = "linux"))]
+        gnome_extension: None,
     };
     let e = match dir.enrollment() {
         Ok(e) => e,
@@ -242,6 +250,7 @@ impl StatusView {
         let Some(e) = &self.enrollment else {
             let _ = writeln!(o, "Not enrolled. State directory: {}", self.state_dir);
             self.thresholds_text(&mut o);
+            self.extension_text(&mut o);
             return o;
         };
         let _ = writeln!(o, "Instance:     {} ({})", e.instance_name, e.instance_url);
@@ -279,6 +288,7 @@ impl StatusView {
             );
         }
         self.thresholds_text(&mut o);
+        self.extension_text(&mut o);
         o.push('\n');
         self.service_text(&mut o, now_ms);
         o
@@ -287,6 +297,12 @@ impl StatusView {
     fn thresholds_text(&self, o: &mut String) {
         if let Some(line) = crate::thresholds::status_line(&self.thresholds) {
             let _ = writeln!(o, "{line}");
+        }
+    }
+
+    fn extension_text(&self, o: &mut String) {
+        if let Some(e) = &self.gnome_extension {
+            let _ = writeln!(o, "GNOME part:   {e}");
         }
     }
 
@@ -624,6 +640,7 @@ mod tests {
             service_error: None,
             thresholds: ThresholdsReport::default(),
             program_files: None,
+            gnome_extension: None,
         }
     }
 
@@ -688,6 +705,17 @@ mod tests {
             log_file: Some("/Library/Logs/Faro/faro-service.log".into()),
             ..StatusReport::default()
         }
+    }
+
+    #[test]
+    fn the_gnome_extension_is_named_enrolled_or_not() {
+        let mut v = view(report(), true);
+        assert!(!v.text(0).contains("GNOME"));
+        v.gnome_extension = Some("installed, for GNOME 46".into());
+        let line = "GNOME part:   installed, for GNOME 46\n";
+        assert!(v.text(0).contains(line));
+        v.enrollment = None;
+        assert!(v.text(0).ends_with(line), "{}", v.text(0));
     }
 
     #[test]

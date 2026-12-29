@@ -138,6 +138,7 @@ fn both_copies_have_the_version_the_agent_was_built_with() {
 const GNOME_OF: &[(&str, u32)] = &[
     ("ubuntu:22.04", 42),
     ("ubuntu:24.04", 46),
+    ("ubuntu:26.04", 50),
     ("debian:12", 43),
     ("fedora:44", 50),
     ("fedora:45", 51),
