@@ -339,8 +339,13 @@ jobs:
             target/linux-packages/SHA256SUMS
           if-no-files-found: error
           retention-days: 1
+      # WirePlumber 0.4.8 ends at once where systemd's folders for logins
+      # aren't there. Every Ubuntu 22.04 has them; the container's image,
+      # in which no systemd runs, doesn't.
       - name: The agent's streams with PipeWire 0.3.48
         run: |
+          mkdir -p /run/systemd/seats /run/systemd/sessions \
+            /run/systemd/users /run/systemd/machines
           installers/linux/fetch-pipewire-headers.sh "$PWD/target/pipewire-headers"
           export PKG_CONFIG_PATH="$PWD/target/pipewire-headers/pkgconfig"
           cargo test -p faro-platform-linux --test pipewire_stream
