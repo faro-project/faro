@@ -10,6 +10,7 @@
 
 mod common;
 
+use std::io::{BufRead as _, BufReader, Write as _};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
@@ -26,8 +27,10 @@ use faro_platform::{
     TamperSignals, DISPLAY_FAIL_AFTER,
 };
 use faro_platform_linux::pixels::Scaled;
+use faro_platform_linux::portal::channel::{self, Channel};
 use faro_platform_linux::portal::notice::Notice;
 use faro_platform_linux::portal::rules::LostAfter;
+use faro_platform_linux::portal::wire::{News, Order};
 use faro_platform_linux::portal::{
     agent_capture, proto, FrameReader, Options, Outputs, PortalCapture, PortalTamper,
 };
@@ -2019,6 +2022,8 @@ fn stopping_while_the_dialog_shows_takes_the_dialog_away() {
 }
 
 const AGENT_BUS: &str = "FARO_TEST_AGENT_BUS";
+/// What the agent to be killed says when it has its share.
+const SHARE_IS_OPEN: &str = "the share is open";
 
 /// Not a test: the agent that
 /// `an_agent_that_is_killed_leaves_no_helper_and_no_share` kills.
@@ -2036,6 +2041,8 @@ fn agent_to_be_killed() {
             bus_address: Some(address),
             helper: portal_helper(),
             reader: Box::new(|_, nodes| {
+                // Not `println!`, which the test harness keeps to itself.
+                writeln!(std::io::stdout(), "{SHARE_IS_OPEN}").expect("say so");
                 Ok(Box::new(FakeReader {
                     nodes: nodes.to_vec(),
                     reading: Arc::default(),
@@ -2047,33 +2054,138 @@ fn agent_to_be_killed() {
     std::thread::sleep(Duration::from_secs(60));
 }
 
+/// Has a stopped helper run on when a test is over, also one that failed: it
+/// then ends by itself, as its channel has.
+struct RunsOn(u32);
+
+impl Drop for RunsOn {
+    fn drop(&mut self) {
+        // SAFETY: a plain call. Mostly there is no such process any more.
+        unsafe { libc::kill(self.0 as libc::pid_t, libc::SIGCONT) };
+    }
+}
+
+/// However the helper hears of it: the kernel closes the dead agent's end of
+/// the channel and kills the helper, in no fixed order. When the channel ends
+/// first, the helper may get to close an open share itself.
+///
+/// Each way is also tested alone. A helper that hangs can't act on the end of
+/// its channel, so only the kernel's kill (`PR_SET_PDEATHSIG`) ends it: that
+/// is here. `a_helper_whose_channel_ends_closes_an_open_share_and_ends` has
+/// the channel without the kill.
 #[test]
 fn an_agent_that_is_killed_leaves_no_helper_and_no_share() {
     let Some(bus) = Bus::start() else { return };
-    // With the share open, and with the dialog still showing.
-    for dialog in [Dialog::Approve, Dialog::Wait] {
+    // With the share open and with the dialog still showing, each with a
+    // helper that runs and with one that hangs.
+    for (open, hangs) in [(true, false), (false, false), (true, true), (false, true)] {
         let portal = FakePortal::start(&bus, &[LEFT]);
-        portal.with(|s| s.dialog = dialog);
+        if !open {
+            portal.with(|s| s.dialog = Dialog::Wait);
+        }
         let mut command = Command::new(std::env::current_exe().expect("this program"));
         common::die_with_the_test(&mut command);
         let mut agent = command
             .args(["--ignored", "--exact", "agent_to_be_killed"])
             .env(AGENT_BUS, &bus.address)
-            .stdout(Stdio::null())
+            .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()
             .expect("an agent");
-        wait_until("the agent has asked", || {
-            portal.with(|s| s.shares + s.dialogs) > 0
-        });
+        let said = BufReader::new(agent.stdout.take().expect("its output"));
+        if open {
+            // Until the agent has it, the helper would still be making it.
+            let mut lines = said.lines().map_while(Result::ok);
+            assert!(lines.any(|l| l.contains(SHARE_IS_OPEN)), "no share");
+        } else {
+            portal.wait_for_dialog();
+        }
         let helper = portal.with(|s| s.callers[0]);
         assert_ne!(helper, agent.id());
         assert!(runs(helper));
+        let _runs_on = hangs.then(|| RunsOn(helper));
+        if hangs {
+            signal(helper, libc::SIGSTOP);
+            wait_until("each of its threads has stopped", || all_stopped(helper));
+        }
         agent.kill().expect("kill the agent");
         agent.wait().expect("the agent's end");
         wait_until("the helper is gone", || !runs(helper));
         wait_until("the session is gone", || portal.open_sessions() == 0);
-        assert_eq!(portal.with(|s| s.closed), 0, "nobody was left to close it");
+        let (closed, left) = portal.with(|s| (s.closed, s.left));
+        if open && !hangs {
+            assert_eq!(closed + left, 1, "it ended once, in one of the two ways");
+        } else {
+            // A helper that hangs, or still waits for the person, says
+            // nothing more to the portal: its leaving ends the session.
+            let ended = (closed, left);
+            assert_eq!(ended, (0, 1), "open: {open}, hangs: {hangs}");
+        }
+    }
+}
+
+/// The helper ends with its channel, also when nothing kills it, and doesn't
+/// leave an open share for the bus to end.
+#[test]
+fn a_helper_whose_channel_ends_closes_an_open_share_and_ends() {
+    let Some(bus) = Bus::start() else { return };
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("a runtime");
+    let _inside = rt.enter();
+    for open in [true, false] {
+        let portal = FakePortal::start(&bus, &[LEFT]);
+        if !open {
+            portal.with(|s| s.dialog = Dialog::Wait);
+        }
+        let helper = portal_helper();
+        let (ours, theirs) = channel::pair().expect("a channel");
+        let ours = Channel::new(ours).expect("the agent's end");
+        // Started by hand, so that the end of the channel is all it hears.
+        let mut command = Command::new(&helper.program);
+        common::die_with_the_test(&mut command);
+        let mut running = command
+            .args(&helper.args)
+            .env("DBUS_SESSION_BUS_ADDRESS", &bus.address)
+            .stdin(Stdio::from(theirs))
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("the helper");
+        // It has its own copy.
+        drop(command);
+        let order = Order::Share {
+            token: None,
+            portal: helper
+                .portal
+                .iter()
+                .map(|p| p.to_str().expect("a path").to_owned())
+                .collect(),
+        };
+        ours.send(&order.encode(), None).expect("the order");
+        if open {
+            let shared = async {
+                while let Some(packet) = ours.recv().await.expect("the helper's word") {
+                    if let Some(News::Shared { .. }) = News::decode(&packet.bytes) {
+                        return true;
+                    }
+                }
+                false
+            };
+            let shared =
+                rt.block_on(async { tokio::time::timeout(Duration::from_secs(20), shared).await });
+            assert_eq!(shared, Ok(true), "the share opens");
+        } else {
+            portal.wait_for_dialog();
+        }
+        drop(ours);
+        wait_until("the helper is gone", || {
+            running.try_wait().expect("its end").is_some()
+        });
+        wait_until("the session is gone", || portal.open_sessions() == 0);
+        let ended = if open { (1, 0) } else { (0, 1) };
+        assert_eq!(portal.with(|s| (s.closed, s.left)), ended, "open: {open}");
     }
 }
 

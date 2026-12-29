@@ -38,8 +38,10 @@
 //!   is told to the agent.
 //! * **It ends with the agent.** The kernel kills it when the agent's
 //!   thread that started it is gone (`PR_SET_PDEATHSIG`), and it ends by
-//!   itself when the channel does. Either way the portal sees its caller
-//!   leave, and closes the share.
+//!   itself when the channel does. When the agent is killed, either can come
+//!   first. If it is the channel, the helper closes an open share if it gets
+//!   to; if not, or while the dialog still shows, the portal sees its caller
+//!   leave, and ends it.
 //! * **The agent waits for nothing it doesn't limit:** the helper has to
 //!   be at the point where a person may be asked within
 //!   [`SETUP_LIMIT`], and gone [`CLOSE_LIMIT`] after it is told to close,
