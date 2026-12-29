@@ -37,6 +37,7 @@
 #   --from-package  run by the package's removal script: no question, no
 #                   package removal; fails (and so stops the removal) if
 #                   allies can't be told, unless FARO_UNINSTALL_FORCE=1
+#                   (the script sets it for pacman, which no script stops)
 set -u
 
 UNIT=faro-service.service
@@ -102,7 +103,7 @@ if [[ -x "$SERVICE" ]]; then
         say "the goodbye could not be delivered; allies will see a missed check-in instead"
     elif (( rc != 0 )); then
         if (( force )); then
-            say "allies could not be told (forced: removing anyway); they will see a missed check-in instead"
+            say "allies could not be told; removing Faro anyway, so they will see a missed check-in instead"
         else
             say "allies could not be told, so Faro was not removed; starting the service again"
             have_systemd && systemctl start "$UNIT"

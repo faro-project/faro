@@ -3,9 +3,9 @@
 # allies, then stop the service and the agents (faro-uninstall
 # --from-package). If the goodbye can't be delivered, this fails, so dpkg
 # and rpm stop the removal and nothing is removed;
-# FARO_UNINSTALL_FORCE=1 removes Faro anyway. pacman carries on after a
-# failed pre_remove (spike L19, not run), so on Arch the result is the
-# forced one.
+# FARO_UNINSTALL_FORCE=1 removes Faro anyway. pacman removes the package
+# even when this fails, so on Arch every removal is a forced one: starting
+# the service again would leave it running from deleted files.
 #
 # How each package manager calls it:
 #   dpkg prerm:      remove | upgrade <new> | deconfigure ... | failed-upgrade <old>
@@ -17,6 +17,8 @@ case "${1:-}" in
     remove) ;;
     upgrade|deconfigure|failed-upgrade) exit 0 ;;
     [0-9]) [ "$1" -eq 0 ] || exit 0 ;;
+    # A version with its release number: pacman.
+    *-*) FARO_UNINSTALL_FORCE=1; export FARO_UNINSTALL_FORCE ;;
     *) ;;
 esac
 

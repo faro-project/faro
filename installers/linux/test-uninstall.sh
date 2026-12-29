@@ -229,10 +229,11 @@ for args in remove 0 0.9.0_beta.1-1; do
             computer dpkg
             run "preremove $args, goodbye $GOODBYE, force '$FORCE'" /scripts/preremove "$args"
             kept
-            case "$GOODBYE" in
-                0) succeeded; asked "$STOP
+            # pacman removes Faro whatever this says, so nothing may be started.
+            case "$GOODBYE$args" in
+                0*) succeeded; asked "$STOP
 $AFTER" ;;
-                3) succeeded; asked "$STOP
+                3*|*-1) succeeded; asked "$STOP
 $AFTER"; says "missed check-in" ;;
                 *)
                     if [[ "$FORCE" == 1 ]]; then
@@ -284,6 +285,30 @@ for args in "upgrade 0.9.1-1" "failed-upgrade 0.8.1-1" "abort-install" "abort-up
     run "postremove $args: no removal" /scripts/postremove $args
     succeeded; asked ""; kept
 done
+
+# ---- a package manager by itself, and the allies can't be told -------------------
+GOODBYE=1
+for FORCE in "" 1; do
+    for how in "dpkg apt-get remove -y faro" "rpm dnf remove -y faro" "pacman pacman -R --noconfirm faro"; do
+        computer "${how%% *}"
+        # shellcheck disable=SC2086
+        run "${how#* }, force '$FORCE'" ${how#* }
+        if [[ "$FORCE$how" == [dr]* ]]; then
+            failed; kept; asked "${how#* }
+$REFUSED"
+            continue
+        fi
+        # Gone with its files: the service and the agents are stopped, and
+        # nothing is started again.
+        succeeded; says "missed check-in"; extension_gone
+        asked "${how#* }
+$STOP
+$AFTER
+$RELOAD"
+        if [[ "$how" == dpkg* ]]; then state_kept; else purged; fi
+    done
+done
+GOODBYE=0 FORCE=""
 
 # ---- faro-uninstall by hand ----------------------------------------------------
 UNINSTALL=/usr/lib/faro/faro-uninstall

@@ -190,9 +190,12 @@ echo "  installed again: ok"
 service_that_exits 1
 : > "$CALLS"
 if [ "$format" = pacman ]; then
-    # It goes on after a script that failed (LINUX.md §13.4).
+    # No script can stop it (LINUX.md §13.4), so this is a forced removal:
+    # nothing may run on from the deleted files.
     remove || { cat /tmp/out; fail "pacman stopped for the failed goodbye"; }
-    grep -q "^systemctl start faro-service" "$CALLS" || fail "the service was not started again: $(cat "$CALLS")"
+    grep -q "missed check-in" /tmp/out || { cat /tmp/out; fail "pacman's user isn't told that allies weren't"; }
+    asked "a removal that can't be refused" "$GOODBYE
+$REMOVED"
     ! is_installed || fail "pacman kept the package"
     gone
     purged
