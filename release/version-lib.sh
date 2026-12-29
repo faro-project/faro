@@ -48,8 +48,10 @@ PLAIN_PROSE_FILES="docs/BETA.md"
 # set-version.sh never edits them and the old version may stay in them:
 # CHANGELOG.md (every released or unpublished version has its entry, and
 # entries refer to the one before), docs/STATUS.md (what is true now, written
-# by hand). set-version.sh reminds the person to write both.
-ALLOWED_OLD_VERSION_FILES="CHANGELOG.md docs/STATUS.md"
+# by hand). set-version.sh reminds the person to write both. The two guides
+# say for which version, and on which day, a person last checked their steps
+# against the code: a new version doesn't make that check again.
+ALLOWED_OLD_VERSION_FILES="CHANGELOG.md docs/STATUS.md docs/ALLY-GUIDE.md docs/MEMBER-GUIDE.md"
 
 # The version, and the same without its pre-release part: bundle versions on
 # Apple platforms are plain numbers.
