@@ -115,6 +115,15 @@ jobs:
             pkg-config libpipewire-0.3-dev libclang-dev pipewire wireplumber dbus-daemon
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace --no-fail-fast
+      # What the Linux packages' scripts decide. As root: Ubuntu 24.04 lets
+      # no ordinary user make the namespaces it runs them in. Not yet seen
+      # to pass on a runner (see "Linux, for real" below).
+      - name: Linux package scripts
+        if: runner.os == 'Linux'
+        continue-on-error: true
+        run: |
+          sudo apt-get install -y --no-install-recommends bubblewrap
+          sudo installers/linux/test-uninstall.sh
       # The macOS leak test prints its measurements (permission state, which
       # capture path ran, per-window bytes) but Cargo hides a passing test's
       # output. Run it once more with output shown so every CI log carries
@@ -167,6 +176,201 @@ jobs:
         if: runner.os == 'Windows'
         shell: powershell
         run: powershell -NoProfile -ExecutionPolicy Bypass -File installers\windows\test-onnx.ps1
+
+  # ---- Linux, for real ----------------------------------------------------
+  # What the tests of `test (linux)` leave out: root, a running systemd, the
+  # desktops and the packages (docs/LINUX.md §17). Each desktop runs without
+  # a screen in a throwaway copy of the runner
+  # (crates/faro-platform-linux/rigs/).
+  #
+  # Written where GitHub's runners couldn't be tried, so `continue-on-error`
+  # keeps them from failing the run. Take it from a job once it has passed
+  # here a few times. Until then look at the jobs themselves: the run is
+  # green also when they are not.
+  #
+  # Not for pull requests from forks, whose code would run as root. Never
+  # upload what is in target/*-session/ or target/capture/ from here: the
+  # logs may name windows. A step that fails prints what it needs.
+
+  # The service installed and running, and the tests that need root.
+  linux-session:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    continue-on-error: true
+    timeout-minutes: 120
+    env:
+      # Cargo also runs under `sudo` here, which drops it: with one of the
+      # two having it everything would be built twice.
+      RUSTFLAGS: ""
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Desktops without a screen
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libpipewire-0.3-dev libclang-dev binutils unzip \
+            util-linux dbus-daemon dbus-user-session libpam-systemd \
+            python3-gi python3-dbusmock python3-pyatspi libglib2.0-bin \
+            xvfb xauth openbox x11-xserver-utils weston zenity \
+            kwin-wayland gnome-shell gjs xdg-desktop-portal-gnome \
+            pipewire wireplumber at-spi2-core
+      # The desktops run as an account that must be able to read the checkout.
+      - name: The rigs' account can read the checkout
+        run: chmod o+x "$HOME" "$HOME/work" "$HOME/work"/*
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, 2026-11-15
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      # As root, which cargo itself isn't. They make accounts and control
+      # groups, and set the clock to what it is.
+      - name: Tests that need root
+        env:
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: sudo -E
+        run: |
+          cargo test -p faro-service --test linux_launcher
+          cargo test -p faro-platform-linux --lib -- clock_change integrity
+          cargo test -p faro-platform-linux --test logind_fake -- \
+            --ignored real_display_servers_are_found_in_their_groups
+      # The programs as members get them: built apart from the tests, which
+      # turn the crates' `dev` features on.
+      - name: A package of the programs
+        run: |
+          cargo build -p faro-service -p faro-agent --bins
+          installers/linux/build-packages.sh --dev --no-onnx --programs target/debug
+      - name: The rigs themselves
+        run: sudo crates/faro-platform-linux/rigs/test.sh
+      # The runner's own systemd, booted in a sandbox.
+      - name: The package under systemd
+        if: ${{ !cancelled() }}
+        run: |
+          deb="$(ls "$PWD"/target/linux-packages/faro_*_amd64.deb)"
+          sudo FARO_DEB="$deb" CARGO="sudo -H -u $USER $(command -v cargo)" \
+            crates/faro-service/tests/systemd_session.sh x11 gnome kwin
+      # The service with a stand-in for logind, as an ordinary X11 session.
+      - name: The service in a session
+        if: ${{ !cancelled() }}
+        run: |
+          sudo CARGO="sudo -H -u $USER $(command -v cargo)" \
+            crates/faro-service/tests/linux_session.sh x11
+      # Last, since it installs Faro on the runner itself, and removes it.
+      - name: The package under the runner's own systemd
+        if: ${{ !cancelled() }}
+        run: |
+          deb="$(ls "$PWD"/target/linux-packages/faro_*_amd64.deb)"
+          sudo FARO_DEB="$deb" FARO_THROWAWAY_COMPUTER=1 \
+            CARGO="sudo -H -u $USER $(command -v cargo)" \
+            crates/faro-service/tests/systemd_session.sh --here x11
+
+  # What the three kinds of compositor give Faro: pictures of the right size
+  # and colours, and the app in front; and what they refuse. The probes print
+  # averages, and no picture is written anywhere.
+  linux-desktops:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    continue-on-error: true
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Desktops without a screen
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libpipewire-0.3-dev libclang-dev \
+            util-linux dbus-daemon python3-gi python3-dbusmock python3-pyatspi \
+            libglib2.0-bin xvfb xauth openbox zenity \
+            kwin-wayland gnome-shell gjs xdg-desktop-portal-gnome \
+            pipewire wireplumber at-spi2-core \
+            sway labwc swaybg swaylock foot wlr-randr xterm xwayland
+      - name: The rigs' account can read the checkout
+        run: chmod o+x "$HOME" "$HOME/work" "$HOME/work"/*
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, 2026-11-15
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo build -p faro-platform-linux --examples
+      - name: KWin
+        if: ${{ !cancelled() }}
+        run: sudo crates/faro-platform-linux/rigs/capture.sh kwin
+      - name: GNOME Shell, its portal and Faro's extension
+        if: ${{ !cancelled() }}
+        run: sudo crates/faro-platform-linux/rigs/capture.sh gnome
+      - name: sway
+        if: ${{ !cancelled() }}
+        run: sudo crates/faro-platform-linux/rigs/sway.sh screens turned front trusted
+
+  # The packages, built where the release will build them: on Ubuntu 22.04,
+  # for its glibc and its PipeWire (0.3.48), which the agent's streams are
+  # also tested against. --dev: no key and no model are needed.
+  linux-packages:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    container: ubuntu:22.04
+    continue-on-error: true
+    timeout-minutes: 60
+    env:
+      DEBIAN_FRONTEND: noninteractive
+    steps:
+      - name: System packages
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            ca-certificates curl git build-essential pkg-config \
+            libpipewire-0.3-dev libclang-dev binutils unzip python3 \
+            pipewire pipewire-bin wireplumber dbus
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, 2026-11-15
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: release/notices/third-party.sh --install-cargo-about
+      - run: installers/linux/build-packages.sh --dev --no-onnx
+      # Its service accepts any program of the account's as the agent, and
+      # anyone can download this repository's artifacts: as in `macos-pkg`,
+      # it lives a day at most, and the next job deletes it.
+      - id: handoff
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux-packages-handoff-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            target/linux-packages/faro*
+            target/linux-packages/Faro*
+            target/linux-packages/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 1
+      - name: The agent's streams with PipeWire 0.3.48
+        run: |
+          installers/linux/fetch-pipewire-headers.sh "$PWD/target/pipewire-headers"
+          export PKG_CONFIG_PATH="$PWD/target/pipewire-headers/pkgconfig"
+          cargo test -p faro-platform-linux --test pipewire_stream
+    outputs:
+      handoff: ${{ steps.handoff.outputs.artifact-id }}
+
+  # Installed, upgraded and removed in a container of each distribution, with
+  # its own package manager; and what the scripts decide, one by one.
+  linux-packages-check:
+    needs: linux-packages
+    if: ${{ !cancelled() && needs.linux-packages.outputs.handoff != '' }}
+    runs-on: ubuntu-24.04
+    continue-on-error: true
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      # To delete the packages.
+      actions: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: linux-packages-handoff-${{ github.run_id }}-${{ github.run_attempt }}
+          path: target/linux-packages
+      - run: installers/linux/check-packages.sh --no-onnx
+      - name: Delete the packages
+        if: always()
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ID: ${{ needs.linux-packages.outputs.handoff }}
+        run: gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/artifacts/$ID"
 
   # The SvelteKit web app (web/): format, types and the static build (which
   # fails if a bundled npm package's licence is missing or not on
@@ -240,6 +444,12 @@ jobs:
           release/notices/third-party.sh macos "$RUNNER_TEMP/notices/macos.txt"
           release/notices/third-party.sh ios "$RUNNER_TEMP/notices/ios.txt"
           rm -rf "$RUNNER_TEMP/notices"
+      # Not yet seen to pass on a runner: then it belongs in the step above.
+      - name: Third-party notices (Linux)
+        continue-on-error: true
+        run: |
+          release/notices/third-party.sh linux "$RUNNER_TEMP/linux.txt"
+          rm "$RUNNER_TEMP/linux.txt"
 
   # The release scripts (release/, docs/DEVELOPMENT.md "Releasing"), end to
   # end: throwaway keys, fake artifacts and a local git repository standing
