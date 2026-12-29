@@ -451,21 +451,54 @@ part_other() {
 
 # With Faro's own package installed: what the system lets the service and the
 # agents do (L4, L23). Only the types, programs and permissions of a refusal.
+# What could not be asked is said to be so, and is never taken for a good answer.
+# unseen WHAT [WHY]
+unseen() { note "COULD NOT LOOK: $1${2:+ ($2)}"; }
+error() { grep . "$STATE/err" | tail -n1; }
 part_installed() {
-    local audit
+    local said line
     head_ "installed (L4, L23)"
     [ -x /usr/lib/faro/faro-service ] || { note "Faro is not installed here"; return; }
     WHY="only root may see what the service runs as, and what SELinux refused"
     note "service: $(systemctl is-active faro-service.service)"
     if command -v getenforce > /dev/null; then
         note "SELinux: $(getenforce)"
-        as_root ps -eo label,comm | grep -E 'faro-(service|agent)' | while read -r audit; do note "runs as: $audit"; done
-        audit=$(as_root ausearch -m avc -ts boot 2> /dev/null | grep -i faro |
-            grep -oE '\{[^}]*\}|comm="[^"]*"|[st]context=[^ ]*|tclass=[^ ]*' | paste -sd' ' | sed 's/ {/\n{/g' | sort | uniq -c)
-        if [ -n "$audit" ]; then while read -r audit; do bad "refused: $audit"; done <<< "$audit"
-        else ok "SELinux refused nothing of Faro's since the start of the computer"; fi
+        if ! said=$(as_root ps -eo label,comm 2> "$STATE/err"); then unseen "what Faro's programs run as" "$(error)"
+        elif said=$(grep -E 'faro-(service|agent)' <<< "$said"); then
+            while read -r line; do note "runs as: $line"; done <<< "$said"
+        else note "none of Faro's programs runs"; fi
+        refusals
+        rm -f "$STATE/err"
     fi
-    as_root faro-service status | grep -i '^ *GNOME part' | while read -r audit; do note "status: $audit"; done
+    if ! said=$(as_root faro-service status 2> /dev/null); then unseen "the service's status"
+    else grep -i '^ *GNOME part' <<< "$said" | while read -r line; do note "status: $line"; done; fi
+}
+refusals() {
+    local said code=0 line
+    said=$(as_root ausearch -m avc -ts boot 2> "$STATE/err") || code=$?
+    # With nothing to show ausearch fails too, and says this.
+    if [ $code != 0 ] && ! grep -qxF '<no matches>' "$STATE/err"; then
+        unseen "what SELinux refused" "$(error)"; return
+    fi
+    # Faro's: the refusal names it, or comes from one of its processes, whose
+    # threads have names of their own.
+    said=$(awk -v pids=" $(pgrep '^faro-' | tr '\n' ' ')" '
+        function part(pattern) { return match($0, pattern) ? " " substr($0, RSTART, RLENGTH) : "" }
+        function flush() { if (ours) printf "%s", lines; ours = 0; lines = "" }
+        /^----/ { flush() }
+        tolower($0) ~ /faro/ { ours = 1 }
+        /^type=AVC .* denied / {
+            pid = part(" pid=[0-9]+"); sub(/.*=/, "", pid)
+            if (index(pids, " " pid " ")) ours = 1
+            what = part("[{][^}]*[}]") part("comm=[^ ]*") part("scontext=[^ ]*") \
+                part("tcontext=[^ ]*") part("tclass=[^ ]*")
+            lines = lines substr(what, 2) "\n"
+        }
+        END { flush() }' <<< "$said" | sort | uniq -c)
+    if [ -n "$said" ]; then while read -r line; do bad "refused, how often and what: $line"; done <<< "$said"
+    elif ! systemctl is-active --quiet auditd.service; then
+        unseen "what SELinux refused" "auditd, which writes it down, is not running"
+    else ok "SELinux refused nothing of Faro's since the start of the computer"; fi
 }
 
 clean() {
@@ -516,7 +549,7 @@ for p in "$@"; do
     esac
 done
 case " $* " in
-    *" gnome "* | *" kwin "* | *" share "* | *" browser "*)
+    *" gnome "* | *" kwin "* | *" share "* | *" browser "* | *" again "*)
         ! systemctl is-active --quiet faro-service.service 2> /dev/null ||
             die "Faro runs on this computer and would be in the way. The kit is for a computer without it; only 'computer', 'session' and 'installed' work beside it." ;;
 esac
@@ -538,4 +571,6 @@ for p in "$@"; do
 done
 echo
 echo "Not as expected in this run: $(tail -n "+$((FROM + 1))" "$RESULT" | grep -c '^NOT AS EXPECTED')"
+unseen=$(tail -n "+$((FROM + 1))" "$RESULT" | grep -c '^COULD NOT LOOK')
+[ "$unseen" = 0 ] || echo "Could not be looked at: $unseen"
 echo "Everything is in $RESULT. Please read it before you send it."

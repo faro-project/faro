@@ -494,6 +494,8 @@ It makes `target/tester-kit/faro-tester-kit-<version>-x86_64.tar.gz`: the seven 
 
 **What may be in the results** is part of what the script is for: no picture, title, address, token, account name or computer name. It never gives a probe `--titles` or `--sites`, cuts the colours that `portal_probe` prints, and replaces names that could be in an error. `rigs/tester-kit.sh` looks for a title, an address, the token, the account and the computer's name in what came out. A probe that is changed, or a new part, must keep to it.
 
+**A part that can't look says so.** A line begins with `OK`, `NOT AS EXPECTED` or `COULD NOT LOOK`, and a password that was declined or a program that isn't there is never an `OK`. No rig has Faro installed or SELinux, so `installers/linux/test-tester-kit.sh` runs the part `installed` with stand-ins for them: nothing refused, something refused, and could not look. It also checks that the parts Faro would be in the way of don't start beside it.
+
 **A new probe** goes into the list in `build-tester-kit.sh` and gets a `part_…` in `faro-kit`. Two parts need root for one command each, and say so before `sudo` asks: a desktop file that lets KWin answer, and the GNOME extension with the control group in which it answers a probe.
 
 ### The service in a session (Linux)
@@ -685,6 +687,7 @@ installers/linux/build-packages.sh --dry-run --no-onnx --programs DIR # programs
 installers/linux/check-packages.sh --no-onnx                # install, install again and remove them in containers (docker)
 installers/linux/check-packages.sh --no-onnx --no-deps target/linux-packages archlinux:latest # one distribution, without its dependencies
 installers/linux/test-uninstall.sh                          # what the package scripts and faro-uninstall decide (bubblewrap)
+installers/linux/test-tester-kit.sh                         # what the tester's kit says of a computer with Faro (bubblewrap)
 ```
 
 - **`--no-onnx` leaves out the image model.** It is refused without `--dev` or `--dry-run`.

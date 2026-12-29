@@ -115,7 +115,8 @@ jobs:
             pkg-config libpipewire-0.3-dev libclang-dev pipewire wireplumber dbus-daemon
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace --no-fail-fast
-      # What the Linux packages' scripts decide. As root: Ubuntu 24.04 lets
+      # What the Linux packages' scripts decide, and what the tester's kit
+      # says of a computer with Faro. As root: Ubuntu 24.04 lets
       # no ordinary user make the namespaces it runs them in. Not yet seen
       # to pass on a runner (see "Linux, for real" below).
       - name: Linux package scripts
@@ -124,6 +125,7 @@ jobs:
         run: |
           sudo apt-get install -y --no-install-recommends bubblewrap
           sudo installers/linux/test-uninstall.sh
+          sudo installers/linux/test-tester-kit.sh
       # The macOS leak test prints its measurements (permission state, which
       # capture path ran, per-window bytes) but Cargo hides a passing test's
       # output. Run it once more with output shown so every CI log carries
