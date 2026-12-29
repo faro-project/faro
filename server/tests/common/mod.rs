@@ -189,18 +189,31 @@ impl TestApp {
             .post("/v1/auth/magic-link", json!({ "email": email }), None)
             .await;
         assert_eq!(r.status, StatusCode::ACCEPTED, "{:?}", r.body);
-        // Sending is asynchronous; wait for a *new* message.
+        self.sign_in_token_after(before, email).await
+    }
+
+    /// The token of the newest sign-in link emailed to `email` since
+    /// `before` messages had been sent. Sending is asynchronous, and notices
+    /// that earlier requests caused go out on their own tasks: one to the
+    /// same address can land before, between or after, so only a message
+    /// that holds a sign-in link counts.
+    async fn sign_in_token_after(&self, before: usize, email: &str) -> String {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
         loop {
             let sent = self.mailer.sent();
-            if sent.len() > before {
-                if let Some(m) = sent[before..].iter().rev().find(|m| m.to == email) {
-                    return token_from_email(&m.text).expect("token in email");
-                }
+            let new = sent.get(before..).unwrap_or_default();
+            if let Some(token) = new
+                .iter()
+                .rev()
+                .filter(|m| m.to == email && m.text.contains("/auth/verify#token="))
+                .find_map(|m| token_from_email(&m.text))
+            {
+                return token;
             }
             assert!(
                 tokio::time::Instant::now() < deadline,
-                "no email for {email}"
+                "no sign-in link emailed to {email}; sent since it was asked for: {:?}",
+                new.iter().map(|m| (&m.to, &m.subject)).collect::<Vec<_>>()
             );
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
@@ -263,24 +276,7 @@ impl TestApp {
             )
             .await;
         assert_eq!(r.status, StatusCode::ACCEPTED, "{:?}", r.body);
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-        loop {
-            let sent = self.mailer.sent();
-            // Other mail to the same address (a notice) may arrive first.
-            if let Some(token) = sent[before.min(sent.len())..]
-                .iter()
-                .rev()
-                .filter(|m| m.to == email)
-                .find_map(|m| token_from_email(&m.text))
-            {
-                return (token, verifier);
-            }
-            assert!(
-                tokio::time::Instant::now() < deadline,
-                "no email for {email}"
-            );
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
+        (self.sign_in_token_after(before, email).await, verifier)
     }
 
     /// Sign in as Faro Ally does (creating the account under open
