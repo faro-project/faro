@@ -357,13 +357,12 @@ mod worker {
             self.word().focus.clone()
         }
 
-        /// What process `pid`, the one in front, runs now; or ran, if it has
-        /// just ended.
-        fn program(&self, pid: u32) -> Option<Program> {
-            Program::of(pid).or_else(|| {
-                let kept = self.word().program.clone();
-                kept.filter(|(p, _)| *p == pid).map(|(_, program)| program)
-            })
+        /// The same with the program it was set with. Both at once: when one
+        /// ends, the next window comes to the front right after it.
+        fn get_with_program(&self) -> Option<(Focus, Option<Program>)> {
+            let word = self.word();
+            let program = word.program.as_ref().map(|(_, program)| program.clone());
+            Some((word.focus.clone()?, program))
         }
     }
 
@@ -463,14 +462,16 @@ mod worker {
 
     impl ForegroundInfo for FrontWindow {
         fn active_app(&self) -> Option<AppInfo> {
-            let focus = self
+            let front = self
                 .latest
-                .get()
-                .filter(|f| f.is_window() && !self.facts.hides_windows());
-            self.pair.keep(focus.as_ref().and_then(Focus::window_title));
-            let focus = focus?;
+                .get_with_program()
+                .filter(|(f, _)| f.is_window() && !self.facts.hides_windows());
+            self.pair
+                .keep(front.as_ref().and_then(|(f, _)| f.window_title()));
+            let (focus, kept) = front?;
+            // What the process runs now; or ran, if it has just ended.
             let program = (focus.pid != 0)
-                .then(|| self.latest.program(focus.pid))
+                .then(|| Program::of(focus.pid).or(kept))
                 .flatten();
             focus.app(program.as_ref(), &self.desktop_files.apps())
         }
