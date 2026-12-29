@@ -132,9 +132,14 @@ impl Daemon {
 
     /// Run one of PipeWire's own programs on it.
     pub fn tool(&self, program: &str, args: &[&str]) {
+        assert!(self.runs(program, args), "{program} failed");
+    }
+
+    /// The same, and whether it went well.
+    pub fn runs(&self, program: &str, args: &[&str]) -> bool {
         let mut command = Command::new(program);
         let done = self.at_this(command.args(args)).status();
-        assert!(done.is_ok_and(|s| s.success()), "{program} failed");
+        done.is_ok_and(|s| s.success())
     }
 
     /// Stop the daemon now, as when PipeWire crashes under a share.

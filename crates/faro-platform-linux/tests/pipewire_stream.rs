@@ -580,10 +580,17 @@ fn a_session_manager_does_not_move_a_stream_to_another_monitor() {
     });
     let (stream, to) = (left.reader().to_string(), right.node.to_string());
     daemon.tool("pw-metadata", &[&stream, "target.node", &to]);
+    // WirePlumber 0.4.8 (Ubuntu 22.04) ends such a stream; later ones, which
+    // can also say their version, leave it where it is.
+    let ends = !daemon.runs("wireplumber", &["--version"]);
     for _ in 0..30 {
         std::thread::sleep(Duration::from_millis(100));
-        let levels: Vec<_> = reader.frames().iter().map(level).collect();
-        assert_eq!(levels, [Ok(10), Ok(20)]);
+        let levels = levels(&reader);
+        assert_eq!(levels[1], Ok(20), "the other monitor is read as before");
+        assert!(
+            levels[0] == Ok(10) || (ends && levels[0].is_err()),
+            "{levels:?}"
+        );
     }
     // Its monitor goes: it isn't given the other one either.
     drop(left);

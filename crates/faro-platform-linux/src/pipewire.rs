@@ -45,7 +45,9 @@
 //! run on GNOME 46 with WirePlumber 0.4.17: the stream of one monitor then
 //! showed another), and one whose node goes away may be linked to a webcam.
 //! So each stream says that it wants this node or none
-//! (`node.dont-reconnect`), which that WirePlumber follows.
+//! (`node.dont-reconnect`), which that WirePlumber follows. The older 0.4.8
+//! (Ubuntu 22.04) ends the stream instead: that monitor fails, the others are
+//! read as before, and the share is made again.
 //!
 //! A program can also make the link itself. The agent therefore watches
 //! which links there are, and ends a stream for good that is linked to
@@ -1123,7 +1125,11 @@ mod imp {
                     let status = status.clone();
                     let mainloop = mainloop.downgrade();
                     move |id, _seq, res, message| {
-                        if id == pw::core::PW_ID_CORE {
+                        // "Unknown resource": we spoke to something that the
+                        // daemon has just taken away, such as a stream the
+                        // session manager ended. The stream says so itself,
+                        // and the connection goes on.
+                        if id == pw::core::PW_ID_CORE && res != -libc::ENOENT {
                             status
                                 .end(format!("the PipeWire connection failed ({res}): {message}"));
                             if let Some(l) = mainloop.upgrade() {
