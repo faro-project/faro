@@ -2,9 +2,9 @@
 
 **Who this is for:** a **member**: someone who chose to use Faro on their own computer. You need your Faro web app, the computer, and someone who knows an administrator name and password for it. That can be you.
 
-If you use an iPhone, read the last section, [Adding your iPhone](#adding-your-iphone). It works differently from the computer steps. There is no Android app in the beta.
+If you use an iPhone, read the last section, [Adding your iPhone](#adding-your-iphone). It works differently from the computer steps. There is no Android app in the beta. Faro for Linux isn't released: if you were given a test build of it, read [On Linux](#on-linux).
 
-*Checked against the code on 2026-11-29, for `0.1.1-beta.1`. The steps for adding a computer or an iPhone, and [Inviting an ally](#inviting-an-ally), were checked again on 2026-12-23, for `0.8.2-beta.1`.*
+*Checked against the code on 2026-11-29, for `0.1.1-beta.1`. The steps for adding a computer or an iPhone, and [Inviting an ally](#inviting-an-ally), were checked again on 2026-12-23, for `0.8.2-beta.1`. [On Linux](#on-linux) was written on 2026-12-29, for `0.9.0-beta.1`.*
 
 These guides use the same words everywhere:
 
@@ -12,7 +12,7 @@ These guides use the same words everywhere:
 |---|---|
 | **Instance** | The Faro service your account lives on, run by a church, a college, a small group or one person. Its name is at the top of each page. |
 | **Operator** | The person or people who run your instance. (The admin console is where they work.) |
-| **Computer** | A Mac or a Windows PC. The web app's **Computers** page also lists iPhones, under **Monitored computers**. |
+| **Computer** | A Mac or a Windows PC, or a Linux computer with a test build ([On Linux](#on-linux)). The web app's **Computers** page also lists iPhones, under **Monitored computers**. |
 | **Ally** | Someone you chose to see your reports and alerts. |
 | **Your keys** | The keys Faro makes for you in the web app, once, the first time something needs them. They approve your allies and your computers, and nobody else can use them. |
 | **Enrollment link** | The link the web app makes to add a computer or phone. The QR code holds the same link. It works once, for 10 minutes. It carries a secret that your instance is never sent, so your web app can tell that a device really had your link. Treat it like a key while it works. |
@@ -451,6 +451,87 @@ Some things you may read about, or see in a menu, don't work in the beta:
 - **Your own settings.** How often Faro checks, which flags are urgent, and whether your **Most used apps** and **Most visited sites** are in the daily report are settings that exist only in a protected file on the computer, which an administrator edits, and every change is announced to your allies. There is no page or menu for them. The report leaves out apps and sites.
 - **A note on a flag.** You can't add a note to a flagged moment yet.
 - **Android.** There is no Android app to install.
+- **Linux.** No package is published, and a test build has no icon, no notice at sign-in and no blocking ([On Linux](#on-linux)).
+
+## On Linux
+
+**Faro for Linux is not released.** No package is published, and nothing here has been tried on a desktop that a person uses: what is described was seen on desktops without a screen, in tests. If the project gave you a test build ([BETA.md](BETA.md#a-linux-test-build)), this is how it works. What comes before and after (your keys, your allies, approving, removing a computer) is as described above.
+
+Two things are missing that a Mac and a Windows PC have, so tell everyone who uses the computer yourself:
+
+- **No Faro icon and no notice at sign-in.** Nothing on the screen says that the computer is monitored, or what Faro is doing. All accounts are monitored, as everywhere.
+- **No website blocking.** The Blocking page says so for a Linux computer. Your list has no effect there.
+
+### Which desktops
+
+Faro is made for Ubuntu 22.04 or later, Fedora (the releases the Fedora project still supports) and Arch Linux, on ordinary 64-bit (x86_64) computers.
+
+| Desktop session | What Faro can see | What it can't |
+|---|---|---|
+| **GNOME** (the usual session of Ubuntu and Fedora) | The screen, once you share it; the app in front and its window's title, after you logged out and in once; the website, in browsers it can read | Which app is in front while Faro's GNOME extension is off |
+| **KDE Plasma** | The screen, with nothing to answer; the app, the title and the website | |
+| **An "Xorg" or X11 session** (also Xfce, Cinnamon and MATE) | The screen, with nothing to answer; the app, the title and the website | |
+| **sway and other Wayland desktops** | It tries, but they aren't supported. Often the screen; on sway also the app and the website | Whether the screen is locked. On some, nothing: your allies are then told that Faro can't see that kind of desktop |
+
+**The website** is known in Chromium and Firefox, and in GNOME Web not always. Chrome, Brave, Edge, Vivaldi, Opera and the relatives of Firefox should work and haven't been tried, nor has any browser installed as a Snap (Ubuntu's own Firefox is one) or a Flatpak. In a browser that Faro can't read, your screen is still checked, and the daily report says that the address couldn't be read.
+
+### Install and enroll
+
+You need an administrator's password for the computer (one that works with `sudo`), and [your keys](#before-you-start).
+
+1. **Install the package** you were given, in a terminal, from the folder it is in:
+
+   ```sh
+   sudo apt install ./faro_*_amd64.deb                 # Ubuntu
+   sudo dnf install ./faro-*.x86_64.rpm                # Fedora
+   sudo pacman -U ./faro-*-x86_64.pkg.tar.zst          # Arch
+   ```
+
+2. **Get the command.** In your Faro web app, open **Computers**, click **Add a device**, and copy the line for Linux under **Or use a terminal**. It works once, for 10 minutes. **Open in Faro** does nothing on Linux yet.
+3. **Run it** in a terminal: `sudo faro-service enroll --link '…'`. It names your instance and asks whether to enroll. Check the name and address, then type `y`.
+4. **Compare the fingerprint.** The command leaves out the link's secret, so the web app asks you to compare: the 16 letters and numbers in the terminal with those on the **Computers** page. Then approve ([step 5](#5-get-the-computer-approved), "If you typed the code").
+5. **On GNOME, log out and in once.** GNOME loads Faro's extension only at a login. Until then Faro can't tell which app is in front.
+
+### Sharing your screen (GNOME)
+
+GNOME lets no program see the screen without asking you. So soon after the approval, and again if the permission is lost, two things show: a notification, **Share your screen with Faro**, and GNOME's own window, **Share Screen**.
+
+1. **Choose every screen.** If one is left out, GNOME asks again and your allies may be told that Faro can't see one of the monitors.
+2. **Leave "Remember this selection" on.** Otherwise it asks at each login.
+3. Click **Share**.
+
+GNOME's window doesn't say that it is Faro that asks. If you see it with no notification of Faro's, and you didn't start a call or a recording, find out what asked before you share. While your screen is shared, GNOME may show its sign for a shared screen all the time. That is normal.
+
+**If you decline,** your allies are told that screen sharing is off, and GNOME asks again later. After you plug in another monitor, or after an update of the desktop, it may ask once more: you have ten minutes before your allies are told.
+
+**On KDE** you aren't asked. If your desktop asks there all the same, KDE has refused Faro the usual way: share every screen.
+
+### Checking that it works
+
+There is no menu, so use a terminal:
+
+```sh
+sudo faro-service status
+```
+
+The table under [Checking that Faro is working](#checking-that-faro-is-working) explains **Service** and **Capture**. **GNOME part** says how Faro's extension stands. The service's log is in the system's journal: `sudo journalctl -u faro-service`. The agent's is in each account's own `~/.local/state/faro/faro-agent.log`. For a [problem report](#reporting-a-problem), run `sudo faro-service diagnose`.
+
+| Your allies see | What to do |
+|---|---|
+| **Screen sharing is off**, or **Faro lost its access to the screen** | Share every screen when GNOME asks. Logging out and in brings the question back |
+| **Faro can't see one of the monitors** | If GNOME asks what to share, choose every screen |
+| **Faro's GNOME Shell extension is off** | Open the **Extensions** app and switch on **Faro** |
+| **Faro's GNOME Shell extension can't run** | Log out and in. If it stays, tell whoever gave you Faro which version of GNOME you have |
+| **KDE's permission for Faro to see the screen is off** | Delete any file for Faro in `~/.local/share/applications`, then log out and in |
+| **Faro can't read the browser's address** | Log out and in, then start the browser again |
+
+### Uninstalling
+
+```sh
+sudo /usr/lib/faro/faro-uninstall
+```
+
+It tells your allies first (they see **Faro stopped on a computer**), then removes Faro. If your instance can't be reached, nothing is removed, unless you add `--force`: your allies then see only that the computer stopped checking in. Removing the package with `apt` or `dnf` does the same and is refused in the same case. On Arch, `pacman -R` can't be refused, and goes ahead without telling them. On Ubuntu, `sudo apt purge faro` afterwards also removes Faro's settings.
 
 ---
 

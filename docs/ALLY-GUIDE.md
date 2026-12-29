@@ -21,10 +21,11 @@ That last part is the point. Faro exists to make honest conversations easier, no
 11. [If the member uses an iPhone](#11-if-the-member-uses-an-iphone)
 12. [If the member blocks websites on a computer](#12-if-the-member-blocks-websites-on-a-computer)
 13. [A daily passage on Home](#13-a-daily-passage-on-home)
+14. [If the member uses Linux](#14-if-the-member-uses-linux)
 
 ---
 
-*Checked against the code on 2026-11-29, for `0.1.1-beta.1`. Sections 2 and 4 were checked again on 2026-12-23, for `0.8.2-beta.1`.*
+*Checked against the code on 2026-11-29, for `0.1.1-beta.1`. Sections 2 and 4 were checked again on 2026-12-23, for `0.8.2-beta.1`. Section 14 was written on 2026-12-29, for `0.9.0-beta.1`.*
 
 ## 1. A few words you'll see
 
@@ -226,13 +227,14 @@ This protects you as well as the member. **Faro never shows you a clear image**,
 
 ### Tamper alerts
 
-Anyone who controls their own computer can switch Faro off. Faro can't prevent that. What it does is make sure you are told, or at least see the computer stop checking in. A missed check-in can't tell a closed laptop from Faro being removed: an uninstall that can't reach the instance (`faro-uninstall --force` on a Mac, or a Windows uninstall while the instance is unreachable) shows up only that way. These are the alerts you may see for a computer. Alerts about an iPhone are different: see [section 11](#11-if-the-member-uses-an-iphone).
+Anyone who controls their own computer can switch Faro off. Faro can't prevent that. What it does is make sure you are told, or at least see the computer stop checking in. A missed check-in can't tell a closed laptop from Faro being removed: an uninstall that can't reach the instance (`faro-uninstall --force` on a Mac, or a Windows uninstall while the instance is unreachable) shows up only that way. These are the alerts you may see for a computer. Alerts about an iPhone are different: see [section 11](#11-if-the-member-uses-an-iphone). A Linux computer has some of its own: see [section 14](#14-if-the-member-uses-linux).
 
 | What it says | What it means |
 |---|---|
 | **Possible tampering** | Something interfered with Faro. Unlocked, it says what: a permission Faro needs was turned off, Faro was stopped several times, part of Faro was changed, the computer's clock was changed, or someone used an account on the computer while Faro wasn't running in it. |
 | **Screen Recording is off on *computer*** | What a **Possible tampering** alert becomes once unlocked, when the cause is that Faro doesn't have the Mac's Screen Recording permission, so it can't see the screen. Macs only: Windows has no such permission. It says whether the permission was turned off or Faro never had it on that computer (a new install, or a reinstall, which can drop it). The member is told on the computer too. To fix it, they open System Settings → Privacy & Security → Screen & System Audio Recording and switch on Faro Agent, or, if it's already on, remove it with − and add it again. |
 | **A window was hidden from Faro on *computer*** | What a **Possible tampering** alert becomes once unlocked, when an app on the member's Mac or Windows PC kept one of its windows out of screenshots and screen recordings. Faro's captures then show whatever is behind that window, so Faro couldn't see what it showed. The alert names the app and who signed it, for example "Viewer (signed by Example Inc.)", "(team ABCDE12345)" or "(unsigned)", but never the window's title. Faro reports the same app again every hour while it goes on. Some apps do this on purpose: password managers, video players with copy protection, screen-sharing tools. But any app can, so it is also a way around Faro, and a browser or viewer doing it deserves a question. The member is told on the computer too. |
+| **Faro can't see one of the monitors on *computer*** | What a **Possible tampering** alert becomes once unlocked, when Faro sees the other monitors but not this one. A screen that is failing or just being plugged in can do it. |
 | **Faro kept restarting** | Faro was stopped and had to restart several times within an hour. |
 | **Faro stopped on a computer** | Faro was uninstalled, moved to another instance, or the member deleted their account. |
 | ***Computer* isn't sending what it records** | The computer is online, but something is holding back what Faro records. |
@@ -485,3 +487,29 @@ If the instance offers it, **Home** asks you once whether to show a passage of S
 - **The day decides the passage.** Everyone on the instance who has it on reads the same one. It has nothing to do with anyone's reports, yours or the member's.
 - **You choose the rest** in **Settings**, under **Daily passage**: on or off, the translation, the pictures (all the engravings, the ones without depictions of Christ, or none) and whether the church season is named.
 - **It is kept on this device,** in this browser or in Faro Ally, not in your account. Nobody is told what you chose.
+
+## 14. If the member uses Linux
+
+**Faro for Linux isn't released.** Only a few testers have it, and it has not been tried enough to rely on. What you see is as for a Mac or a Windows PC, with these alerts besides. Faro names the computer, here *Laptop-X*.
+
+| What it says | What it means | What to say |
+|---|---|---|
+| **Screen sharing is off on *Laptop-X*** | The desktop asks whether Faro may see the screen. The member declined, stopped it, or never allowed it. Nothing on the screen is checked meanwhile. It asks again later and at each login | "Your computer asks to share the screen with Faro. Did you say no?" |
+| **Faro lost its access to the screen on *Laptop-X*** | It had been allowed, and the desktop forgot it: after another monitor or an update, for example. The member had ten minutes to allow it again | "Faro can't see your screen since this morning. Can you share it again?" |
+| **Faro can't see one of the monitors on *Laptop-X*** | The others are checked. Maybe one was left out when the member chose what to share | "Did you leave one screen out?" |
+| **Faro can't see the screen in this kind of desktop session on *Laptop-X*** | Linux has many desktops, and a person can choose another one at each login. This one offers Faro no way to see it. The alert names it, and says which ones work | "Why did you use another desktop?" |
+| **Faro's GNOME Shell extension is off on *Laptop-X*** | Somebody turned off the part that says which app is in front. The screen is still checked | "Did you turn Faro off in the Extensions app?" |
+| **Faro's GNOME Shell extension can't run on *Laptop-X*** | The same part doesn't work with that version of the desktop. Nobody turned it off | Nothing to ask. Logging out and in, or a newer Faro, may help |
+| **Faro's script in KDE is off on *Laptop-X*** | What tells Faro which app is in front keeps being stopped. The screen is still checked | "Something stops a part of Faro. Do you know what?" |
+| **KDE's permission for Faro to see the screen is off on *Laptop-X*** | A file in the member's own folder took it away. Faro asks to share the screen instead | "There's a file that gets in Faro's way. Can you delete it?" |
+| **A window was hidden from Faro on *Laptop-X*** | KDE lets anyone hide a window from screenshots, from the window's own menu, so here it was chosen for that window, or for that app by a rule | "Why was that window hidden?" |
+| **Faro can't read the browser's address on *Laptop-X*** | A setting that lets Faro see which website is open was turned off. The screen is still checked. Turning off a screen reader or an on-screen keyboard can do it too, without meaning to | "Can you log out and in, and start the browser again?" |
+| **Possible tampering**, saying that another program took the place of **PipeWire** or another part of the desktop | Faro sees the screen through programs of the desktop. One of them wasn't the system's own, was started with a setting that can change it, or was being watched by another program | "Something stood between Faro and your screen. What was it?" |
+
+Most of these have a **Now:** line and an item of their own when it is over, for example **"*Laptop-X*: Faro can see the screen again"** ([Is it still off?](#is-it-still-off)). A hidden window and another program in the desktop's place have none.
+
+**In the daily report** you also find which kind of session each account was in ("GNOME on Wayland", "KDE on Wayland", "X11"), and may find that Faro couldn't read the address in a browser. The first says how much a technical person could get around, below. The second is often no one's doing: Faro can't read every browser on Linux.
+
+**What Faro can't promise there.** On Linux, part of the way from the screen to Faro goes through programs that run as the member, not as the system. A technical person can change what they show without an administrator's password. Faro looks once a minute whether they are the system's own, and tells you if not, but it can't catch everything. In an "X11" session it is easier still: any program there can read and change what Faro sees. So a quiet report from a Linux computer means a little less than one from a Mac. It is one more reason to talk, not to suspect.
+
+Faro doesn't block websites on Linux yet, and shows neither an icon nor a notice when someone signs in, so other people who use the computer know of Faro only if the member told them.

@@ -38,8 +38,9 @@ if [ "$first" = 1 ]; then
     systemctl enable --now faro-service.service
     cat <<'MSG'
 
-Faro is installed and running. Enroll this computer from your Faro web
-app's link, or run: sudo faro-service enroll --link '<link>'
+Faro is installed and running. Now enroll this computer: open Computers in
+your Faro web app, click "Add a device", and run the command it shows:
+sudo faro-service enroll --link '<link>'
 
 On GNOME, log out and in once so the desktop loads Faro's extension.
 MSG

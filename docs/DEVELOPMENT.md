@@ -84,7 +84,7 @@ cargo deny check                                        # licenses, bans, source
 | `faro-push-relay` (`relay/`) | The push relay the project runs: seals push addresses into handles, checks an instance's signed send, asks Apple or Google to show one of two fixed sentences. No database | `faro-proto`, `faro-crypto` |
 | `faro-server` (`server/`) | The self-hosted instance ([The server](#the-server)) | `faro-proto`, `faro-crypto`, `faro-update` |
 
-The dependency column is each crate's `[dependencies]` and target-specific dependencies in its `Cargo.toml`, internal crates only. There is no Linux platform crate yet. `faro-proto` and `faro-crypto` are the contract between the client, the server and the web app. Change them deliberately: any change to a `signing_bytes()` encoding or a domain-separation tag is a protocol change and needs a version bump and an update to `docs/PROTOCOL.md`.
+The dependency column is each crate's `[dependencies]` and target-specific dependencies in its `Cargo.toml`, internal crates only. `faro-proto` and `faro-crypto` are the contract between the client, the server and the web app. Change them deliberately: any change to a `signing_bytes()` encoding or a domain-separation tag is a protocol change and needs a version bump and an update to `docs/PROTOCOL.md`.
 
 ## Invariants every change must keep
 
@@ -452,6 +452,8 @@ The scripts' own comments have the settings, the packages they need (Ubuntu 24.0
 
 `sudo crates/faro-platform-linux/rigs/sway.sh [PART…]` tries the backend for sway and other Wayland desktops ([LINUX.md §6.4](LINUX.md)) on a real sway and labwc that draw to memory, about four minutes for all: two screens with their colours in the right corners, turned in all eight ways, off, plugged in and unplugged; `woken`, which shows that this sway gives no picture of a screen in memory after it was off, and that the agent reports it ([LINUX.md §19](LINUX.md)); the app in front; a sway of the member's own, which must not be believed; a locked screen; and `portal`, the same through `xdg-desktop-portal-wlr`. `BROWSER` names a browser's command for the part `browser`. Build first: `cargo build -p faro-platform-linux --examples`. On such a desktop of your own, `cargo run -p faro-platform-linux --example wlroots_probe` shows what the agent would see, and never writes a picture anywhere.
 
+`sudo crates/faro-platform-linux/rigs/tester-kit.sh [xvfb|kwin|gnome|sway]` builds the kit for testers from the probes in `target/debug` and runs it on each, one to two minutes each, with a script in the place of the person ([The tester's kit](#the-testers-kit-linux)). Build first: `cargo build -p faro-platform-linux --examples`.
+
 `sudo crates/faro-platform-linux/rigs/app-names.sh [xvfb|kwin|gnome]` opens a few programs in each desktop and checks what Faro calls them, and that it names nothing behind a lock ([LINUX.md §7.1](LINUX.md)); one to two minutes each, as `ubuntu` unless `RIG_USER` says otherwise. Build first: `cargo build -p faro-platform-linux --examples`.
 
 `sudo … rigs/rig.sh xvfb|kwin|gnome bash /tmp/faro-rig/atspi.sh` runs a real browser and prints what Faro reads of its address, through new tabs, an address typed and left (on `xvfb` with a keyboard, and then round the tabs) and accessibility being switched off; the head of `rigs/atspi.sh` has the whole command. `rigs/like-flatpak.sh`, in front of the browser's command, starts it with the process namespace, the `xdg-dbus-proxy` and the control group that Flatpak would give it.
@@ -478,6 +480,21 @@ sudo RIG_USER=nobody RIG_FILES=~/try.sh RIG_PASS=BUILT BUILT=$PWD/target/debug R
 ```
 
 The user must be able to read what `cargo` built (a checkout in a home that others can't enter won't do).
+
+### The tester's kit (Linux)
+
+For the questions that only a real desktop answers ([LINUX.md §18](LINUX.md#18-spikes-what-to-confirm-on-real-desktops), with a checklist for each kind of computer) there is a kit to hand to a person who has one:
+
+```sh
+installers/linux/build-tester-kit.sh         # one to hand out, in an ubuntu:22.04 container
+installers/linux/build-tester-kit.sh --dev   # for this computer
+```
+
+It makes `target/tester-kit/faro-tester-kit-<version>-x86_64.tar.gz`: the seven probes, both copies of the GNOME extension, `tester-kit/README.txt` and `tester-kit/faro-kit`. That script asks for one thing at a time (lock, suspend, unplug, share the screen), watches what the probe says meanwhile, and adds what came of it to `~/faro-results.txt`. A tester sends that file on themself; the script sends nothing.
+
+**What may be in the results** is part of what the script is for: no picture, title, address, token, account name or computer name. It never gives a probe `--titles` or `--sites`, cuts the colours that `portal_probe` prints, and replaces names that could be in an error. `rigs/tester-kit.sh` looks for a title, an address, the token, the account and the computer's name in what came out. A probe that is changed, or a new part, must keep to it.
+
+**A new probe** goes into the list in `build-tester-kit.sh` and gets a `part_…` in `faro-kit`. Two parts need root for one command each, and say so before `sudo` asks: a desktop file that lets KWin answer, and the GNOME extension with the control group in which it answers a probe.
 
 ### The service in a session (Linux)
 
@@ -989,7 +1006,7 @@ It builds everything from `main`, but:
 
 - the package is the unsigned development package (`--dev`, with a warning in the run): only for a test machine, or for a tester who has been told what it is ([Development builds for testers](#development-builds-for-testers));
 - it signs with throwaway keys made in the job, never the real ones, and as if nothing were published yet;
-- it also builds four development builds that a real release doesn't have yet, for the draft only and never for the update channel: a debug APK of the Android app (signed with a throwaway debug key made on the runner), unsigned builds of Faro Ally, a `.dmg` for Apple Silicon Macs and an installer for 64-bit Windows, and a release APK of Faro Ally for arm64 and x86_64, signed with a throwaway key made in the job (the `android-apk`, `ally` and `ally-android` jobs). If one of them fails, the run fails and the draft is made without it. There is no Linux client and no Faro Ally for Linux to build, and an iPhone app can't be a download;
+- it also builds development builds that a real release doesn't have yet, for the draft only and never for the update channel: a debug APK of the Android app (signed with a throwaway debug key made on the runner), unsigned builds of Faro Ally, a `.dmg` for Apple Silicon Macs and an installer for 64-bit Windows, and a release APK of Faro Ally for arm64 and x86_64, signed with a throwaway key made in the job (the `android-apk`, `ally`, `ally-android` and `ally-linux` jobs). If one of them fails, the run fails and the draft is made without it. The `ally-linux` job builds Faro Ally's `.deb` and `.rpm` in the same way. Faro's own Linux packages are not in the workflow yet: `build-packages.sh` makes them by hand ([The Linux packages](#the-linux-packages)). An iPhone app can't be a download;
 - it publishes no layout and no image. It makes a **draft** GitHub pre-release named `dry-run-<version>-<run>` with the artifacts and `SHA256SUMS`, and with notes written for testers (`release/dev-notes.sh`). It deletes the previous dry-run draft, but not one you published. Nothing publishes the draft by itself: whether to is your choice ([Development builds for testers](#development-builds-for-testers)). The builds' copies among the run's artifacts (which anyone signed in can download from a public repository) are deleted once the draft has them. The verified layout and its throwaway root, `dry-run-root.json`, stay for a day as the `update-layout` artifact.
 
 To try changes to `release.yml` or `release/` before merging them, run a dry run of their branch: `gh workflow run release.yml --ref <branch> -f dry_run=true`. Only a real release must come from a tag on `main`.
