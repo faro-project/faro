@@ -1222,8 +1222,8 @@ async fn a_capture_or_two_in_between_give_no_more_time() {
     *s.fails.lock().unwrap() = None;
     let a_few = s.dev.status().captures + 3;
     advance(&s.dev, 60 * MINUTE, |st| st.captures >= a_few).await;
-    let st = asking_again(&s, ASKING_MAX_MS + 5 * MINUTE).await;
-    assert_eq!(st.tamper_events, 1, "{st:?}");
+    asking_again(&s, ASKING_MAX_MS + 5 * MINUTE).await;
+    s.dev.wait("told", |st| st.tamper_events == 1).await;
     s.dev.shutdown().await;
 }
 
@@ -1243,8 +1243,10 @@ async fn a_new_login_gives_no_more_time() {
 
     s.log_out(BEA, "bea").await;
     s.log_in("uid:501#2", "alex").await;
-    let st = advance(&s.dev, ASKING_MAX_MS, |st| st.tamper_events > 0).await;
-    assert_eq!(st.tamper_events, 1, "{st:?}");
+    advance(&s.dev, ASKING_MAX_MS, |st| st.tamper_events > 0).await;
+    // The capture that raises it can be among the last of that time, and
+    // the report is counted once it is committed.
+    s.dev.wait("told", |st| st.tamper_events == 1).await;
 
     // Captures that work give the time back, also over two logins.
     *s.fails.lock().unwrap() = None;
@@ -1281,8 +1283,8 @@ async fn a_restart_of_the_service_gives_no_more_time() {
         .wait("running again", |st| st.phase == Phase::Running)
         .await;
     s.log_in(ALEX, "alex").await;
-    let st = advance(&s.dev, ASKING_MAX_MS, |st| st.tamper_events > 0).await;
-    assert_eq!(st.tamper_events, 1, "{st:?}");
+    advance(&s.dev, ASKING_MAX_MS, |st| st.tamper_events > 0).await;
+    s.dev.wait("told", |st| st.tamper_events == 1).await;
     s.dev.shutdown().await;
 }
 
@@ -1881,7 +1883,7 @@ async fn a_capture_that_works_for_a_moment_after_a_late_verdict_is_not_back_on()
     settle().await;
     // Within the first report's minute the same is left out as a repeat, and
     // told again after it, as captures still fail.
-    let told = off_and_on(&s.w, &s.dev).await;
+    let told = off_and_on_of(2, &s).await;
     assert_eq!(told.len(), 2, "{told:?}");
     assert_eq!(told[0], off_of(all_failing(5), "alex"));
     let EventBody::Tamper {
