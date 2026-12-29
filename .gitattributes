@@ -11,3 +11,9 @@ assets/scripture/*/*.json text eol=lf -diff linguist-generated
 # the Linux crate, whose KWin script is compiled into the agent as it stands.
 installers/linux/** text=auto eol=lf
 crates/faro-platform-linux/** text=auto eol=lf
+# The same for what else is installed on a Linux machine: the instance's unit,
+# environment examples and container files, and Faro Ally's desktop entry and
+# Arch package.
+deploy/** text=auto eol=lf
+apps/ally/src-tauri/linux/** text=auto eol=lf
+apps/ally/linux/** text=auto eol=lf
