@@ -451,11 +451,11 @@ Some things you may read about, or see in a menu, don't work in the beta:
 - **Your own settings.** How often Faro checks, which flags are urgent, and whether your **Most used apps** and **Most visited sites** are in the daily report are settings that exist only in a protected file on the computer, which an administrator edits, and every change is announced to your allies. There is no page or menu for them. The report leaves out apps and sites.
 - **A note on a flag.** You can't add a note to a flagged moment yet.
 - **Android.** There is no Android app to install.
-- **Linux.** No package is published, and a test build has no icon, no notice at sign-in and no blocking ([On Linux](#on-linux)).
+- **Linux.** No package is released, and a test build has no icon, no notice at sign-in and no blocking ([On Linux](#on-linux)).
 
 ## On Linux
 
-**Faro for Linux is not released.** No package is published, and nothing here has been tried on a desktop that a person uses: what is described was seen on desktops without a screen, in tests. If the project gave you a test build ([BETA.md](BETA.md#a-linux-test-build)), this is how it works. What comes before and after (your keys, your allies, approving, removing a computer) is as described above.
+**Faro for Linux is not released.** There are only test builds, and nothing here has been tried on a desktop that a person uses: what is described was seen on desktops without a screen, in tests. If the project gave you a test build ([BETA.md](BETA.md#a-linux-test-build)), this is how it works. What comes before and after (your keys, your allies, approving, removing a computer) is as described above.
 
 Two things are missing that a Mac and a Windows PC have, so tell everyone who uses the computer yourself:
 
@@ -479,12 +479,12 @@ Faro is made for Ubuntu 22.04 or later, Fedora (the releases the Fedora project 
 
 You need an administrator's password for the computer (one that works with `sudo`), and [your keys](#before-you-start).
 
-1. **Install the package** you were given, in a terminal, from the folder it is in:
+1. **Install the package** you were given, in a terminal, from the folder it is in. If your file has another name, type that name after the `./`:
 
    ```sh
-   sudo apt install ./faro_*_amd64.deb                 # Ubuntu
-   sudo dnf install ./faro-*.x86_64.rpm                # Fedora
-   sudo pacman -U ./faro-*-x86_64.pkg.tar.zst          # Arch
+   sudo apt install ./Faro-*-dev-amd64.deb             # Ubuntu
+   sudo dnf install ./Faro-*-dev-x86_64.rpm            # Fedora
+   sudo pacman -U ./Faro-*-dev-x86_64.pkg.tar.zst      # Arch
    ```
 
 2. **Get the command.** In your Faro web app, open **Computers**, click **Add a device**, and copy the line for Linux under **Or use a terminal**. It works once, for 10 minutes. **Open in Faro** does nothing on Linux yet.

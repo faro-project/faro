@@ -187,7 +187,7 @@ trait TamperSignals   { fn poll(&self) -> Vec<TamperSignal>; }
 
 #### Linux (Ubuntu 22.04+, supported Fedora releases, Arch; GNOME and KDE on Wayland, X11; sway and others best effort): monitoring built, not released
 
-*Status: the monitoring is built (`crates/faro-platform-linux`, `installers/linux`) and was run on desktops without a screen, never on one a person uses; website blocking, the block screen and Faro's own windows are not built, and no package is published ([STATUS.md](STATUS.md)). The design, with the questions still open and the spikes on real desktops, is [LINUX.md](LINUX.md); the table is its short form.*
+*Status: the monitoring is built (`crates/faro-platform-linux`, `installers/linux`) and was run on desktops without a screen, never on one a person uses; website blocking, the block screen and Faro's own windows are not built, and no package is released ([STATUS.md](STATUS.md)). The design, with the questions still open and the spikes on real desktops, is [LINUX.md](LINUX.md); the table is its short form.*
 
 | Concern | Approach (LINUX.md, signed off 2026-12-12) |
 |---|---|

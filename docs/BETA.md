@@ -31,7 +31,7 @@ Which platforms can you use today?
 - **Mac: available now.** The Mac package runs on Apple Silicon and Intel Macs with macOS 13 or later. The installer accepts macOS 13.0, but nobody has tried Faro on 13.0 to 13.2, and the library that runs the image checks (ONNX Runtime) is built for macOS 13.3. [TO FILL IN: confirm the minimum macOS for the beta.]
 - **Windows: not yet.** The Windows client is built, but no installer is published until the project has chosen a company to sign it, and an unsigned one is not safe to use on anyone ([3.1](#31-download-only-the-signed-package)). When it is published, it is a Windows installer file (an MSI) for Windows 10 22H2 (build 19045) and Windows 11, on 64-bit (x64) PCs. Windows on ARM comes later.
 - **iPhone: not yet.** The app is built (it is in the repository and passes its tests) to be installed through Apple's TestFlight, but that needs Apple's approval for each part of the app first, and some things about iPhones haven't been checked on real phones ([3.9](#39-on-an-iphone), [4.6](#46-on-an-iphone)). It blocks rather than watches.
-- **Linux: not yet.** There is no package. The app's monitoring is built and has never run on a desktop that a person uses ([A Linux test build](#a-linux-test-build)).
+- **Linux: not yet.** No package is released, only test builds for a few testers. The app's monitoring is built and has never run on a desktop that a person uses ([A Linux test build](#a-linux-test-build)).
 - **Android: not in this beta.** The app is still being built and no package is published. Nothing about Android below applies yet.
 - **Website blocking is new in this beta.** On a Mac, and on Windows once its installer is published, a member can block websites for themselves from the web app ([the member guide](MEMBER-GUIDE.md#blocking-websites)). It is built and is being tested first on real computers, so expect rough edges ([4.4](#44-not-yet-tested-on-real-macs), [4.5](#45-on-windows)). Blocking on Android and the iPhone's sharing the same list are not built yet.
 
@@ -63,7 +63,7 @@ The Windows items below describe the client as built. No Windows package is publ
 
 ### What isn't built yet
 
-- **Linux.** There is no package for it. The app's monitoring is written and was only run on desktops without a screen; blocking, the icon and the sign-in notice aren't written. A few testers may be given a build ([A Linux test build](#a-linux-test-build)).
+- **Linux.** No package is released. The app's monitoring is written and was only run on desktops without a screen; blocking, the icon and the sign-in notice aren't written. A few testers may be given a build ([A Linux test build](#a-linux-test-build)).
 - **Windows on ARM.** Only x64 is supported for now.
 - **Signed Windows packages.** No Windows release is published until a signing provider is chosen. Until then there are only unsigned development builds, which are not safe to use on anyone.
 - **Passkey sign-in.** Everyone signs in with an emailed link. A passkey can open your keys in a browser, but it doesn't sign you in ([the member guide](MEMBER-GUIDE.md#ways-to-open-your-keys)).
@@ -82,7 +82,7 @@ The Windows items below describe the client as built. No Windows package is publ
 
 ### If you were given a test build
 
-Before the first signed release, the Faro project gives a few people a **development build** to test. Its name ends in `-dev.pkg` on a Mac, `-dev-x64.msi` on Windows, or `-android-debug.apk` on Android. It comes from the maintainer directly, or from a pre-release called "development builds for testers" on the project's own [releases page](https://github.com/faro-project/faro/releases), and from nowhere else. Install one only if you agreed to test and your instance invited you. What is different about it:
+Before the first signed release, the Faro project gives a few people a **development build** to test. Its name ends in `-dev.pkg` on a Mac, `-dev-x64.msi` on Windows, `-android-debug.apk` on Android, or `-dev-amd64.deb`, `-dev-x86_64.rpm` or `-dev-x86_64.pkg.tar.zst` on Linux. It comes from the maintainer directly, or from a pre-release called "development builds for testers" on the project's own [releases page](https://github.com/faro-project/faro/releases), and from nowhere else. Install one only if you agreed to test and your instance invited you. What is different about it:
 
 - **It is for trying Faro out, not for relying on it.** A program on the computer can stand in for Faro and hide what is on the screen. Tell your allies it is a test build, so they don't treat its reports as they would a release's.
 - **It doesn't update itself.** The maintainer tells you when there is a new build, and you install it by hand.
@@ -94,10 +94,11 @@ Nothing else in this guide changes. Where it says to install only a signed packa
 
 ### A Linux test build
 
-There is no package for Linux to download. The maintainer may give a tester one directly (a `.deb`, `.rpm` or `.pkg.tar.zst` file), or first a **tester's kit**, which monitors nothing: it is a set of small programs with a script that asks you to lock the screen, unplug a monitor and so on, and writes down what your desktop did. Everything in "If you were given a test build" above holds, and:
+No package for Linux is released. A test build is a `.deb`, `.rpm` or `.pkg.tar.zst` file. The maintainer gives it to a tester directly, or it is in a pre-release "development builds for testers", whose notes then list it under **Linux**. Before that, the maintainer may send you a **tester's kit**, which monitors nothing: it is a set of small programs with a script that asks you to lock the screen, unplug a monitor and so on, and writes down what your desktop did. Everything in "If you were given a test build" above holds, and:
 
 - **It has never run on a desktop that a person uses.** You would be the first. It ran on desktops without a screen, in tests ([LINUX.md §19](LINUX.md#19-phases-and-tasks)). Don't use it on a computer you can't do without.
 - **The kit comes first.** It is an archive called `faro-tester-kit-…-x86_64.tar.gz`; unpack it and follow its `README.txt`. It takes about 15 minutes for each desktop. It sends nothing: you read `~/faro-results.txt` and pass it on yourself. It holds no picture, window title, website or name of yours, but it does name the apps that were in front.
+- **It isn't signed,** and it can't update itself: the package key in it is made for that build alone and thrown away. Compare the file's checksum with the one in the pre-release's `SHA256SUMS`, or ask the maintainer for it.
 - **How to install, enroll and uninstall Faro itself** is in [the member guide](MEMBER-GUIDE.md#on-linux). You enroll in a terminal.
 - **What is missing:** the Faro icon, the notice at sign-in, website blocking, and a window for enrolling. So tell the other people who use the computer.
 - **The image check may be missing.** A build made without the model judges the screen by app names, window titles and websites alone. `sudo faro-service status` then says **Image model: none**.

@@ -690,6 +690,7 @@ installers/linux/test-uninstall.sh                          # what the package s
 installers/linux/test-tester-kit.sh                         # what the tester's kit says of a computer with Faro (bubblewrap)
 ```
 
+- **With the model,** give `--model DIR` in place of `--no-onnx`: the `data-model` artifact of a release run holds it ([The image model](#the-image-model)). A dry run of the release workflow builds the packages that way ([A dry run](#a-dry-run)).
 - **`--no-onnx` leaves out the image model.** It is refused without `--dev` or `--dry-run`.
 - **A `--dev` package is not safe to rely on,** as on a Mac: its service takes any program of a logged-in user for the agent.
 
@@ -982,6 +983,8 @@ Pages caches files for about 10 minutes. That is fine: the timestamp is re-signe
 5. **Tags.** Add a tag ruleset so only you can create `v*` tags: a tag push is what starts a release.
 6. **Later, when the plan allows environments:** move the secrets into environments and set `FARO_RELEASE_ENVIRONMENT` (for example `release`, limited to `v*` tags and `main`, with your approval) and `FARO_TIMESTAMP_ENVIRONMENT` (for example `timestamp`, limited to `main`). The jobs that read each key then run in its environment. `main` must be allowed for the targets key, because the scheduled job renews `targets.json` from it (about once every three weeks).
 
+7. **The Linux package key** ([LINUX.md §12.2](LINUX.md#122-the-second-layer-a-project-package-key)). It isn't in the key ceremony's steps yet, and `release.yml` has no way to use it. Until both are done, a real release has no Linux packages, and `prepare` warns of it.
+
 | Secret | What it is | Read by |
 |---|---|---|
 | `FARO_TARGETS_KEY` | the targets key file (`faro-release keygen`) | `layout` in `release.yml`; `renew-targets` in `update-timestamp.yml` |
@@ -1009,7 +1012,8 @@ It builds everything from `main`, but:
 
 - the package is the unsigned development package (`--dev`, with a warning in the run): only for a test machine, or for a tester who has been told what it is ([Development builds for testers](#development-builds-for-testers));
 - it signs with throwaway keys made in the job, never the real ones, and as if nothing were published yet;
-- it also builds development builds that a real release doesn't have yet, for the draft only and never for the update channel: a debug APK of the Android app (signed with a throwaway debug key made on the runner), unsigned builds of Faro Ally, a `.dmg` for Apple Silicon Macs and an installer for 64-bit Windows, and a release APK of Faro Ally for arm64 and x86_64, signed with a throwaway key made in the job (the `android-apk`, `ally`, `ally-android` and `ally-linux` jobs). If one of them fails, the run fails and the draft is made without it. The `ally-linux` job builds Faro Ally's `.deb` and `.rpm` in the same way. Faro's own Linux packages are not in the workflow yet: `build-packages.sh` makes them by hand ([The Linux packages](#the-linux-packages)). An iPhone app can't be a download;
+- it also builds development builds that a real release doesn't have yet, for the draft only and never for the update channel: Faro's `.deb`, `.rpm` and Arch package (below), a debug APK of the Android app (signed with a throwaway debug key made on the runner), unsigned builds of Faro Ally, a `.dmg` for Apple Silicon Macs and an installer for 64-bit Windows, and a release APK of Faro Ally for arm64 and x86_64, signed with a throwaway key made in the job (the `linux-packages`, `android-apk`, `ally`, `ally-android` and `ally-linux` jobs). If one of them fails, the run fails and the draft is made without it. The `ally-linux` job builds Faro Ally's `.deb` and `.rpm` in the same way. An iPhone app can't be a download;
+- **Faro's Linux packages** come from `linux-packages`: `build-packages.sh --dry-run` in an `ubuntu:22.04` container, with the image model of the macOS job and a package key made for the run ([The Linux packages](#the-linux-packages)). They are the programs members would get, so `--dry-run` and not `--dev`. The job names them `Faro-<version>-dev-…`. `linux-packages-check` then installs and removes them in a container of each distribution. If that fails, the run fails and the draft still has them: read the job before you hand one on. `publish` puts an error on the run's page when they are missing or didn't pass. The dry run's layout doesn't list them ([LINUX.md §19](LINUX.md#19-phases-and-tasks), T20). Both jobs were written on 2026-12-29 where no workflow could be run: if the first run stops at linking ONNX Runtime, see [LINUX.md §14](LINUX.md#14-detection-and-onnx-runtime);
 - it publishes no layout and no image. It makes a **draft** GitHub pre-release named `dry-run-<version>-<run>` with the artifacts and `SHA256SUMS`, and with notes written for testers (`release/dev-notes.sh`). It deletes the previous dry-run draft, but not one you published. Nothing publishes the draft by itself: whether to is your choice ([Development builds for testers](#development-builds-for-testers)). The builds' copies among the run's artifacts (which anyone signed in can download from a public repository) are deleted once the draft has them. The verified layout and its throwaway root, `dry-run-root.json`, stay for a day as the `update-layout` artifact.
 
 To try changes to `release.yml` or `release/` before merging them, run a dry run of their branch: `gh workflow run release.yml --ref <branch> -f dry_run=true`. Only a real release must come from a tag on `main`.
@@ -1022,10 +1026,11 @@ Before the first signed release, a dry run's builds may go to a few people who a
 
 **What to tell each tester, before they install.** The draft's notes and [BETA.md](BETA.md#if-you-were-given-a-test-build) say the same:
 
-- **Its monitoring can be got around.** A development build's service accepts any program running in a logged-in account as the agent, so a program can stand in for Faro Agent and report a locked or sleeping screen. The tester and their allies are trying Faro out. They shouldn't rely on its reports as they would on a release's.
+- **Its monitoring can be got around.** A development build's service accepts any program running in a logged-in account as the agent, so a program can stand in for Faro Agent and report a locked or sleeping screen. (The Linux packages of a dry run do check their agent, but have never run on a desktop that a person uses.) The tester and their allies are trying Faro out. They shouldn't rely on its reports as they would on a release's.
 - **It doesn't update itself.** Every new build is a file you send and they install by hand.
 - **On a Mac, every new build asks for Screen Recording again,** and allies get "Screen Recording is off" until it is allowed ([The macOS installer](#the-macos-installer)). macOS may also refuse to open the package because it is unsigned: an administrator allows it in System Settings → Privacy & Security.
 - **On Android, a new build can't be installed over the last one.** Each dry run signs the APK with a debug key made on that runner, so Android refuses the next one as an update. The tester uninstalls Faro, installs the new APK and enrolls the phone again.
+- **On Linux, they would be the first.** Nobody has used Faro there on a desktop of their own, and blocking, the icon and the notice at sign-in are missing. [BETA.md](BETA.md#a-linux-test-build) says what else to tell them, and that the tester's kit comes first.
 - **It is replaced by the first signed release, not updated to it** (below).
 
 There is no development build for an iPhone: an iPhone app can't be handed over as a file.
@@ -1043,6 +1048,7 @@ There is no development build for an iPhone: an iPhone app can't be handed over 
 
 - **Mac:** `sudo /Library/Faro/bin/faro-uninstall`, then install the signed package and enroll the computer again. Installed over a development build, the signed package keeps that build's `service.toml`, which has no `ipc.agent_requirement` (`postinstall` writes the file only when there is none), and a signed service without one refuses every agent (`peer_policy` in `crates/faro-service/src/source/ipc.rs`).
 - **Windows:** uninstall in **Settings → Apps**, then install the signed MSI and enroll again.
+- **Linux:** `sudo /usr/lib/faro/faro-uninstall`, then install the released package and enroll again. The test build has no update root and another package key, so it takes no update by itself.
 - **Android:** uninstall, install the signed APK and enroll again. Its key is another one, so Android won't install it over a debug build.
 
 **Don't make a root to get to a release sooner.** The first root a package ships is what its installs trust from then on. Root 1 comes from the ceremony, on the air-gapped computer, and from nowhere else.
