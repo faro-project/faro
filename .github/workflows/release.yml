@@ -582,6 +582,14 @@ jobs:
       - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           tool: cargo-ndk
+      # For the Kotlin bindings' generator, which build-android.sh builds for
+      # this runner, with faro-service and so libpipewire (android.yml). The
+      # app itself has nothing of it.
+      - name: PipeWire's headers for the host build
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libpipewire-0.3-dev libclang-dev
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: data-model
