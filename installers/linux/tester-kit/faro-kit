@@ -1,0 +1,541 @@
+#!/bin/bash
+# Tries what Faro needs of a Linux desktop, together with the person in front
+# of it, and writes down what came of it (docs/LINUX.md §18).
+#
+#   ./faro-kit                what fits the desktop you are logged in to
+#   ./faro-kit again REASON   the shared screen once more, after "login",
+#                             "reboot", "update" or "dock"
+#   ./faro-kit PART...        single parts: computer session share kwin gnome
+#                             browser x11 other installed
+#   ./faro-kit clean          takes away what the kit left on the computer
+#
+# Run it as yourself, in a terminal of the desktop, and not with sudo. Two
+# parts (kwin, gnome) and `installed` ask for an administrator's password and
+# say what for. It sends nothing anywhere.
+#
+# All answers go to one file, ~/faro-results.txt (or $FARO_KIT_RESULT), which
+# each run adds to. No picture is kept, and the file holds no window title, no
+# address, no token, and not your account's or your computer's name. It does
+# name the apps that were in front while a part ran. Read it before you send it.
+#
+# For the rigs (crates/faro-platform-linux/rigs/tester-kit.sh):
+#   FARO_KIT_HOOK    a command that is run in place of asking: with `do STEP` it
+#                    does the step (exit 1: skipped), with `answer QUESTION` it
+#                    prints y or n
+#   FARO_KIT_SCOPE   a command that puts what follows it in the control group
+#                    of an agent, in place of asking systemd with sudo
+set -u
+umask 077
+export LC_ALL=C.UTF-8
+KIT=$(cd "$(dirname "$0")" && pwd)
+BIN=$KIT/bin
+STATE=${XDG_STATE_HOME:-$HOME/.local/state}/faro-kit
+RESULT=${FARO_KIT_RESULT:-$HOME/faro-results.txt}
+TOKEN=$STATE/token
+OUT=$STATE/out
+EXTENSION=/usr/share/gnome-shell/extensions/faro@faro-project.org
+ENTRY=/usr/share/applications/org.faro-project.kit.desktop
+HOOK=${FARO_KIT_HOOK:-}
+SCOPE=${FARO_KIT_SCOPE:-}
+PROBE=
+A11Y=
+
+die() { echo "faro-kit: $*" >&2; exit 1; }
+
+# ---- the result file ---------------------------------------------------------
+
+# What a line may say. The probes print no title, address or token; this takes
+# out names that could be in an error, and the colours of the picture.
+plain() {
+    local me host home
+    me=$(id -un | sed 's/[][\.*^$/]/\\&/g')
+    host=$(uname -n | sed 's/[][\.*^$/]/\\&/g')
+    home=$(printf '%s' "$HOME" | sed 's/[][\.*^$/]/\\&/g')
+    sed -u -E 's/\x1b\[[0-9;]*m//g; s/, quarters .*$//; s/ \(kept in .*\)$//' |
+        sed -u -e "s/$home/~/g" -e 's,/home/[^/ ]*,/home/...,g' \
+            -e 's,[A-Za-z][A-Za-z0-9+.-]*://[^ ]*,[address],g' \
+            -e "s/\\b$me\\b/ACCOUNT/g" -e "s/\\b$host\\b/COMPUTER/g" \
+            -e 's/boot id \(linux-\)\{0,1\}\([0-9a-f]\{8\}\)[-0-9a-f]*/boot id \2/'
+}
+note() { printf '%s\n' "$*" | plain | tee -a "$RESULT"; }
+head_() { note ""; note "== $*"; }
+ok() { note "OK: $*"; }
+bad() { note "NOT AS EXPECTED: $*"; }
+
+# ---- the person --------------------------------------------------------------
+
+# What was typed before a question was asked doesn't answer it.
+forget_typed() { while read -r -t 0.05 < /dev/tty; do :; done; }
+# ask STEP TEXT: until it is done. Returns 1 when it was skipped.
+ask() {
+    local key=$1 did=0 line; shift
+    if [ -n "$HOOK" ]; then
+        $HOOK "do" "$key" || did=1
+    else
+        forget_typed
+        printf '\n>>> %s\n    Enter when done, s and Enter to skip: ' "$*" > /dev/tty
+        read -r line < /dev/tty || line=s
+        [ "$line" != s ] || did=1
+    fi
+    if [ $did = 0 ]; then note "step $key: done"; else note "step $key: skipped"; fi
+    return $did
+}
+# tell STEP TEXT: something to do while a probe waits for it.
+tell() {
+    local key=$1; shift
+    if [ -n "$HOOK" ]; then $HOOK "do" "$key" & else printf '\n>>> %s\n\n' "$*" > /dev/tty; fi
+}
+# question KEY TEXT: y, n or -; also in $answer.
+question() {
+    local key=$1; shift
+    if [ -n "$HOOK" ]; then answer=$($HOOK answer "$key") || answer=-
+    else
+        forget_typed
+        printf '\n>>> %s (y/n, Enter if you cannot say): ' "$*" > /dev/tty
+        read -r answer < /dev/tty || answer=-
+    fi
+    case $answer in [yY]*) answer=y ;; [nN]*) answer=n ;; *) answer=- ;; esac
+    note "question $key: $answer"
+}
+as_root() {
+    [ -z "$HOOK" ] || return 1
+    printf '\n>>> This needs an administrator: %s\n    %s\n' "$WHY" "sudo $*" > /dev/tty
+    sudo "$@" < /dev/tty
+}
+
+# ---- the probes --------------------------------------------------------------
+
+# start PROBE ARGS...: in the background, what it says to $OUT and, cleaned, to
+# the result file when it is over (over).
+start() {
+    NAME=$1; shift
+    : > "$OUT"
+    # shellcheck disable=SC2086 # words of a command
+    ${WHERE:-} "$BIN/$NAME" "$@" > "$OUT" 2>&1 &
+    PROBE=$!
+    MARK=0
+}
+# From here on: what `saw` looks at.
+mark() { MARK=$(wc -l < "$OUT"); }
+since() { tail -n "+$((MARK + 1))" "$OUT"; }
+# within SECONDS PATTERN: waits for a line since the mark.
+within() {
+    local n
+    for ((n = $1 * 4; n > 0; n--)); do
+        ! since | grep -qE -e "$2" || return 0
+        sleep 0.25
+    done
+    return 1
+}
+expect() { # expect SECONDS PATTERN WHAT
+    if within "$1" "$2"; then ok "$3"; else bad "$3"; fi
+}
+never() { # never PATTERN WHAT: since the mark
+    if since | grep -qE -e "$1"; then bad "$2"; else ok "$2"; fi
+}
+# The probe's end: by itself, or now (over stop). Lines that say the same as the
+# one before, but for their numbers, are left out.
+over() {
+    [ "${1:-}" != stop ] || kill "$PROBE" 2> /dev/null
+    wait "$PROBE" 2> /dev/null
+    PROBE=
+    plain < "$OUT" | awk '
+        { key = $0; gsub(/[0-9.]+/, "", key) }
+        key == last { same++; next }
+        { if (same) printf "  | (%d more like this)\n", same; same = 0; last = key; print "  | " $0 }
+        END { if (same) printf "  | (%d more like this)\n", same }' >> "$RESULT"
+    : > "$OUT"
+}
+run() { start "$@"; over; }
+
+finish() {
+    trap - EXIT
+    [ -z "$PROBE" ] || over stop
+    [ "$A11Y" != off ] || gdbus call --session --dest org.a11y.Bus --object-path /org/a11y/bus \
+        --method org.freedesktop.DBus.Properties.Set org.a11y.Status IsEnabled '<false>' > /dev/null 2>&1
+    rm -f "$OUT"
+}
+
+# ---- parts -------------------------------------------------------------------
+
+version_of() { # the first line with a number that a program prints of its version
+    local said
+    command -v "$1" > /dev/null || return
+    said=$("$@" 2> /dev/null | grep -m1 '[0-9]')
+    note "$(basename "$1"): ${said:-there, says no version}"
+}
+set_or_not() { if [ -n "${1:-}" ]; then echo set; else echo "not set"; fi; }
+
+part_computer() {
+    local v manager f
+    head_ "computer"
+    note "$(. /etc/os-release && echo "${PRETTY_NAME:-unknown}"), kernel $(uname -r), $(uname -m)"
+    note "session: ${XDG_SESSION_TYPE:-unknown}, ${XDG_CURRENT_DESKTOP:-unknown}"
+    version_of gnome-shell --version
+    version_of plasmashell --version
+    version_of kwin_wayland --version
+    version_of sway --version
+    version_of pipewire --version
+    version_of systemctl --version
+    for f in /usr/libexec/xdg-desktop-portal /usr/lib/xdg-desktop-portal; do
+        [ ! -x "$f" ] || version_of "$f" --version
+    done
+    for f in /proc/sys/kernel/yama/ptrace_scope /proc/sys/fs/protected_hardlinks /sys/power/mem_sleep; do
+        note "$(basename "$f"): $(cat "$f" 2> /dev/null || echo none)"
+    done
+    ! command -v getenforce > /dev/null || note "SELinux: $(getenforce)"
+    if [ -e /proc/driver/nvidia/version ]; then note "graphics: NVIDIA's own driver"; fi
+    # Which of the variables Faro reads there, never what else is there (L5).
+    manager=$(systemctl --user show-environment 2> /dev/null) || manager=
+    for v in WAYLAND_DISPLAY DISPLAY XAUTHORITY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE XDG_SESSION_ID LANG; do
+        note "in the systemd manager's environment, $v: $(set_or_not "$(sed -n "s/^$v=//p" <<< "$manager")")"
+    done
+}
+
+part_session() {
+    head_ "session (L8, L13, L16)"
+    run session_probe --sessions
+    start session_probe --session "$XDG_SESSION_ID" --idle-step 5
+    expect 10 'locked=false' "the session is not locked"
+    mark
+    if ask lock "Lock the screen, wait ten seconds, and unlock it again."; then
+        expect 5 '-> Locked' "the lock was seen"
+        expect 5 '-> Unlocked' "and its end"
+    fi
+    mark
+    if ask hands_off "Press Enter, then touch neither the keyboard nor the mouse until this says so (20 seconds)."; then
+        sleep 20
+        [ -n "$HOOK" ] || printf '\a    Thank you.\n' > /dev/tty
+        if since | grep -qE 'idle=[1-9][0-9]+s'; then ok "the idle time grew"
+        elif grep 'idle=' "$OUT" | tail -n1 | grep -q '(Nobody)'; then note "nobody says how long this session is idle, to this probe"
+        else bad "the idle time grew"; fi
+    fi
+    mark
+    if ask dark "Let the screen go dark by itself (set the shortest time in the desktop's settings), then wake it."; then
+        expect 5 '-> DisplaySleep' "the dark screen was seen"
+    fi
+    mark
+    if ask suspend "Suspend the computer, for ten minutes if you can, and wake it."; then
+        expect 10 '-> SystemSleep' "the sleep was seen"
+        expect 10 '-> SystemWake' "and its end"
+        note "$(since | grep -o 'slept=[0-9]*s' | tail -n1) since the start of the computer"
+    fi
+    # What must change nothing: logind's hint, set by any program.
+    mark
+    if busctl call org.freedesktop.login1 "/org/freedesktop/login1/session/$(hint_path)" \
+        org.freedesktop.login1.Session SetLockedHint b true > /dev/null 2>&1; then
+        sleep 6
+        # Where the desktop's own lock screen can be asked, it alone counts.
+        if grep 'desktop=' "$OUT" | tail -n1 | grep -qE 'desktop=(true|false)'; then
+            never 'locked=true' "a lock that only logind's hint claims is not believed"
+        elif since | grep -q 'locked=true'; then note "the desktop's lock screen can't be asked: logind's hint alone counts as a lock"
+        else note "the desktop's lock screen can't be asked, and logind's hint alone does not count"; fi
+        busctl call org.freedesktop.login1 "/org/freedesktop/login1/session/$(hint_path)" \
+            org.freedesktop.login1.Session SetLockedHint b false > /dev/null 2>&1
+    else
+        note "logind's hint could not be set by hand"
+    fi
+    over stop
+}
+# A session's name in its object path: a digit in front is written _3x.
+hint_path() { sed -E 's/^([0-9])/_3\1/' <<< "$XDG_SESSION_ID"; }
+
+part_share() {
+    local mon
+    case ${XDG_CURRENT_DESKTOP:-} in *GNOME*) mon="L1, L4, L15, L20" ;; *) mon="L2, L15, L20" ;; esac
+    head_ "share ($mon)"
+    rm -f "$TOKEN"
+    tell share_first "Your desktop asks whether to share the screen. Choose EVERY screen, let it remember the choice if it offers that, and press Share."
+    start portal_probe --token-file "$TOKEN" --repeat 3
+    expect 130 'shared after' "the screen was shared"
+    expect 20 'round 3' "three captures"
+    expect 5 'restore token' "the desktop gave a token to restore the share with"
+    over
+    question dialog_every_screen "Did that window let you choose every screen?"
+    question dialog_names_faro "Did it name Faro as the one that asks?"
+    shared_again "a second time" second
+    if ask lock_between "Lock the screen, wait ten seconds, and unlock it again."; then
+        shared_again "after a lock" after_lock
+    fi
+    # A share that stays open.
+    tell share_silent "Nothing should be asked now. The screen is shared for a while."
+    start portal_probe --token-file "$TOKEN" --repeat 100000
+    if within 60 'round 2'; then
+        question indicator "Does the desktop show a sign that the screen is shared?"
+        mark
+        if ask stop_share "If there is such a sign with a way to stop the sharing, use it. Skip this if there is none."; then
+            sleep 12; mark
+            expect 20 'capture: [1-9]' "the share came back by itself"
+        fi
+        mark
+        if ask unplug "Unplug a second monitor and wait ten seconds, or plug one in. Skip this with one screen."; then
+            sleep 6; mark
+            expect 20 'capture: [1-9]' "captures go on"
+            question dialog_after_unplug "Did the desktop ask again to share the screen?"
+        fi
+        cost
+    else
+        bad "a share that stays open"
+    fi
+    over stop
+    note "Next: ./faro-kit again login, after you logged out and in; later: again reboot, again update, again dock."
+}
+# What the open share costs (L20): the probe's processor time and memory.
+cost() {
+    local all
+    all=$(ps -o cputimes=,etimes=,rss= -p "$PROBE" 2> /dev/null) || return 0
+    # shellcheck disable=SC2086 # three words
+    set -- $all
+    note "the open share, one capture in two seconds: $1 s of processor time in $2 s, $(($3 / 1024)) MB"
+}
+shared_again() { # shared_again WHEN KEY
+    [ -s "$TOKEN" ] || { bad "no token is kept, so the share cannot be restored"; return; }
+    tell share_silent "Nothing should be asked now. If the desktop does ask, press Share."
+    start portal_probe --token-file "$TOKEN" --repeat 1
+    expect 130 'shared after' "shared $1"
+    over
+    question "dialog_$2" "Did the desktop ask again?"
+    case $answer in n) ok "with no question" ;; y) bad "with no question" ;; esac
+}
+part_again() {
+    head_ "again, after: $1 (L1, L2)"
+    shared_again "after: $1" "after_$1"
+}
+
+part_kwin() {
+    head_ "kwin (L3, L7)"
+    # KWin gives its pictures to programs that a desktop file names.
+    if ! grep -qsxF "Exec=$BIN/kde_probe" /usr/share/applications/*.desktop; then
+        printf '[Desktop Entry]\nType=Application\nName=Faro tester kit\nExec=%s\nNoDisplay=true\nX-KDE-DBUS-Restricted-Interfaces=org.kde.KWin.ScreenShot2\n' \
+            "$BIN/kde_probe" > "$STATE/entry"
+        WHY="KDE lets a program see the screen only when a desktop file names it. It is removed after this part."
+        if as_root install -m 644 "$STATE/entry" "$ENTRY"; then
+            sleep 3 # until KDE has read it
+        else
+            note "without the desktop file: KWin will refuse"
+        fi
+        rm -f "$STATE/entry"
+    fi
+    start kde_probe --repeat 4
+    expect 60 'frame\(s\) from KWin' "KWin gives pictures"
+    over
+    question capture_seen "Did anything show on the screen while that ran (a flash, a message, a sound)?"
+    if [ -e "$ENTRY" ]; then
+        WHY="the desktop file is taken away again"
+        as_root rm -f "$ENTRY" || bad "the desktop file is still there: ./faro-kit clean"
+    fi
+    start kde_probe --front 600
+    fronts
+    over stop
+}
+# The app in front, while the person goes from one window to another.
+fronts() {
+    local n
+    sleep 2; mark
+    ask switch "Open another program, such as the text editor. Go back and forth between it and this window twice." || return 0
+    sleep 1
+    n=$(since | grep -oE 'app [^ ]+ \(' | sort -u | wc -l)
+    if [ "$n" -ge 2 ]; then ok "the app in front was followed"; else bad "the app in front was followed ($n seen)"; fi
+}
+
+extension_known() {
+    gdbus call --session --dest org.gnome.Shell --object-path /org/gnome/Shell \
+        --method org.gnome.Shell.Extensions.GetExtensionInfo faro@faro-project.org 2> /dev/null | grep -q uuid
+}
+# The extension answers only a program in a group that root made for an agent.
+start_as_agent() {
+    local pid
+    WHERE=$SCOPE start "$@"
+    [ -z "$SCOPE" ] || return 0
+    within 10 'pid [0-9]+' || true
+    pid=$(sed -n 's/.*pid \([0-9]*\),.*/\1/p' "$OUT" | head -n1)
+    WHY="Faro's GNOME extension answers only a program that root has put in a group of its own, as Faro's service does."
+    as_root busctl call org.freedesktop.systemd1 /org/freedesktop/systemd1 \
+        org.freedesktop.systemd1.Manager StartTransientUnit 'ssa(sv)a(sa(sv))' \
+        faro-agent-probe.scope fail 2 PIDs au 1 "$pid" Slice s "user-$(id -u).slice" 0 > /dev/null ||
+        note "the group was not made: the extension will refuse"
+}
+
+part_gnome() {
+    local major copy=esm
+    head_ "gnome (L6)"
+    if [ ! -e "$EXTENSION" ]; then
+        major=$(gnome-shell --version | sed 's/[^0-9]*\([0-9]*\).*/\1/')
+        [ "$major" -ge 45 ] || copy=legacy
+        WHY="Faro's GNOME extension is put where GNOME looks for it, until ./faro-kit clean."
+        if as_root sh -c "umask 022; mkdir -p '$EXTENSION' && cp '$KIT/extension/$copy/'* '$EXTENSION/' && chmod 644 '$EXTENSION/'*"; then
+            : > "$STATE/extension-is-the-kits"
+        else
+            note "the extension was not installed"; return
+        fi
+    fi
+    extension_known || {
+        note "GNOME does not know the extension yet: log out and in, then run ./faro-kit gnome browser"; return; }
+    ok "GNOME knows the extension"
+    start_as_agent gnome_probe --log --repeat 100000 --interval 1
+    expect 20 'round [0-9]+: app ' "the extension names the app in front"
+    fronts
+    mark
+    if ask extension_off "Open the Extensions app and switch Faro off. Wait 15 seconds."; then
+        expect 15 'tamper signal: .*gnome_shell_extension' "switching it off is reported"
+        mark
+        if ask extension_on "Switch it on again."; then
+            expect 15 'back on: gnome_shell_extension' "and that it is back on"
+        fi
+    fi
+    over stop
+}
+
+part_browser() {
+    local seen begin=start
+    head_ "browser (L9)"
+    case $XDG_SESSION_TYPE,${XDG_CURRENT_DESKTOP:-} in wayland,*GNOME*)
+        # Which window is in front is the extension's to say there.
+        extension_known || { note "left out: it needs the extension of the gnome part"; return; }
+        begin=start_as_agent ;;
+    esac
+    $begin atspi_probe --for 100000
+    sleep 2
+    if ask browse "Quit your browser if it is open and start it again. Open any page, then a second one in a new tab, and go back to the first."; then
+        expect 5 'found \(' "the address of a page was found (which one is not written down)"
+        since | grep -oE '^ *[0-9.]+s +[^ ]+ +found \([A-Za-z]+' | sed -E 's/^ *[0-9.]+s +//; s/found \(/by: /' | sort | uniq -c |
+            while read -r seen; do note "looks: $seen"; done
+    fi
+    over stop
+}
+
+part_x11() {
+    head_ "x11 (L14)"
+    start x11_probe --repeat 100000 --interval 1
+    expect 20 'capture: [1-9]' "the screen is captured"
+    mark
+    if ask switch "Open another program, such as the text editor. Go back and forth between it and this window twice."; then
+        sleep 1
+        if [ "$(since | grep -oE 'in front: [^ ]+' | sort -u | wc -l)" -ge 2 ]; then ok "the app in front was followed"
+        else bad "the app in front was followed"; fi
+    fi
+    mark
+    if ask dpms "Run 'xset dpms force off' in another terminal, and after ten seconds touch the mouse."; then
+        expect 5 'display off: true' "the dark screen was seen"
+    fi
+    never 'capture FAILED' "no capture failed"
+    over stop
+}
+
+part_other() {
+    head_ "other Wayland desktops (L17)"
+    tell share_first "If your desktop asks whether to share the screen: choose every screen and allow it."
+    start wlroots_probe --repeat 100000
+    expect 120 'capture: [1-9]' "the screen is captured"
+    mark
+    if ask screen_off "Switch one screen off for ten seconds and on again, and leave it alone (sway: swaymsg output NAME power off, then power on)."; then
+        sleep 25
+        never 'tamper|FAILED' "the screen that was off comes back"
+    fi
+    mark
+    if ask hands_off "Press Enter, then touch neither the keyboard nor the mouse until this says so (20 seconds)."; then
+        sleep 20
+        [ -n "$HOOK" ] || printf '\a    Thank you.\n' > /dev/tty
+        if since | grep -qE ' idle [1-9][0-9]+ s'; then ok "the idle time grew"; else bad "the idle time grew"; fi
+    fi
+    mark
+    if ask lock "Lock the screen, wait ten seconds, and unlock it again."; then
+        if since | grep -q 'locked: true'; then note "the lock is known"; else note "the lock is not known here"; fi
+    fi
+    over stop
+    note "the browser part is left out: atspi_probe cannot tell which window is in front here"
+    start wlroots_probe --front 600
+    fronts
+    over stop
+}
+
+# With Faro's own package installed: what the system lets the service and the
+# agents do (L4, L23). Only the types, programs and permissions of a refusal.
+part_installed() {
+    local audit
+    head_ "installed (L4, L23)"
+    [ -x /usr/lib/faro/faro-service ] || { note "Faro is not installed here"; return; }
+    WHY="only root may see what the service runs as, and what SELinux refused"
+    note "service: $(systemctl is-active faro-service.service)"
+    if command -v getenforce > /dev/null; then
+        note "SELinux: $(getenforce)"
+        as_root ps -eo label,comm | grep -E 'faro-(service|agent)' | while read -r audit; do note "runs as: $audit"; done
+        audit=$(as_root ausearch -m avc -ts boot 2> /dev/null | grep -i faro |
+            grep -oE '\{[^}]*\}|comm="[^"]*"|[st]context=[^ ]*|tclass=[^ ]*' | paste -sd' ' | sed 's/ {/\n{/g' | sort | uniq -c)
+        if [ -n "$audit" ]; then while read -r audit; do bad "refused: $audit"; done <<< "$audit"
+        else ok "SELinux refused nothing of Faro's since the start of the computer"; fi
+    fi
+    as_root faro-service status | grep -i '^ *GNOME part' | while read -r audit; do note "status: $audit"; done
+}
+
+clean() {
+    WHY="what the kit installed is taken away"
+    if [ -e "$STATE/extension-is-the-kits" ]; then
+        gdbus call --session --dest org.gnome.Shell --object-path /org/gnome/Shell \
+            --method org.gnome.Shell.Extensions.DisableExtension faro@faro-project.org > /dev/null 2>&1
+        as_root rm -rf "$EXTENSION" || die "$EXTENSION is still there"
+    fi
+    [ ! -e "$ENTRY" ] || as_root rm -f "$ENTRY" || die "$ENTRY is still there"
+    rm -rf "$STATE"
+    echo "Gone: the token, the extension and the desktop file, where there were any. Your results are still in $RESULT."
+}
+
+# ---- what to do --------------------------------------------------------------
+
+case ${1:-} in
+    -h | --help) sed -n '2,/^set -u/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 0 ;;
+esac
+[ "$(id -u)" != 0 ] || die "run it as yourself, not with sudo: root may read what a member may not"
+[ -n "$HOOK" ] || [ -t 0 ] || die "run it in a terminal"
+if [ "${1:-}" = clean ]; then clean; exit; fi
+if [ -z "${XDG_SESSION_ID:-}" ]; then
+    XDG_SESSION_ID=$(loginctl show-user "$(id -un)" --property=Display --value 2> /dev/null)
+    export XDG_SESSION_ID
+fi
+[ -n "${XDG_SESSION_TYPE:-}" ] || die "this is no terminal of a desktop (XDG_SESSION_TYPE is not set)"
+mkdir -p "$STATE" || exit 1
+trap finish EXIT
+trap 'exit 130' INT TERM
+
+again=
+if [ "${1:-}" = again ]; then
+    case ${2:-} in login | reboot | update | dock) again=$2 ;; *) die "again login, reboot, update or dock" ;; esac
+    set -- again
+elif [ $# = 0 ]; then
+    case $XDG_SESSION_TYPE,${XDG_CURRENT_DESKTOP:-} in
+        x11,*) set -- computer session x11 browser ;;
+        *,*GNOME*) set -- computer session share gnome browser ;;
+        *,*KDE*) set -- computer session kwin share browser ;;
+        *) set -- computer session other ;;
+    esac
+fi
+for p in "$@"; do
+    case $p in
+        computer | session | share | kwin | gnome | browser | x11 | other | installed | again) ;;
+        *) die "no part called $p (see --help)" ;;
+    esac
+done
+case " $* " in
+    *" gnome "* | *" kwin "* | *" share "* | *" browser "*)
+        ! systemctl is-active --quiet faro-service.service 2> /dev/null ||
+            die "Faro runs on this computer and would be in the way. The kit is for a computer without it; only 'computer', 'session' and 'installed' work beside it." ;;
+esac
+if [ ! -s "$RESULT" ]; then
+    printf 'Results of the Faro tester kit (docs/LINUX.md, section 18)\n' > "$RESULT" || die "cannot write $RESULT"
+fi
+note ""
+note "######## $(date -u '+%Y-%m-%d %H:%M UTC'), kit $(cat "$KIT/VERSION" 2> /dev/null || echo unknown), parts: $*"
+FROM=$(wc -l < "$RESULT")
+# Some probes switch the session's accessibility on, as Faro does. finish puts
+# it back.
+case $(gdbus call --session --dest org.a11y.Bus --object-path /org/a11y/bus \
+    --method org.freedesktop.DBus.Properties.Get org.a11y.Status IsEnabled 2> /dev/null) in
+    *true*) A11Y=on ;; *false*) A11Y=off ;; *) A11Y=unknown ;;
+esac
+note "the session's accessibility before: $A11Y"
+for p in "$@"; do
+    if [ "$p" = again ]; then part_again "$again"; else "part_$p"; fi
+done
+echo
+echo "Not as expected in this run: $(tail -n "+$((FROM + 1))" "$RESULT" | grep -c '^NOT AS EXPECTED')"
+echo "Everything is in $RESULT. Please read it before you send it."

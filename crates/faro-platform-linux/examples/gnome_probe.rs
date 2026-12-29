@@ -36,9 +36,10 @@
 //!   faro-agent-probe.scope fail 2 PIDs au 1 PID Slice s user-UID.slice 0
 //! ```
 //!
-//! (That call has not been run: the computer this was written on has no
-//! systemd. There, root made the control group by hand,
-//! docs/DEVELOPMENT.md.)
+//! (That call was run under systemd 255 with another program, which it moved
+//! into the scope. In the rigs, which have no systemd, root makes the control
+//! group by hand, docs/DEVELOPMENT.md. `installers/linux/tester-kit/faro-kit`
+//! makes the call for a tester.)
 //!
 //! What to try (L6): install the extension system-wide and see whether the
 //! shell knows it before logging out; GNOME 42 (`legacy/`) and 45 or later
