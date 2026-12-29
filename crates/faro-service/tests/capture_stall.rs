@@ -408,6 +408,19 @@ async fn settle() {
     tokio::time::sleep(Duration::from_millis(100)).await;
 }
 
+/// [`off_and_on`] once it has `n` at least: what is said last can still be
+/// on its way into the event log, which takes as long as the disk does.
+async fn off_and_on_of(n: usize, s: &Setup) -> Vec<EventBody> {
+    for _ in 0..200 {
+        let told = off_and_on(&s.w, &s.dev).await;
+        if told.len() >= n {
+            return told;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("not {n}: {:?}", off_and_on(&s.w, &s.dev).await);
+}
+
 /// The agent restarts and the core is told it connected again, but not
 /// that it is the capture target (what the IPC source did before #79).
 /// Raises `capture_failing` for alex once, after the stall threshold.
@@ -1367,7 +1380,7 @@ async fn back_on_is_said_only_of_what_was_reported() {
     s.says(monitor_off(), false, "alex");
     settle().await;
     told.push(on_of(monitor_off(), "alex"));
-    assert_eq!(off_and_on(&s.w, &s.dev).await, told);
+    assert_eq!(off_and_on_of(3, &s).await, told);
     assert!(!told.contains(&on_of(extension(), "alex")));
     s.dev.shutdown().await;
 }
@@ -1400,7 +1413,7 @@ async fn accessibility_that_stays_off_is_reported_once_on_linux() {
     settle().await;
     advance(&s.dev, 61_000, |_| false).await;
     told.push(on_of(off(), "alex"));
-    assert_eq!(off_and_on(&s.w, &s.dev).await, told);
+    assert_eq!(off_and_on_of(2, &s).await, told);
     s.dev.shutdown().await;
 }
 
@@ -1431,7 +1444,7 @@ async fn what_comes_and_goes_ends_with_the_truth() {
     assert_eq!(off_and_on(&s.w, &s.dev).await, [off(), off()], "not yet");
     advance(&s.dev, 31_000, |_| false).await;
     settle().await;
-    assert_eq!(off_and_on(&s.w, &s.dev).await, [off(), off(), on()]);
+    assert_eq!(off_and_on_of(3, &s).await, [off(), off(), on()]);
     // And off at once: no longer a repeat.
     s.says(extension(), true, "alex");
     s.dev
@@ -1461,7 +1474,7 @@ async fn what_was_taken_away_on_kde_is_told_and_ended() {
     settle().await;
     let [script, screenshot] = both;
     assert_eq!(
-        off_and_on(&s.w, &s.dev).await,
+        off_and_on_of(4, &s).await,
         [
             off_of(script.clone(), "alex"),
             off_of(screenshot.clone(), "alex"),
@@ -1491,7 +1504,7 @@ async fn a_condition_outlives_the_agent_and_the_service() {
     settle().await;
     advance(&s.dev, 2_000, |_| false).await;
     assert_eq!(
-        off_and_on(&s.w, &s.dev).await,
+        off_and_on_of(4, &s).await,
         [
             off_of(extension(), "alex"),
             off_of(TamperSignal::WaylandTokenLost, "alex"),
