@@ -4,17 +4,20 @@
 # testers"), so that the maintainer can publish the draft as a pre-release
 # as it is.
 #
-#   release/dev-notes.sh DIST VERSION COMMIT REPO_URL > notes.md
+#   release/dev-notes.sh DIST VERSION COMMIT REPO_URL [LINUX_CHECK] > notes.md
 #
 # DIST holds the files the draft will have, SHA256SUMS among them. Only
 # their names and SHA256SUMS are read. A file that isn't there (a build that
-# failed) gets no line.
+# failed) gets no line. LINUX_CHECK is how the Linux packages' check ended
+# (release.yml's linux-packages-check). With anything but `success`, or
+# nothing, the notes tell people not to install them, and not how to.
 set -euo pipefail
 
-dist="${1:?usage: $0 DIST VERSION COMMIT REPO_URL}"
-version="${2:?usage: $0 DIST VERSION COMMIT REPO_URL}"
-commit="${3:?usage: $0 DIST VERSION COMMIT REPO_URL}"
-repo_url="${4:?usage: $0 DIST VERSION COMMIT REPO_URL}"
+dist="${1:?usage: $0 DIST VERSION COMMIT REPO_URL [LINUX_CHECK]}"
+version="${2:?usage: $0 DIST VERSION COMMIT REPO_URL [LINUX_CHECK]}"
+commit="${3:?usage: $0 DIST VERSION COMMIT REPO_URL [LINUX_CHECK]}"
+repo_url="${4:?usage: $0 DIST VERSION COMMIT REPO_URL [LINUX_CHECK]}"
+linux_check="${5:-not known}"
 [[ -f "$dist/SHA256SUMS" ]] || { echo "error: no SHA256SUMS in $dist" >&2; exit 1; }
 
 # The names in DIST that match a pattern, as `a`, `b`. Nothing when none do.
@@ -58,11 +61,19 @@ rpm="$(names 'Faro-*-dev-x86_64.rpm')"
 arch="$(names 'Faro-*-dev-x86_64.pkg.tar.zst')"
 if [[ -n "$deb$rpm$arch" ]]; then
     echo "- **Linux** (64-bit x86_64), monitoring only: no website blocking, no icon and no notice at sign-in. **It has never run on a desktop that a person uses:** you would be the first. Read [A Linux test build]($docs/BETA.md#a-linux-test-build) before you install it, and [On Linux]($docs/MEMBER-GUIDE.md#on-linux) for enrolling and the rest."
-    [[ -z "$deb" ]] || echo "  - **Ubuntu** (22.04 or later): $deb. \`sudo apt install ./<file>\`"
-    [[ -z "$rpm" ]] || echo "  - **Fedora** (44 or 45): $rpm. \`sudo dnf install ./<file>\`"
-    [[ -z "$arch" ]] || echo "  - **Arch**: $arch. \`sudo pacman -U ./<file>\`"
+    if [[ "$linux_check" == success ]]; then
+        [[ -z "$deb" ]] || echo "  - **Ubuntu** (22.04 or later): $deb. \`sudo apt install ./<file>\`"
+        [[ -z "$rpm" ]] || echo "  - **Fedora** (44 or 45): $rpm. \`sudo dnf install ./<file>\`"
+        [[ -z "$arch" ]] || echo "  - **Arch**: $arch. \`sudo pacman -U ./<file>\`"
+    else
+        files="$deb${deb:+${rpm:+, }}$rpm"
+        echo "  - **Don't install these packages: they did not pass their check** (its result: $linux_check). The check installs and removes them in a container of each distribution. The files are $files${files:+${arch:+, }}$arch."
+    fi
     echo "  - Remove it with \`sudo /usr/lib/faro/faro-uninstall\`, which tells your allies first."
-    echo "  - They are not signed, and the package key in them was made for this build and thrown away. Before this build, packages without the image check were installed and removed in containers: on Ubuntu 22.04, 24.04 and 26.04, and on Fedora 44 and 45 and Arch only without the packages Faro depends on ([what was run]($docs/LINUX.md#19-phases-and-tasks))."
+    echo "  - They are not signed, and the package key in them was made for this build and thrown away."
+    if [[ "$linux_check" == success ]]; then
+        echo "  - These files were installed and removed in containers of Ubuntu 22.04, 24.04 and 26.04, Debian 12, Fedora 44 and 45, and Arch. No desktop runs there, so nothing was monitored."
+    fi
     echo "- **Not here:** the iPhone apps can only be installed through Xcode or TestFlight."
 else
     echo "- **Not here:** this build has no Linux package of Faro, and the iPhone apps can only be installed through Xcode or TestFlight."

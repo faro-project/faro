@@ -699,8 +699,8 @@ jobs:
   # Those packages, installed, installed again and removed in a container of
   # each distribution with its own package manager, and the model loaded there
   # (installers/linux/check-packages.sh). On the runner itself, which has
-  # docker. A failure fails the run, not the draft: `publish` says so, and the
-  # maintainer decides before anyone gets them.
+  # docker. A failure fails the run, not the draft: `publish` and the draft's
+  # notes say so, and the maintainer decides before anyone gets them.
   linux-packages-check:
     needs: linux-packages
     runs-on: ubuntu-24.04
@@ -1257,17 +1257,19 @@ jobs:
           if [[ "$BUILD" != success ]]; then
             echo "::error title=No Linux packages::The draft has NO Linux packages: linux-packages ended with \"$BUILD\"."
           elif [[ "$CHECK" != success ]]; then
-            echo "::error title=Linux packages not checked::The draft has Linux packages that did not pass linux-packages-check (\"$CHECK\"). Read that job before you give them to anyone."
+            echo "::error title=Linux packages not checked::The draft has Linux packages that did not pass linux-packages-check (\"$CHECK\"). Its notes say so. Read that job before you give them to anyone."
           fi
 
       - name: Release notes and checksums
+        env:
+          LINUX_CHECK: ${{ needs.linux-packages-check.result }}
         run: |
           dist="$RUNNER_TEMP/dist"
           (cd "$dist" && sha256sum -- * > SHA256SUMS)
           if [[ "$DRY_RUN" == true ]]; then
             # Written for testers, so the draft can be published as it is.
             release/dev-notes.sh "$dist" "$VERSION" "$GITHUB_SHA" \
-              "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" > "$RUNNER_TEMP/notes.md"
+              "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" "$LINUX_CHECK" > "$RUNNER_TEMP/notes.md"
           else
             {
               echo "## Faro $VERSION"
