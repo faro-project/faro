@@ -11,8 +11,8 @@ use std::time::{Duration, Instant};
 use common::dbus::Bus;
 use common::pw::{Daemon, Monitor, Picture, Sends, VideoFormat};
 use faro_platform_linux::pipewire::{
-    Producer, Reader, Resends, Watch, ANSWERS_NEEDED, ANSWER_WAIT, AT_ONCE, FRESH_FOR, RENEW_WAIT,
-    STALLED_AFTER,
+    Judge, Producer, Reader, Resends, Watch, ANSWERS_NEEDED, ANSWER_WAIT, AT_ONCE, FRESH_FOR,
+    RENEW_WAIT, STALLED_AFTER,
 };
 use faro_platform_linux::pixels::Scaled;
 
@@ -522,6 +522,102 @@ fn a_daemon_that_is_stopped_is_a_failed_capture() {
     assert!(took < ANSWER_WAIT + Duration::from_secs(1), "{took:?}");
     read_until(&reader, "good again", Duration::from_secs(5), |l| {
         *l == [Ok(10)]
+    });
+}
+
+/// PipeWire 0.3.48 (Ubuntu 22.04) says `done` unasked, with a number that no
+/// answer has, whenever there is a new object.
+#[test]
+fn what_the_daemon_says_unasked_is_no_answer_and_no_fault() {
+    let Some(daemon) = Daemon::start() else {
+        return;
+    };
+    let monitor = grey(&daemon, 10);
+    let (watch, relay) = daemon.connect_through();
+    let reader = Reader::open_with(
+        daemon.connect(),
+        &[monitor.node],
+        Watch::On(watch),
+        Producer::Any,
+        FRESH_FOR,
+        Resends::default(),
+    )
+    .expect("open the reader");
+    read_until(&reader, "a picture", Duration::from_secs(5), |l| {
+        *l == [Ok(10)]
+    });
+
+    let unasked = || {
+        relay.done(57, 0);
+        relay.done(0, 0);
+    };
+    unasked();
+    // Nor is text that isn't UTF-8 a fault.
+    relay.error(57, -libc::EINVAL, b"\xff\xfe");
+    relay.global(58, b"\xff\xfe");
+    for _ in 0..10 {
+        std::thread::sleep(Duration::from_millis(20));
+        assert_eq!(levels(&reader), [Ok(10)]);
+    }
+
+    daemon.signal(libc::SIGSTOP);
+    let frame = std::thread::scope(|s| {
+        s.spawn(|| {
+            std::thread::sleep(ANSWER_WAIT / 2);
+            unasked();
+        });
+        reader.frames().remove(0)
+    });
+    daemon.signal(libc::SIGCONT);
+    assert!(level(&frame).is_err_and(|e| e.contains("does not answer")));
+    read_until(&reader, "good again", Duration::from_secs(5), |l| {
+        *l == [Ok(10)]
+    });
+
+    // An error of the connection itself still ends the reader.
+    assert_eq!(reader.ended(), None);
+    relay.error(0, -libc::EPIPE, b"gone \xff");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while reader.ended().is_none() {
+        assert!(Instant::now() < deadline, "the reader did not notice");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let why = reader.ended().unwrap();
+    assert!(why.contains("(-32): gone"), "{why}");
+}
+
+/// PipeWire calls the reader's code from C, where a panic ends the program.
+#[test]
+fn a_panic_on_the_pipewire_thread_is_a_failed_share_and_no_more() {
+    let Some(daemon) = Daemon::start() else {
+        return;
+    };
+    let monitor = grey(&daemon, 10);
+    let judge = Judge(std::sync::Arc::new(|_| panic!("on purpose, by this test")));
+    let reader = Reader::open_with(
+        daemon.connect(),
+        &[monitor.node],
+        Watch::On(daemon.connect()),
+        Producer::Judged(judge),
+        FRESH_FOR,
+        Resends::default(),
+    )
+    .expect("open the reader");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while reader.ended().is_none() {
+        assert!(levels(&reader)[0].is_err());
+        assert!(Instant::now() < deadline, "it goes on");
+    }
+    let why = reader.ended().unwrap();
+    assert!(why.contains("fault of Faro's"), "{why}");
+    assert!(levels(&reader)[0].is_err());
+
+    // The next share works.
+    drop(reader);
+    let monitor = grey(&daemon, 20);
+    let reader = open(&daemon, &[monitor.node], FRESH_FOR);
+    read_until(&reader, "a picture", Duration::from_secs(5), |l| {
+        *l == [Ok(20)]
     });
 }
 

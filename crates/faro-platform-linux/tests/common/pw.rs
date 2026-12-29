@@ -89,6 +89,24 @@ impl Daemon {
             .into()
     }
 
+    /// The same through a [`Relay`], which can say more than the daemon.
+    pub fn connect_through(&self) -> (OwnedFd, Relay) {
+        let (ours, theirs) = UnixStream::pair().expect("a pair of sockets");
+        let daemon = UnixStream::connect(self.socket()).expect("connect to pipewire");
+        let relay = Relay(Arc::new(Mutex::new(ours.try_clone().expect("a copy"))));
+        let (mut from, mut to) = (ours, daemon.try_clone().expect("a copy"));
+        std::thread::spawn(move || {
+            let _ = std::io::copy(&mut from, &mut to);
+            let _ = to.shutdown(std::net::Shutdown::Both);
+        });
+        let to = relay.clone();
+        std::thread::spawn(move || {
+            to.pass_on(daemon);
+            let _ = to.0.lock().unwrap().shutdown(std::net::Shutdown::Both);
+        });
+        (theirs.into(), relay)
+    }
+
     /// Send the daemon a signal, such as SIGSTOP.
     pub fn signal(&self, signal: i32) {
         let pid = i32::try_from(self.child.id()).expect("a pid");
@@ -153,6 +171,81 @@ impl Drop for Daemon {
     fn drop(&mut self) {
         self.kill();
     }
+}
+
+/// Stands between a client and the daemon, and can put in events of its own,
+/// as another version of the daemon sends them. It passes no files on, so it
+/// is for a connection that has no streams.
+#[derive(Clone)]
+pub struct Relay(Arc<Mutex<UnixStream>>);
+
+impl Relay {
+    /// The daemon's messages, each as a whole.
+    fn pass_on(&self, mut daemon: UnixStream) {
+        use std::io::{Read as _, Write as _};
+        loop {
+            let mut message = vec![0; 16];
+            if daemon.read_exact(&mut message).is_err() {
+                return;
+            }
+            let what = u32::from_ne_bytes(message[4..8].try_into().unwrap());
+            message.resize(16 + (what & 0xff_ffff) as usize, 0);
+            if daemon.read_exact(&mut message[16..]).is_err()
+                || self.0.lock().unwrap().write_all(&message).is_err()
+            {
+                return;
+            }
+        }
+    }
+
+    /// An event of the object with this number at the client.
+    fn say(&self, object: u32, event: u32, body: &[Vec<u8>]) {
+        use std::io::Write as _;
+        let body = pod(14, &body.concat());
+        let mut message = Vec::new();
+        for word in [object, event << 24 | body.len() as u32, 0, 0] {
+            message.extend(word.to_ne_bytes());
+        }
+        message.extend(body);
+        let mut client = self.0.lock().unwrap();
+        client.write_all(&message).expect("the client is there");
+    }
+
+    /// What was asked with this number is done.
+    pub fn done(&self, id: i32, seq: i32) {
+        self.say(0, 1, &[int(id), int(seq)]);
+    }
+
+    pub fn error(&self, id: i32, res: i32, text: &[u8]) {
+        self.say(0, 3, &[int(id), int(0), int(res), string(text)]);
+    }
+
+    /// There is a new object. The client's list of them is its third object,
+    /// after the connection and itself.
+    pub fn global(&self, id: i32, kind: &[u8]) {
+        let no_properties = pod(14, &int(0));
+        let body = [int(id), int(0o700), string(kind), int(3), no_properties];
+        self.say(2, 0, &body);
+    }
+}
+
+/// A value as PipeWire sends it: its size, its type, and itself, filled up
+/// to eight bytes.
+fn pod(kind: u32, value: &[u8]) -> Vec<u8> {
+    let mut pod = Vec::new();
+    pod.extend((value.len() as u32).to_ne_bytes());
+    pod.extend(kind.to_ne_bytes());
+    pod.extend(value);
+    pod.resize(pod.len().next_multiple_of(8), 0);
+    pod
+}
+
+fn int(n: i32) -> Vec<u8> {
+    pod(4, &n.to_ne_bytes())
+}
+
+fn string(text: &[u8]) -> Vec<u8> {
+    pod(8, &[text, b"\0"].concat())
 }
 
 /// A WirePlumber, stopped when dropped.

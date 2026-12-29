@@ -224,7 +224,11 @@ pub use imp::{
 };
 
 #[cfg(target_os = "linux")]
+mod events;
+
+#[cfg(target_os = "linux")]
 mod imp {
+    use super::events::{self, Global, Guard};
     use super::{read_frame, Packed, VideoFormat};
     use crate::pixels::Scaled;
     use crate::pixels::Turn;
@@ -1060,6 +1064,9 @@ mod imp {
         .map_err(|e| format!("cannot write a PipeWire parameter: {e:?}"))
     }
 
+    /// What the reader ends with after a panic on its thread.
+    const FAULT: &str = "a fault of Faro's in reading the screen";
+
     /// The PipeWire thread.
     fn run(
         remote: OwnedFd,
@@ -1071,7 +1078,10 @@ mod imp {
         status: Status,
     ) {
         pw::init();
-        if let Err(e) = serve(remote, &nodes, watch, by, receiver, &ready, &status) {
+        let served = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            serve(remote, &nodes, watch, by, receiver, &ready, &status)
+        }));
+        if let Err(e) = served.unwrap_or_else(|_| Err(FAULT.into())) {
             // Before `ready` was answered this is the open's error; after,
             // nobody is listening and the status says it.
             let _ = ready.send(Err(e.clone()));
@@ -1118,49 +1128,51 @@ mod imp {
             }
         };
 
-        // The connection itself failing ends every stream.
-        let lost = |core: &pw::core::CoreRc| {
-            core.add_listener_local()
-                .error({
-                    let status = status.clone();
-                    let mainloop = mainloop.downgrade();
-                    move |id, _seq, res, message| {
-                        // "Unknown resource": we spoke to something that the
-                        // daemon has just taken away, such as a stream the
-                        // session manager ended. The stream says so itself,
-                        // and the connection goes on.
-                        if id == pw::core::PW_ID_CORE && res != -libc::ENOENT {
-                            status
-                                .end(format!("the PipeWire connection failed ({res}): {message}"));
-                            if let Some(l) = mainloop.upgrade() {
-                                l.quit();
-                            }
-                        }
-                    }
-                })
-                .register()
-        };
-        let _lost = [Some(lost(&core)), watch.as_ref().map(lost)];
+        // PipeWire calls what follows, and a panic must not go back to it.
+        let guard = Guard::new({
+            let status = status.clone();
+            let mainloop = mainloop.downgrade();
+            move || {
+                status.end(FAULT.into());
+                if let Some(l) = mainloop.upgrade() {
+                    l.quit();
+                }
+            }
+        });
 
         // Whoever waits for a sign of life, and the calls that ask for it:
         // one on each connection.
         let waiting: Rc<RefCell<Waiting>> = Rc::default();
-        let answered = |core: &pw::core::CoreRc, which: usize| {
-            core.add_listener_local()
-                .done({
-                    let waiting = waiting.clone();
-                    move |id, seq| {
-                        if id == pw::core::PW_ID_CORE {
-                            waiting.borrow_mut().answered(which, seq.seq());
+        let hear = |core: &pw::core::CoreRc, which: usize| {
+            let done = {
+                let waiting = waiting.clone();
+                // PipeWire 0.3.48 also says this unasked, of other objects.
+                move |id, seq| {
+                    if id == pw::core::PW_ID_CORE {
+                        waiting.borrow_mut().answered(which, seq);
+                    }
+                }
+            };
+            // The connection itself failing ends every stream.
+            let error = {
+                let status = status.clone();
+                let mainloop = mainloop.downgrade();
+                move |id, res, message: &str| {
+                    // "Unknown resource": we spoke to something that the
+                    // daemon has just taken away, such as a stream the
+                    // session manager ended. The stream says so itself,
+                    // and the connection goes on.
+                    if id == pw::core::PW_ID_CORE && res != -libc::ENOENT {
+                        status.end(format!("the PipeWire connection failed ({res}): {message}"));
+                        if let Some(l) = mainloop.upgrade() {
+                            l.quit();
                         }
                     }
-                })
-                .register()
+                }
+            };
+            events::listen_to_core(core, &guard, done, error)
         };
-        let _answered = [
-            Some(answered(&core, 0)),
-            watch.as_ref().map(|w| answered(w, 1)),
-        ];
+        let _heard = [Some(hear(&core, 0)), watch.as_ref().map(|w| hear(w, 1))];
 
         // In order of preference: a compositor that can't do the low rate
         // (it offers one fixed rate, say) still gets a format to agree on.
@@ -1194,7 +1206,7 @@ mod imp {
                 },
             )
             .map_err(err("PipeWire stream"))?;
-            let listener = listen(&stream, &held, status, &request)?;
+            let listener = listen(&stream, &held, status, &guard, &request)?;
             let mut pods = Vec::with_capacity(offers.len());
             for offer in &offers {
                 pods.push(spa::pod::Pod::from_bytes(offer).ok_or("the format offer is not a pod")?);
@@ -1225,19 +1237,20 @@ mod imp {
         let registry = seen_by
             .get_registry_rc()
             .map_err(err("PipeWire registry"))?;
-        let _registry_listener = registry
-            .add_listener_local()
-            .global({
+        let _registry_listener = events::listen_to_registry(
+            registry,
+            &guard,
+            {
                 let (links, streams, status) = (links.clone(), streams.clone(), status.clone());
                 let makers = makers.clone();
-                move |global| {
+                move |global: &Global| {
                     makers.borrow_mut().note(global);
                     let Some(link) = Link::of(global) else { return };
                     links.borrow_mut().push(link);
                     only_the_named(&streams, &links.borrow(), &status);
                 }
-            })
-            .global_remove({
+            },
+            {
                 let (links, streams, status) = (links.clone(), streams.clone(), status.clone());
                 let makers = makers.clone();
                 move |id| {
@@ -1249,20 +1262,28 @@ mod imp {
                         shut(stream, held, "the monitor's node is gone", &status);
                     }
                 }
-            })
-            .register();
+            },
+        );
 
         let _receiver = receiver.attach(mainloop.loop_(), {
             let mainloop = mainloop.downgrade();
             let (streams, status) = (streams.clone(), status.clone());
-            move |command| match command {
+            let act = move |command| match command {
                 Command::Alive(reply) => {
-                    // An error is a lost connection, which is told above.
-                    let ask = |core: &pw::core::CoreRc| core.sync(0).ok().map(|s| s.seq());
+                    let calls = events::sync(&core).and_then(|a| {
+                        Ok([Some(a), watch.as_deref().map(events::sync).transpose()?])
+                    });
                     // Whoever waited before has given up.
-                    *waiting.borrow_mut() = Waiting {
-                        calls: [ask(&core), watch.as_ref().and_then(ask)],
-                        reply: Some(reply),
+                    *waiting.borrow_mut() = match calls {
+                        Ok(calls) => Waiting {
+                            calls,
+                            reply: Some(reply),
+                        },
+                        // The asker sees that nobody will answer.
+                        Err(why) => {
+                            tracing::warn!(%why, "no sign of life from PipeWire");
+                            Waiting::default()
+                        }
                     };
                 }
                 Command::Renew(which) => {
@@ -1305,7 +1326,8 @@ mod imp {
                         l.quit();
                     }
                 }
-            }
+            };
+            move |command| guard.run(|| act(command))
         });
 
         let _ = ready.send(Ok(()));
@@ -1352,15 +1374,14 @@ mod imp {
     }
 
     impl Link {
-        fn of(global: &pw::registry::GlobalObject<&spa::utils::dict::DictRef>) -> Option<Link> {
-            if global.type_ != pw::types::ObjectType::Link {
+        fn of(global: &Global) -> Option<Link> {
+            if !global.is(&pw::types::ObjectType::Link) {
                 return None;
             }
-            let props = global.props?;
             Some(Link {
                 id: global.id,
-                from: props.get("link.output.node")?.parse().ok()?,
-                to: props.get("link.input.node")?.parse().ok()?,
+                from: global.number("link.output.node")?,
+                to: global.number("link.input.node")?,
             })
         }
     }
@@ -1398,21 +1419,15 @@ mod imp {
     }
 
     impl Makers {
-        fn note(&mut self, global: &pw::registry::GlobalObject<&spa::utils::dict::DictRef>) {
-            let number =
-                |key: &str| -> Option<u32> { global.props.as_ref()?.get(key)?.parse().ok() };
-            match global.type_ {
-                pw::types::ObjectType::Client => {
-                    if let Some(pid) = number("pipewire.sec.pid") {
-                        self.clients.insert(global.id, pid);
-                    }
+        fn note(&mut self, global: &Global) {
+            if global.is(&pw::types::ObjectType::Client) {
+                if let Some(pid) = global.number("pipewire.sec.pid") {
+                    self.clients.insert(global.id, pid);
                 }
-                pw::types::ObjectType::Node => {
-                    if let Some(client) = number("client.id") {
-                        self.nodes.insert(global.id, client);
-                    }
+            } else if global.is(&pw::types::ObjectType::Node) {
+                if let Some(client) = global.number("client.id") {
+                    self.nodes.insert(global.id, client);
                 }
-                _ => {}
             }
         }
 
@@ -1490,130 +1505,140 @@ mod imp {
         stream: &pw::stream::StreamRc,
         held: &Rc<RefCell<Held>>,
         status: &Status,
+        guard: &Guard,
         request: &[Vec<u8>; 2],
     ) -> Result<pw::stream::StreamListener<Rc<RefCell<Held>>>, String> {
         stream
             .add_local_listener_with_user_data(held.clone())
             .state_changed({
-                let status = status.clone();
+                let (guard, status) = (guard.clone(), status.clone());
                 move |stream, held, _old, new| {
-                    use pw::stream::StreamState as S;
-                    let streaming = matches!(new, S::Streaming);
-                    status.lock().streams[held.borrow().index].streaming = streaming;
-                    match new {
-                        S::Error(e) => {
-                            let why = format!("the stream failed: {e}");
-                            held.borrow_mut().close(why, &status);
-                        }
-                        S::Unconnected => {
-                            let why = "the stream was disconnected".into();
-                            held.borrow_mut().close(why, &status);
-                        }
-                        S::Paused => {
-                            let mut h = held.borrow_mut();
-                            if std::mem::take(&mut h.renewing) {
-                                // Paused on purpose; the picture stays until
-                                // the next comes.
-                                status.restarted(h.index);
-                                drop(h);
-                                let _ = stream.set_active(true);
-                            } else {
-                                // Not streaming: the kept picture may be
-                                // old by the time it streams again.
-                                h.release(stream, &status);
+                    guard.run(|| {
+                        use pw::stream::StreamState as S;
+                        let streaming = matches!(new, S::Streaming);
+                        status.lock().streams[held.borrow().index].streaming = streaming;
+                        match new {
+                            S::Error(e) => {
+                                let why = format!("the stream failed: {e}");
+                                held.borrow_mut().close(why, &status);
                             }
+                            S::Unconnected => {
+                                let why = "the stream was disconnected".into();
+                                held.borrow_mut().close(why, &status);
+                            }
+                            S::Paused => {
+                                let mut h = held.borrow_mut();
+                                if std::mem::take(&mut h.renewing) {
+                                    // Paused on purpose; the picture stays until
+                                    // the next comes.
+                                    status.restarted(h.index);
+                                    drop(h);
+                                    let _ = stream.set_active(true);
+                                } else {
+                                    // Not streaming: the kept picture may be
+                                    // old by the time it streams again.
+                                    h.release(stream, &status);
+                                }
+                            }
+                            S::Connecting | S::Streaming => {}
                         }
-                        S::Connecting | S::Streaming => {}
-                    }
+                    })
                 }
             })
             .param_changed({
-                let (request, status) = (request.clone(), status.clone());
+                let (guard, status) = (guard.clone(), status.clone());
+                let request = request.clone();
                 move |stream, held, id, param| {
-                    if id != spa::param::ParamType::Format.as_raw() {
-                        return;
-                    }
-                    let mut h = held.borrow_mut();
-                    // Buffers of the old format are not this format's.
-                    h.release(stream, &status);
-                    h.format = None;
-                    h.unusable = None;
-                    let Some(param) = param else { return };
-                    let mut info = spa::param::video::VideoInfoRaw::default();
-                    if info.parse(param).is_err() {
-                        h.error = Some("the stream's format can't be read".into());
-                        return;
-                    }
-                    let Some(packed) = packed_of(info.format()) else {
-                        h.error = Some(format!(
-                            "the stream's pixel format ({:?}) is not one Faro reads",
-                            info.format()
-                        ));
-                        return;
-                    };
-                    h.error = None;
-                    h.format = Some(VideoFormat {
-                        packed,
-                        width: info.size().width,
-                        height: info.size().height,
-                    });
-                    tracing::debug!(
-                        width = info.size().width,
-                        height = info.size().height,
-                        format = ?info.format(),
-                        "screen stream format"
-                    );
-                    let mut pods: Vec<_> = request
-                        .iter()
-                        .filter_map(|r| spa::pod::Pod::from_bytes(r))
-                        .collect();
-                    if let Err(e) = stream.update_params(&mut pods) {
-                        tracing::debug!(error = %e, "could not ask for memory buffers");
-                    }
+                    guard.run(|| {
+                        if id != spa::param::ParamType::Format.as_raw() {
+                            return;
+                        }
+                        let mut h = held.borrow_mut();
+                        // Buffers of the old format are not this format's.
+                        h.release(stream, &status);
+                        h.format = None;
+                        h.unusable = None;
+                        let Some(param) = param else { return };
+                        let mut info = spa::param::video::VideoInfoRaw::default();
+                        if info.parse(param).is_err() {
+                            h.error = Some("the stream's format can't be read".into());
+                            return;
+                        }
+                        let Some(packed) = packed_of(info.format()) else {
+                            h.error = Some(format!(
+                                "the stream's pixel format ({:?}) is not one Faro reads",
+                                info.format()
+                            ));
+                            return;
+                        };
+                        h.error = None;
+                        h.format = Some(VideoFormat {
+                            packed,
+                            width: info.size().width,
+                            height: info.size().height,
+                        });
+                        tracing::debug!(
+                            width = info.size().width,
+                            height = info.size().height,
+                            format = ?info.format(),
+                            "screen stream format"
+                        );
+                        let mut pods: Vec<_> = request
+                            .iter()
+                            .filter_map(|r| spa::pod::Pod::from_bytes(r))
+                            .collect();
+                        if let Err(e) = stream.update_params(&mut pods) {
+                            tracing::debug!(error = %e, "could not ask for memory buffers");
+                        }
+                    })
                 }
             })
             .remove_buffer({
-                let status = status.clone();
+                let (guard, status) = (guard.clone(), status.clone());
                 move |_stream, held, buffer| {
-                    // The stream is freeing it: it must not be given back.
-                    let mut h = held.borrow_mut();
-                    if h.buffer == buffer {
-                        h.buffer = std::ptr::null_mut();
-                        status.no_picture(h.index);
-                    }
+                    guard.run(|| {
+                        // The stream is freeing it: it must not be given back.
+                        let mut h = held.borrow_mut();
+                        if h.buffer == buffer {
+                            h.buffer = std::ptr::null_mut();
+                            status.no_picture(h.index);
+                        }
+                    })
                 }
             })
             .process({
-                let status = status.clone();
+                let (guard, status) = (guard.clone(), status.clone());
                 move |stream, held| {
-                    let mut h = held.borrow_mut();
-                    // Keep the newest that has a picture; everything else
-                    // goes back.
-                    loop {
-                        // SAFETY: called on the loop thread, from the
-                        // stream's own `process`.
-                        let next = unsafe { stream.dequeue_raw_buffer() };
-                        if next.is_null() {
-                            break;
-                        }
-                        // SAFETY: just handed out by the stream, and given
-                        // back below at the earliest.
-                        if let Err(why) = unsafe { picture(next) } {
-                            let now = Instant::now();
-                            let first = h.unusable.map_or(now, |(first, ..)| first);
-                            h.unusable = Some((first, now, why));
-                            if now.duration_since(first) >= STALLED_AFTER {
-                                status.lock().streams[h.index].damaged = true;
+                    guard.run(|| {
+                        let mut h = held.borrow_mut();
+                        // Keep the newest that has a picture; everything else
+                        // goes back.
+                        loop {
+                            // SAFETY: called on the loop thread, from the
+                            // stream's own `process`.
+                            let next = unsafe { stream.dequeue_raw_buffer() };
+                            if next.is_null() {
+                                break;
                             }
-                            // SAFETY: as in `give_back`.
-                            unsafe { stream.queue_raw_buffer(next) };
-                            continue;
+                            // SAFETY: just handed out by the stream, and given
+                            // back below at the earliest.
+                            if let Err(why) = unsafe { picture(next) } {
+                                let now = Instant::now();
+                                let first = h.unusable.map_or(now, |(first, ..)| first);
+                                h.unusable = Some((first, now, why));
+                                if now.duration_since(first) >= STALLED_AFTER {
+                                    status.lock().streams[h.index].damaged = true;
+                                }
+                                // SAFETY: as in `give_back`.
+                                unsafe { stream.queue_raw_buffer(next) };
+                                continue;
+                            }
+                            h.give_back(stream);
+                            h.buffer = next;
+                            h.unusable = None;
+                            status.picture(h.index);
                         }
-                        h.give_back(stream);
-                        h.buffer = next;
-                        h.unusable = None;
-                        status.picture(h.index);
-                    }
+                    })
                 }
             })
             .register()
