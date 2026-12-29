@@ -18,7 +18,10 @@ prepare() {
     [ "$deps" = 1 ] || return 0
     case "$format" in
         deb) quiet apt-get update -qq ;;
-        rpm) ;;
+        # Removing Faro here would take what only Faro needed with it, up to
+        # systemd and the stand-in for systemctl below, and that even when
+        # the removal is refused. On a desktop other packages need all of it.
+        rpm) echo "clean_requirements_on_remove=False" >> /etc/dnf/dnf.conf ;;
         # Arch has no old packages: everything is brought up to date with it.
         pacman) quiet pacman -Syu --noconfirm ;;
     esac
@@ -132,15 +135,23 @@ CALLS=/tmp/calls
 stand_ins() {
     mkdir -p /run/systemd/system
     rm -f /usr/bin/systemctl
-    printf '#!/bin/sh\necho "systemctl $*" >> %s\n' "$CALLS" > /usr/bin/systemctl
+    # Not what systemd's own package asks for whenever a unit file comes or
+    # goes: its triggers on Fedora (systemd-update-helper), its hooks on Arch
+    # (systemd-hook). Some of it reads the same as what Faro's scripts ask,
+    # so it is told by who calls.
+    cat > /usr/bin/systemctl <<EOF
+#!/bin/sh
+case "\$(tr '\\0' ' ' < /proc/\$PPID/cmdline)" in
+    *"/systemd-update-helper "*|*"/systemd-hook "*) exit 0 ;;
+esac
+echo "systemctl \$*" >> $CALLS
+EOF
     chmod 755 /usr/bin/systemctl
 }
 service_that_exits() {
     printf '#!/bin/sh\necho "faro-service $*" >> %s\n[ "$1" != goodbye ] || exit %s\n' "$CALLS" "$1" > /usr/lib/faro/faro-service
 }
 asked() { # exactly these, in this order
-    # Arch's own hooks also ask systemd for things.
-    sed -i -e '/^systemctl --system daemon-reload$/d' -e '/^systemctl enqueue-marked/d' "$CALLS"
     [ "$(cat "$CALLS")" = "$2" ] || fail "$1: asked for
 $(cat "$CALLS")
 and not for
