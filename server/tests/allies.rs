@@ -1124,13 +1124,16 @@ async fn feed_pages_newest_first_down_to_since_ms() {
 }
 
 #[tokio::test]
-async fn the_feed_says_which_devices_are_iphones_to_those_who_can_read_it() {
+async fn the_feed_says_what_each_device_is_to_those_who_can_read_it() {
     let t = TestApp::new().await;
     let (member, ms, mkeys, mut mac) = t.active_device().await;
     let code = t.enroll_code(&ms).await;
     let mut phone = t.enroll_as(&code, &mkeys.enc, "ios", "iPhone-X").await;
     assert_eq!(t.endorse(&phone, &mkeys, &ms).await.status, StatusCode::OK);
-    // A third device that never sends anything stays out of the map.
+    let code = t.enroll_code(&ms).await;
+    let mut laptop = t.enroll_as(&code, &mkeys.enc, "linux", "Laptop-X").await;
+    assert_eq!(t.endorse(&laptop, &mkeys, &ms).await.status, StatusCode::OK);
+    // A device that never sends anything stays out of the map.
     let code = t.enroll_code(&ms).await;
     let quiet = t.enroll_as(&code, &mkeys.enc, "windows", "Desk").await;
     assert_eq!(t.endorse(&quiet, &mkeys, &ms).await.status, StatusCode::OK);
@@ -1140,12 +1143,20 @@ async fn the_feed_says_which_devices_are_iphones_to_those_who_can_read_it() {
     let flag = mac.next_event(EventKind::SettingsChange, Urgency::Normal);
     t.post_events(&phone, &[bye]).await;
     t.post_events(&mac, &[flag]).await;
+    let tamper = laptop.next_event(EventKind::Tamper, Urgency::Urgent);
+    t.post_events(&laptop, &[tamper]).await;
 
     let want = |f: &FeedResponse| {
         let mut m = std::collections::BTreeMap::new();
         m.insert(phone.id.to_string(), faro_proto::api::Platform::Ios);
         m.insert(mac.id.to_string(), faro_proto::api::Platform::Macos);
+        m.insert(laptop.id.to_string(), faro_proto::api::Platform::Linux);
         assert_eq!(f.device_platforms, m);
+        // Its alert is in the feed as any other device's.
+        assert!(f.items.iter().any(|e| matches!(
+            &e.item,
+            FeedItem::Event { device_id, kind: EventKind::Tamper, .. } if *device_id == laptop.id
+        )));
     };
     // The ally and the member both get it.
     want(&feed_of(&t.feed(&member, &pat.session).await));

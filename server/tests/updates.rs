@@ -737,6 +737,78 @@ async fn models_and_blocklists_are_prefetched_for_the_channel() {
     assert!(cached_names(&status).contains(&"model/any/m-1.1.0-beta.data".to_owned()));
 }
 
+/// The three Linux packages are client targets of three platforms
+/// (LINUX.md §12.1). The mirror treats them as any other: each one's newest
+/// version is prefetched, an older one comes on demand, and a Linux client
+/// finds the package of its own format in what the mirror serves.
+#[tokio::test]
+async fn linux_packages_are_prefetched_and_served() {
+    let now = now();
+    let mut up = Upstr::new(now);
+    let formats = [
+        ("linux-deb", "deb"),
+        ("linux-rpm", "rpm"),
+        ("linux-pacman", "pkg.tar.zst"),
+    ];
+    let name = |platform: &str, end: &str, version: &str| {
+        format!("client/{platform}/Faro-{version}-x86_64.{end}.signed")
+    };
+    let mut listed = catalog();
+    for (platform, end) in formats {
+        for version in ["1.0.0", "1.1.0"] {
+            let name = name(platform, end, version);
+            let bytes = name.clone().into_bytes();
+            listed.push(Artifact::new(
+                &name,
+                TargetKind::Client,
+                platform,
+                "x86_64",
+                version,
+                &bytes,
+            ));
+        }
+    }
+    up.publish(&listed, now + 7 * DAY_MS);
+    let t = online(&up).await;
+    t.clock.set_ms(now);
+
+    let status = refresh(&t).await.unwrap();
+    assert!(status.failed.is_empty(), "{:?}", status.failed);
+    let mut want: Vec<String> = formats
+        .iter()
+        .map(|(platform, end)| name(platform, end, "1.1.0"))
+        .chain([PKG_110.to_owned(), MODEL.to_owned()])
+        .collect();
+    want.sort();
+    let mut names = cached_names(&status);
+    names.sort();
+    assert_eq!(names, want);
+
+    let ts = t.get("/v1/updates/timestamp.json", None).await;
+    let tg = t.get("/v1/updates/targets.json", None).await;
+    let mut client = Updater::bootstrap(&up.project.first_root()).unwrap();
+    client.verify_timestamp(&ts.raw, now).unwrap();
+    let verified = client.verify_targets(&tg.raw, now).unwrap();
+    for (platform, end) in formats {
+        for version in ["1.1.0", "1.0.0"] {
+            let name = name(platform, end, version);
+            let r = t.get(&format!("/v1/updates/targets/{name}"), None).await;
+            assert_eq!(r.status, StatusCode::OK, "{name}");
+            assert_eq!(r.raw, name.as_bytes());
+        }
+        let pick = verified
+            .select(
+                &Channel::stable(),
+                TargetKind::Client,
+                platform,
+                "x86_64",
+                None,
+            )
+            .unwrap();
+        assert_eq!(pick.name, name(platform, end, "1.1.0"));
+    }
+}
+
 #[tokio::test]
 async fn doctor_reports_mirror_health() {
     use faro_server::doctor::{check_updates, Level, Report};
