@@ -161,7 +161,7 @@ async fn installed(desktop: Desktop) -> (Rig, World, Device, tokio::task::JoinHa
     step("the package was installed: its unit is enabled and runs");
     assert_eq!(systemctl(&["is-enabled", UNIT]), "enabled");
     assert_eq!(systemctl(&["is-active", UNIT]), "active");
-    until("it waits to be enrolled", SOON, waits).await;
+    until("it waits to be enrolled", SOON, || times_it_waited() > 0).await;
     assert_is(STATE, 0, 0o700);
     assert_is("/run/faro", 0, 0o755);
 
@@ -169,8 +169,12 @@ async fn installed(desktop: Desktop) -> (Rig, World, Device, tokio::task::JoinHa
     let w = World::new().await;
     let clock = keep_time(&w);
     rig.configure();
+    let before = times_it_waited();
     systemctl(&["restart", UNIT]);
-    until("it waits to be enrolled", SOON, waits).await;
+    until("it waits to be enrolled", SOON, || {
+        times_it_waited() > before
+    })
+    .await;
     let dev = rig.join(&w).await;
 
     step("the journal has what the service says, with how much it matters");
@@ -596,9 +600,14 @@ pub(super) fn journal(args: &[&str]) -> String {
     run(c.args(["--no-pager", "--quiet", "--unit", UNIT]).args(args))
 }
 
-/// For `faro-service enroll`.
-fn waits() -> bool {
-    Path::new("/run/faro/enroll.sock").exists()
+/// How often the service has said that it waits for `faro-service enroll`:
+/// once for each start. Not `/run/faro/enroll.sock`: that is there only for a
+/// start's first moments, and not at all when logind has answered by then,
+/// since from then on each account with a session has a socket of its own.
+fn times_it_waited() -> usize {
+    let said = journal(&["--output=cat"]);
+    let it_waits = |l: &&str| l.contains("waiting for `faro-service enroll`");
+    said.lines().filter(it_waits).count()
 }
 
 fn assert_is(path: &str, owner: u32, mode: u32) {
