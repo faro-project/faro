@@ -193,6 +193,9 @@ mod imp {
         pub launcher: Launcher,
         /// How often the switch is looked at.
         pub check_every: Duration,
+        /// How long a look may take: [`BUDGET`], but where a test is about
+        /// what is found and not about when.
+        pub budget: Duration,
         pub facts: SessionFacts,
     }
 
@@ -202,6 +205,7 @@ mod imp {
                 bus_address: None,
                 launcher: Launcher::System,
                 check_every: Duration::from_secs(5),
+                budget: BUDGET,
                 facts,
             }
         }
@@ -216,6 +220,7 @@ mod imp {
     struct Inner {
         questions: tokio_mpsc::UnboundedSender<Question>,
         is_on: watch::Receiver<Option<bool>>,
+        budget: Duration,
         facts: SessionFacts,
         last: Mutex<LastAddress>,
         looked: Mutex<Option<Looked>>,
@@ -254,12 +259,12 @@ mod imp {
             self.0.get_or_init(|| {
                 let (questions, mut asked) = tokio_mpsc::unbounded_channel::<Question>();
                 let (say, is_on) = watch::channel(None);
-                let facts = options.facts.clone();
+                let (facts, budget) = (options.facts.clone(), options.budget);
                 let worker = Worker::start("faro-atspi", async move |stopped| {
                     let (give, address) = watch::channel(None);
                     let mut until = stopped.clone();
                     let read = async {
-                        let mut reader = Reader::new(address);
+                        let mut reader = Reader::new(address, budget);
                         while let Some(q) = asked.recv().await {
                             let read = reader.read(&q.front, q.deadline).await;
                             // Nobody waits for it any more: they say so.
@@ -275,6 +280,7 @@ mod imp {
                 Inner {
                     questions,
                     is_on,
+                    budget,
                     facts,
                     last: Mutex::default(),
                     looked: Mutex::default(),
@@ -297,7 +303,7 @@ mod imp {
                 return (None, Source::Nothing);
             };
             let asked_at = Instant::now();
-            let deadline = asked_at + BUDGET;
+            let deadline = asked_at + inner.budget;
             let (answer, answered) = mpsc::sync_channel(1);
             let asked = inner.questions.send(Question {
                 front: front.clone(),
@@ -306,7 +312,7 @@ mod imp {
             });
             let read = asked
                 .ok()
-                .and_then(|()| answered.recv_timeout(BUDGET).ok())
+                .and_then(|()| answered.recv_timeout(inner.budget).ok())
                 .unwrap_or(Read::SILENT);
             let now = Instant::now();
             // While accessibility is off there is nothing to find, and allies

@@ -376,25 +376,26 @@ fn a_hung_browser_costs_no_more_than_the_budget() {
 /// A window with more in it than a browser has.
 #[test]
 fn a_huge_window_is_given_up() {
-    let Some(desk) = Desk::started() else { return };
-    // Looking through so much takes a busy computer longer than the budget.
-    let given_up = || {
-        wait_until("it is looked through as far as it goes", || {
-            let read = desk.addresses.read(&front("firefox", me()));
-            assert_eq!(read.0, None);
-            read == NOTHING
-        });
-    };
+    let Some(desk) = Desk::start() else { return };
+    // Looking through so much can take a busy computer longer than the budget.
+    let addresses = Addresses::default();
+    addresses.start(Options {
+        bus_address: Some(desk.session.address.clone()),
+        launcher: Launcher::Which(|_| true),
+        budget: Duration::from_secs(60),
+        ..Options::new(SessionFacts::default())
+    });
+    wait_until("the bus is found", || addresses.switched_on() == Some(true));
     let rows = |n| (0..n).map(|_| Node::new(PANEL, vec![])).collect::<Vec<_>>();
     let mut wide = rows(600);
     wide.push(Node::page("DocURL", "https://example.com/"));
     desk.show(vec![Node::window("A title", wide)]);
-    given_up();
+    assert_eq!(addresses.read(&front("firefox", me())), NOTHING);
     let deep = (0..60).fold(Node::page("DocURL", "https://example.com/"), |n, _| {
         Node::new(PANEL, vec![n])
     });
     desk.show(vec![Node::window("A title", vec![deep])]);
-    given_up();
+    assert_eq!(addresses.read(&front("firefox", me())), NOTHING);
 }
 
 #[test]

@@ -19,11 +19,12 @@ use super::rules::{self, front_window, state, Found, LeftText, Node, Read, State
 use super::sandbox::{is_part_of, is_the_browser, Process};
 use super::Front;
 
-/// The longest one question may take.
-const CALL_LIMIT: Duration = Duration::from_millis(250);
+/// The longest one question may take: this part of the whole budget (250 ms
+/// of [`super::BUDGET`]).
+const CALL_LIMIT: u32 = 2;
 /// The same once something hasn't answered in this read: it is probably the
 /// page, and whatever else is asked of it should cost less.
-const LIMIT_AFTER_STALL: Duration = Duration::from_millis(100);
+const LIMIT_AFTER_STALL: u32 = 5;
 /// Rounds of questions that may go unanswered before the read gives up.
 const MAX_STALLS: u32 = 3;
 
@@ -61,6 +62,7 @@ enum Miss {
 /// Reads browsers on the bus whose address `address` holds.
 pub(super) struct Reader {
     address: watch::Receiver<Option<String>>,
+    budget: Duration,
     /// The bus joined, and by which address.
     conn: Option<(String, zbus::Connection)>,
     /// The process behind each connection seen there. The bus gives a
@@ -70,9 +72,10 @@ pub(super) struct Reader {
 }
 
 impl Reader {
-    pub(super) fn new(address: watch::Receiver<Option<String>>) -> Reader {
+    pub(super) fn new(address: watch::Receiver<Option<String>>, budget: Duration) -> Reader {
         Reader {
             address,
+            budget,
             conn: None,
             pids: HashMap::new(),
             left: LeftText::default(),
@@ -87,7 +90,7 @@ impl Reader {
             return Some(conn.clone());
         }
         self.leave();
-        let conn = timeout(CALL_LIMIT, async {
+        let conn = timeout(self.budget / CALL_LIMIT, async {
             zbus::connection::Builder::address(address.as_str())?
                 .build()
                 .await
@@ -114,6 +117,7 @@ impl Reader {
             let bus = Bus {
                 conn: &conn,
                 deadline,
+                budget: self.budget,
                 stalls: Cell::new(0),
             };
             let registry = Place {
@@ -319,6 +323,7 @@ enum Field {
 struct Bus<'a> {
     conn: &'a zbus::Connection,
     deadline: Instant,
+    budget: Duration,
     stalls: Cell<u32>,
 }
 
@@ -356,11 +361,12 @@ impl Bus<'_> {
     where
         B: Serialize + DynamicType,
     {
-        let limit = if self.stalls.get() == 0 {
-            CALL_LIMIT
-        } else {
-            LIMIT_AFTER_STALL
-        };
+        let limit = self.budget
+            / if self.stalls.get() == 0 {
+                CALL_LIMIT
+            } else {
+                LIMIT_AFTER_STALL
+            };
         let call = self.conn.call_method(
             Some(to.bus.as_str()),
             to.path.as_str(),
