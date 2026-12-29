@@ -739,7 +739,7 @@ On GitHub's `ubuntu-24.04` runners, which have `sudo` (`.github/workflows/ci.yml
 - **X11 for real, on Xvfb:** capture with and without MIT-SHM, per-monitor cutting, `_NET_ACTIVE_WINDOW`, idle, and a real Chrome's address.
 - **PipeWire for real,** a private one, with streams the tests make.
 
-In jobs of their own, **which don't fail the run yet** (`continue-on-error`): they were written where no runner could be tried, and CI has not run on this branch. Each stays so until it has passed on GitHub a few times. Pull requests from forks don't run them, since they run as root.
+In jobs of their own, **which don't fail the run yet** (`continue-on-error`): they were written where no runner could be tried, and have never run on GitHub (§19). Each stays so until it has passed on GitHub a few times. Pull requests from forks don't run them, since they run as root.
 
 - **`linux-session`:** the tests that need root (the launcher with a throwaway account, display servers in their control groups, the clock set, the integrity check of an installed tree). Then the packaged service under a real systemd, with sessions the real logind opens, on X11, GNOME and KWin (`crates/faro-service/tests/systemd_session.sh`): once in a sandbox, and once more on the runner's own systemd.
 - **`linux-desktops`:** pictures from KWin, from GNOME through its portal with the dialog answered and then restored by the token, and from sway, each checked for its size and its colours; the app in front from KWin's script, GNOME's extension and sway; and who is refused (`rigs/capture.sh`, `rigs/sway.sh`). No picture is written or uploaded.
@@ -788,7 +788,7 @@ The people writing the code can't run a Linux desktop. Each spike is written for
 
 **The tester's kit** is an archive with the probes, both copies of the GNOME extension and `faro-kit`, a script that asks for one thing at a time and writes what came of it to `~/faro-results.txt`. `installers/linux/build-tester-kit.sh` makes it, in an `ubuntu:22.04` container for a kit to hand out. Faro itself isn't in it and must not be installed on that computer (only the parts `computer`, `session` and `installed` work beside it). The result file has no picture, title, address, token, account name or computer name. It does name the apps that were in front.
 
-In the results, a line starts with `OK:` or `NOT AS EXPECTED:`; the answers of the person are `question …: y` or `n`. What the probes said follows, indented.
+In the results, a line starts with `OK:`, `NOT AS EXPECTED:` or, where something could not be asked, `COULD NOT LOOK:`; the answers of the person are `question …: y` or `n`. What the probes said follows, indented.
 
 **On every machine, once for each desktop session** (about 15 minutes):
 
@@ -839,7 +839,7 @@ In the results, a line starts with `OK:` or `NOT AS EXPECTED:`; the answers of t
 |---|---|---|
 | Install the package, enroll in a terminal, log out and in | `sudo faro-service status` says that captures are active and names the session; the ally sees the computer | §9, §13: `sudo journalctl -u faro-service -b` says why |
 | Answer the Share Screen dialog (GNOME) | A notification says what it is for; the dialog comes once | L4 |
-| `./faro-kit installed` (Fedora) | "SELinux refused nothing of Faro's" after an hour | L23: send the lines, which have types and permissions only |
+| `./faro-kit installed` (Fedora) | "SELinux refused nothing of Faro's" after an hour | "NOT AS EXPECTED: refused": L23, send the lines, which have programs, types and permissions only. "COULD NOT LOOK": no answer yet; it says why (no password, no `ausearch`, or `auditd` stopped) |
 | `gdb -p $(pgrep -u $USER faro-agent \| head -n1)` in a terminal of the same account | Refused | The agent can be read by the account's programs (L5, §5.3) |
 | A second account through **Switch user**, then back; a remote session (GNOME Remote Login, xrdp) | Each has an agent within 90 s, and nobody hears of an unmonitored session | L16, §9 |
 | An hour of ordinary use, then a day | The ally hears of nothing that didn't happen | Send what the ally read and the time |
@@ -911,7 +911,7 @@ Each is sized for one agent in one session. Task numbers are names, not an order
 
 ### Status (2026-12-12)
 
-Built ahead of the spikes, on the owner's word, on a Windows computer: the Linux code was **type-checked** for `x86_64-unknown-linux-gnu` (`cargo check` and `cargo clippy` with a stand-in C compiler, so nothing was linked) and the platform-independent half of each module was **tested** (parsing, checks, decisions). That was how it began. **Since 2026-12-22 it is built, tested and run on Linux,** in a container without a screen, and the table and the lists below say what was run of each part. The tests and the desktops run as an ordinary user, but for what needs root. No CI has run on this branch. Where a spike's answer matters, the code takes this design's expectation and says so in a comment.
+Built ahead of the spikes, on the owner's word, on a Windows computer: the Linux code was **type-checked** for `x86_64-unknown-linux-gnu` (`cargo check` and `cargo clippy` with a stand-in C compiler, so nothing was linked) and the platform-independent half of each module was **tested** (parsing, checks, decisions). That was how it began. **Since 2026-12-22 it is built, tested and run on Linux,** in a container without a screen, and the table and the lists below say what was run of each part. The tests and the desktops run as an ordinary user, but for what needs root. CI has run the workspace's tests with this work up to its merge into `main` on 2026-12-29 (`test (linux)`, passed there on commit `af2ea13`), not what came after, and the four jobs of §17 that run the service, the desktops and the packages have never run on GitHub. Where a spike's answer matters, the code takes this design's expectation and says so in a comment.
 
 | Task | Status | Where |
 |---|---|---|
@@ -1358,7 +1358,7 @@ Built ahead of the spikes, on the owner's word, on a Windows computer: the Linux
 
 **Repaired along the way:** the end of the first share could be taken before the member's yes to a second one that came at the same moment (§6.6). The first was then restored once for nothing, and nobody was asked again. A test that holds the backend until both are there failed in seven of eight runs before, and in none of eight after.
 
-**CI has not run on this branch.** The jobs of §17 that are new were checked with actionlint, and what they call was run here one by one, but no runner has run them, so what GitHub's image lacks or does otherwise isn't known.
+**On GitHub** only `test (linux)` has run, on `main` with the work up to its merge there (it passed on 2026-12-29). The jobs of §17 that are new were checked with actionlint, and what they call was run here one by one, but no runner has run them, so what GitHub's image lacks or does otherwise isn't known.
 
 **Not run for it:** a login through GDM, SDDM or LightDM, so also the X server's parent there; a virtual terminal; a session over the network; a unit started at a real boot; systemd before 255 (Ubuntu 22.04 has 249) and after; Fedora and Arch; SELinux and AppArmor around the service; suspend; the packages' own containers again.
 
@@ -1368,7 +1368,8 @@ Built ahead of the spikes, on the owner's word, on a Windows computer: the Linux
 - **The results** held no window title, address, colour, token, account or computer name of those that were there to be found, and `clean` left nothing in the home.
 - **In a terminal** (`script`, on Xvfb), asked and skipped. What was typed ahead first answered the next question; now it is dropped.
 - **The call that puts a probe in an agent's scope** was made as root under systemd 255 in the sandbox, for another program: it moved. The kit makes it through `sudo`, which no rig has.
-- **Not run:** a kit to hand out (built in `ubuntu:22.04`; it needs `cargo-about` for the notices), the kit by a person, `sudo`, and every step a rig can't do: a dark screen, a suspend, an unplugged monitor, stopping the share from GNOME's sign, a browser, `again`, and `installed`.
+- **Not run:** a kit to hand out (built in `ubuntu:22.04`; it needs `cargo-about` for the notices), the kit by a person, `sudo`, and every step a rig can't do: a dark screen, a suspend, an unplugged monitor, stopping the share from GNOME's sign, a browser, `again`, and `installed` on a computer with Faro or SELinux.
+- **Found by a check of this and repaired the same day: `installed` could never call SELinux clean.** It counted an empty line as a refusal, and threw away why `sudo` or `ausearch` had failed. It now tells nothing refused, something refused and "could not look" apart, knows a refusal of one of Faro's threads by its process, and `again` no longer starts beside a running Faro. `installers/linux/test-tester-kit.sh` checks this with stand-ins (14 runs, each as an ordinary user in a namespace; the script as it was fails the first). It was also run once with the real `ausearch` 3.1.2 on made-up logs: two kinds of refusal, none, and no log. Never on a computer with SELinux. The kit then passed on Xvfb again; the other desktops were not run again.
 
 **What was run at the end (2026-12-29),** when the monitoring's last step was done, all on this one computer, with debug builds:
 
