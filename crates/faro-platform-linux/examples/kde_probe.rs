@@ -7,8 +7,9 @@
 //! starts itself again as the capture helper for each picture, and goes
 //! over to the screen-cast portal when KWin can't be asked. For each
 //! round it prints the frames (which screen, the size after downscaling,
-//! how much of the picture isn't black and its average colour), how long
-//! the capture took, and whether it came from KWin or the portal. It
+//! how much of the picture isn't black and the average colour of each
+//! quarter), how long the capture took, and whether it came from KWin or the
+//! portal. It
 //! **never writes pixels anywhere**: frames are measured and dropped,
 //! which wipes them.
 //!
@@ -85,10 +86,15 @@ fn main() {
 }
 
 #[cfg(target_os = "linux")]
+#[path = "measure/mod.rs"]
+mod measure;
+
+#[cfg(target_os = "linux")]
 mod probe {
+    use super::measure::measure;
     use std::time::{Duration, Instant};
 
-    use faro_platform::{ForegroundInfo, Frame, RestoreTokens, ScreenCapture, TamperSignals};
+    use faro_platform::{ForegroundInfo, RestoreTokens, ScreenCapture, TamperSignals};
     use faro_platform_linux::kde::script::Limits;
     use faro_platform_linux::kde::{agent_capture, front, Options, KWIN_PROGRAMS};
     use faro_platform_linux::session::{self, LogindSessionState};
@@ -141,21 +147,6 @@ mod probe {
             }
         }
         Ok(a)
-    }
-
-    /// The share of a frame's pixels that aren't black, and its average
-    /// colour: enough to tell a real picture from an empty one.
-    fn measure(frame: &Frame) -> (f64, [u64; 3]) {
-        let (mut lit, mut total, mut sum) = (0u64, 0u64, [0u64; 3]);
-        for p in frame.pixels().as_chunks::<4>().0 {
-            total += 1;
-            lit += u64::from(p[..3] != [0, 0, 0]);
-            for (s, c) in sum.iter_mut().zip(p) {
-                *s += u64::from(*c);
-            }
-        }
-        let total = total.max(1);
-        (100.0 * lit as f64 / total as f64, sum.map(|s| s / total))
     }
 
     /// What the agent would report, and what is over.
@@ -273,9 +264,9 @@ mod probe {
                         frames.len()
                     );
                     for f in &frames {
-                        let (lit, [r, g, b]) = measure(f);
+                        let (lit, quarters) = measure(f);
                         println!(
-                            "    display {:#010x}: {}x{}, {lit:.0}% not black, average colour rgb({r}, {g}, {b})",
+                            "    display {:#010x}: {}x{}, {lit:.0}% not black, quarters {quarters:?}",
                             f.display_id(),
                             f.width(),
                             f.height(),
