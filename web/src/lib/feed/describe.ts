@@ -711,6 +711,9 @@ export function describeTamper(s: TamperSignal, platform?: Platform): string {
 		case 'screen_time_revoked':
 			return 'Screen Time access was turned off for Faro. The app blocks and shields are gone, and Faro can now be deleted from the iPhone.';
 		case 'filter_off':
+			// The device's own kind, where the page knows it.
+			if (s.cause === 'unknown' && platform)
+				return `Faro's web filter is off. The filter stopped reporting, and the ${DEVICE_WORD[platform]} doesn't say why.`;
 			return `Faro's web filter is off. ${FILTER_OFF_CAUSE[s.cause] ?? "The device doesn't say why."}`;
 		case 'settings_cleared':
 			return "Faro's Screen Time settings were cleared or changed, though Screen Time access is still on.";
@@ -740,12 +743,21 @@ function unknownName(s: never): string {
 	return typeof name === 'string' ? name.replaceAll('_', ' ') : 'no name';
 }
 
+/** A device in the middle of a sentence. */
+const DEVICE_WORD: Record<Platform, string> = {
+	macos: 'computer',
+	windows: 'computer',
+	linux: 'computer',
+	ios: 'iPhone',
+	android: 'phone'
+};
+
 const FILTER_OFF_CAUSE: Record<FilterOffCause, string> = {
 	vpn_disconnected: 'The VPN was switched off.',
 	on_demand_off: 'Connect On Demand was turned off.',
 	other_vpn: 'Another VPN took over.',
 	profile_removed: 'The Faro VPN profile was deleted.',
-	unknown: "The filter stopped reporting, and the iPhone doesn't say why.",
+	unknown: "The filter stopped reporting, and the device doesn't say why.",
 	dns_changed: "The computer's DNS settings no longer point at Faro.",
 	encrypted_dns:
 		'Encrypted DNS was turned on for the whole device, so lookups go around the filter.',

@@ -1003,6 +1003,10 @@
 											<div>
 												<h3>On a computer</h3>
 												<p class="small">With Faro installed, open the enrollment link:</p>
+												<p class="muted small">
+													On Linux, use the terminal command below for now: the link opens nothing
+													there yet.
+												</p>
 												<div class="actions inline">
 													{#if platform.isApp}
 														<!-- The app's window opens no link itself: its core checks
@@ -1094,6 +1098,27 @@
 														)}
 												>
 													{#if copied === 'command-windows'}
+														<Icon name="check" /> Copied
+													{:else}
+														<Icon name="copy" /> Copy command
+													{/if}
+												</button>
+											</div>
+											<p>On Linux, run this in a terminal:</p>
+											<pre class="command"><code
+													>sudo faro-service enroll --link '{offer.commandLink}'</code
+												></pre>
+											<div class="actions inline">
+												<button
+													class="secondary small"
+													type="button"
+													onclick={() =>
+														copy(
+															`sudo faro-service enroll --link '${offer?.commandLink}'`,
+															'command-linux'
+														)}
+												>
+													{#if copied === 'command-linux'}
 														<Icon name="check" /> Copied
 													{:else}
 														<Icon name="copy" /> Copy command

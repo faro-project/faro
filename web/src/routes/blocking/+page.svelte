@@ -411,7 +411,9 @@
 										<div>
 											<div class="row-title">
 												<strong>{d.name}</strong>
-												{#if version === null}
+												{#if d.platform === 'linux'}
+													<span class="chip">Not blocked yet</span>
+												{:else if version === null}
 													<span class="chip">No list yet</span>
 												{:else if lag}
 													<span class="chip normal">Behind</span>
@@ -420,7 +422,9 @@
 												{/if}
 											</div>
 											<div class="row-meta">
-												{#if version === null}
+												{#if d.platform === 'linux'}
+													Faro doesn't block websites on Linux yet, whatever your list says.
+												{:else if version === null}
 													Nothing is blocked until you save a list.
 												{:else if d.block_list_applied === undefined}
 													Has not reported a block list

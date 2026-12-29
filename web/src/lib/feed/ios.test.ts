@@ -41,7 +41,7 @@ test('the web filter being off names each cause', () => {
 	for (const [cause, text] of Object.entries(causes)) {
 		const b = tamper({ signal: 'filter_off', cause: cause as keyof typeof causes });
 		assert.equal(bodyTitle(b, IPHONE), "Faro's web filter is off on iPhone-X");
-		assert.equal(describeBody(b)[0], `Faro's web filter is off. ${text}`);
+		assert.equal(describeBody(b, IPHONE, 0, 'ios')[0], `Faro's web filter is off. ${text}`);
 	}
 });
 

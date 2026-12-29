@@ -239,3 +239,14 @@ test('a program in the place of the desktop’s own is named', () => {
 	);
 	assert.match(says('screen sharing service (new)'), /A part of Faro was changed/);
 });
+
+test('a filter that went quiet is worded for the device', () => {
+	const quiet: TamperSignal = { signal: 'filter_off', cause: 'unknown' };
+	const says = (platform?: 'linux' | 'windows' | 'android' | 'ios') =>
+		describeBody(tamper(quiet), LAPTOP, 0, platform)[0];
+	assert.match(says('linux'), /and the computer doesn't say why\.$/);
+	assert.match(says('windows'), /and the computer doesn't say why\.$/);
+	assert.match(says('android'), /and the phone doesn't say why\.$/);
+	assert.match(says('ios'), /and the iPhone doesn't say why\.$/);
+	assert.match(says(), /and the device doesn't say why\.$/);
+});
