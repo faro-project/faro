@@ -78,10 +78,12 @@ scripts:
 #   the runtimes of the C compiler and of C++ (ONNX Runtime is C++).
 # - PipeWire's client library, which the agent links, and the modules that
 #   pipewire-client.conf names. Debian and Ubuntu have those in a package of
-#   their own; the names on Fedora and Arch are not confirmed on those systems
-#   (check-packages.sh does it).
+#   their own. Fedora 44 installed the package with these names; Arch's are not
+#   confirmed there (check-packages.sh does it).
+# - Arch's libgcc and libstdc++ were one package, gcc-libs, until Arch split
+#   it. Its published image has the two and not that one.
 # - at-spi2-core has the accessibility bus, through which the agent reads
-#   browsers' addresses (§7.2). Its name on Fedora and Arch isn't confirmed.
+#   browsers' addresses (§7.2).
 # - bash runs faro-uninstall, which the removal script needs.
 # Not here: X libraries, since the agent speaks the X protocol itself (§6.1);
 # GTK 4, until the agent has windows that link it (§10.1); GNOME Shell and
@@ -110,7 +112,8 @@ overrides:
   archlinux:
     depends:
       - glibc>=@GLIBC@
-      - gcc-libs
+      - libgcc
+      - libstdc++
       - bash
       - systemd
       - polkit
