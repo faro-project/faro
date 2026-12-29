@@ -27,6 +27,9 @@ work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 chmod 755 "$work"
 mkdir "$work"/{stubs,faro,home}
+# The sandbox's user is nobody to the owner of the checkout, even when root runs
+# this, and may not reach into a home of mode 750. So it gets a copy.
+install -m 755 "$KIT" "$work/faro-kit"
 
 stub() { # NAME: standard input is its script
     { echo '#!/bin/bash'; cat; } > "$work/stubs/$1"
@@ -126,7 +129,7 @@ binds=(--tmpfs / --proc /proc --dev /dev --ro-bind /etc /etc)
 for f in /usr/*; do [[ "$f" == /usr/lib ]] || binds+=(--ro-bind "$f" "$f"); done
 for f in /usr/lib/*; do [[ "$f" == /usr/lib/faro ]] || binds+=(--ro-bind "$f" "$f"); done
 for f in bin sbin lib lib64; do [[ ! -e "/$f" ]] || binds+=(--symlink "usr/$f" "/$f"); done
-binds+=(--ro-bind "$work/faro" /usr/lib/faro --bind "$work" "$work" --ro-bind "$KIT" /kit/faro-kit)
+binds+=(--ro-bind "$work/faro" /usr/lib/faro --bind "$work" "$work" --ro-bind "$work/faro-kit" /kit/faro-kit)
 
 ran=0
 SUDO=yes AUDITD=yes ERR="" CODE=0
