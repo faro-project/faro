@@ -61,8 +61,8 @@
 //! text counts only where no page gave an address of its own. A new tab, a
 //! settings page and an extension's page do give one, and then there is no
 //! web address. While Firefox shows no page the field has the new tab's text
-//! already, and that is what was typed there and left as often as what is
-//! being opened: such a read counts as one without an answer
+//! already, and that can as well be one that was left there as the one that
+//! is being opened: such a read counts as one without an answer
 //! (`rules::Found::sort_out_gap`). So while a page opened in a new tab has not
 //! begun to arrive, the site of the tab before stands in for up to three
 //! seconds, and then there is no address. Once Firefox shows any of the page
