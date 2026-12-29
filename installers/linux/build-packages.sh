@@ -11,8 +11,8 @@
 # Output, in target/linux-packages/:
 #   faro_<v>-1_amd64.deb, faro-<v>-1.x86_64.rpm, faro-<v>-1-x86_64.pkg.tar.zst
 #       the plain packages, for the first install by hand (§13.1). <v> is the
-#       version as that format writes it: 0.9.0-beta.1 is 0.9.0~beta.1 in a
-#       .deb and an .rpm, and 0.9.0_beta.1 for Arch
+#       version as that format writes it: 1.2.0-beta.3 is 1.2.0~beta.3 in a
+#       .deb and an .rpm, and 1.2.0_beta.3 for Arch
 #   Faro-<version>-x86_64.{deb,rpm,pkg.tar.zst}.signed
 #       the same packages in their signed envelopes: the update targets
 #       (`client:linux-deb:x86_64`, ...; faro_platform_linux::pkgfile)
