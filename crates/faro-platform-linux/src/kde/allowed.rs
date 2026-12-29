@@ -640,6 +640,25 @@ mod tests {
     const LETS: &str = "[Desktop Entry]\nType=Application\nName=Faro\nExec=PROGRAM --x\n\
                         X-KDE-DBUS-Restricted-Interfaces=org.kde.KWin.ScreenShot2\n";
 
+    /// The longest path made here. These tests run on macOS too, which takes
+    /// 1,023 bytes where Linux takes 4,095, and counts them after following
+    /// `/var`, where its temporary folders are, to `/private/var`.
+    const LONGEST: usize = 1_000;
+
+    /// How long the names of [`folders`] are.
+    const NAME: usize = 240;
+
+    /// Makes a folder in `dir` for each number. All have long names, so that
+    /// some thousands of them reach [`MAX_WAITING`].
+    fn folders(dir: &Path, numbers: std::ops::Range<usize>) {
+        for n in numbers {
+            let folder = dir.join(format!("{n:0>NAME$}"));
+            let length = folder.as_os_str().len();
+            assert!(length <= LONGEST, "{length} bytes: {}", folder.display());
+            std::fs::create_dir_all(folder).unwrap();
+        }
+    }
+
     impl Home {
         fn new() -> Home {
             let dir = tempfile::tempdir().unwrap();
@@ -672,6 +691,18 @@ mod tests {
 
         fn remove(&self, name: &str) {
             std::fs::remove_file(self.dir.path().join(name)).unwrap();
+        }
+
+        /// A folder of the member's with a path so long that [`folders`] still
+        /// has room in it, and in a folder four further down.
+        fn deep(&self) -> PathBuf {
+            let length = LONGEST - "/b/c/d/e/".len() - NAME;
+            let mut deep = self.dir.path().join("own/kde");
+            while deep.as_os_str().len() + 1 < length {
+                let left = length - deep.as_os_str().len() - 1;
+                deep.push("d".repeat(left.min(NAME)));
+            }
+            deep
         }
     }
 
@@ -1024,19 +1055,11 @@ mod tests {
     #[test]
     fn a_search_remembers_only_so_many_folders() {
         let home = Home::new();
-        // Long names, so that a few thousand are enough.
-        let mut deep = home.dir.path().join("own/kde");
-        while deep.as_os_str().len() < 3_500 {
-            deep.push("d".repeat(240));
-        }
-        let make = |numbers: std::ops::Range<usize>| {
-            for n in numbers {
-                std::fs::create_dir_all(deep.join(format!("{n:0>240}"))).unwrap();
-            }
-        };
-        make(0..1_000);
+        let deep = home.deep();
+        // Each takes about 2,000 bytes: its path, and the name KDE gives it.
+        folders(&deep, 0..3_500);
         assert_eq!(home.files.in_the_way(), None);
-        make(1_000..3_000);
+        folders(&deep, 3_500..10_500);
         assert_eq!(home.files.in_the_way(), Some(InTheWay::Endless));
         // What was found says more.
         home.link("kcmshell5");
@@ -1053,23 +1076,16 @@ mod tests {
     #[test]
     fn a_search_forgets_the_folders_it_has_looked_at() {
         let home = Home::new();
-        let mut deep = home.dir.path().join("own/kde");
-        while deep.as_os_str().len() < 3_500 {
-            deep.push("d".repeat(240));
-        }
+        let deep = home.deep();
         // Two lots of folders that together are over the limit, and each
         // alone is under it. The second is four folders further down, so the
         // first is looked at and forgotten before the second is found.
         for under in ["a", "b/c/d/e"] {
-            for n in 0..1_500 {
-                std::fs::create_dir_all(deep.join(under).join(format!("{n:0>240}"))).unwrap();
-            }
+            folders(&deep.join(under), 0..5_000);
         }
         assert_eq!(home.files.in_the_way(), None);
         // Side by side they are too many at one time.
-        for n in 0..1_500 {
-            std::fs::create_dir_all(deep.join("f").join(format!("{n:0>240}"))).unwrap();
-        }
+        folders(&deep.join("f"), 0..5_000);
         assert_eq!(home.files.in_the_way(), Some(InTheWay::Endless));
     }
 
