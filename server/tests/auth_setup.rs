@@ -432,14 +432,15 @@ async fn magic_links_are_limited_per_address() {
         // Same answer whether or not the limit kicked in.
         assert_eq!(r.status, StatusCode::ACCEPTED);
     }
+    // Sent asynchronously: wait for the two that are due, then a moment for
+    // any that should not have been sent.
+    let count = || t.mail_to("admin@example.org").len();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while count() < 2 && tokio::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
     tokio::time::sleep(Duration::from_millis(100)).await;
-    let n = t
-        .mailer
-        .sent()
-        .iter()
-        .filter(|m| m.to == "admin@example.org")
-        .count();
-    assert_eq!(n, 2);
+    assert_eq!(count(), 2);
 }
 
 #[tokio::test]

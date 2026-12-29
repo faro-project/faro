@@ -900,12 +900,23 @@ pub struct Ally {
 
 /// Poll the outbox for an email to `to` whose text contains `needle`.
 pub async fn wait_for_mail(t: &TestApp, to: &str, needle: &str) -> faro_server::mailer::Email {
+    wait_for_mail_after(t, 0, to, needle).await
+}
+
+/// [`wait_for_mail`], passing over the first `before` messages.
+async fn wait_for_mail_after(
+    t: &TestApp,
+    before: usize,
+    to: &str,
+    needle: &str,
+) -> faro_server::mailer::Email {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
     loop {
         if let Some(m) = t
             .mailer
             .sent()
             .into_iter()
+            .skip(before)
             .rev()
             .find(|m| m.to == to && m.text.contains(needle))
         {
@@ -1049,7 +1060,10 @@ impl TestApp {
     }
 
     /// Invite → sign in → make keys (unless the account has them) →
-    /// accept → approve. The ally ends up active.
+    /// accept → approve. The ally ends up active, and the notices that
+    /// accepting and approving send have arrived: they go out on their own
+    /// tasks, so a test that clears or counts the mail next would otherwise
+    /// race with them.
     pub async fn link_ally(
         &self,
         member: &UserId,
@@ -1060,12 +1074,17 @@ impl TestApp {
         let token = self.invite(member_session, email).await;
         let (id, session) = self.sign_in(email).await;
         let keys = self.keys_of(&id, &session).await;
+        let before = self.mailer.sent().len();
         let r = self.accept(&token, &session).await;
         assert_eq!(r.status, StatusCode::CREATED, "{:?}", r.body);
         let r = self
             .approve(member, member_keys, member_session, &id, &keys.public())
             .await;
         assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+        let me = self.get("/v1/me", Some(member_session)).await;
+        let member_email = me.body["user"]["email"].as_str().expect("email");
+        wait_for_mail_after(self, before, member_email, "accepted your invitation").await;
+        wait_for_mail_after(self, before, email, "approved you as their ally").await;
         Ally {
             id,
             session,

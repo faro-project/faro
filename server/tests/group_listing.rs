@@ -156,6 +156,15 @@ async fn admin_patch_groups(t: &TestApp, admin_s: &str, body: Value) {
     assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
 }
 
+/// The token of a group invitation, once it has been emailed: that happens
+/// asynchronously, and must not land in what a test counts.
+async fn emailed_invite(t: &TestApp, r: &Resp) -> String {
+    let i = &r.body["invites"][0];
+    let url = i["invite_url"].as_str().unwrap();
+    wait_for_mail(t, i["invited"].as_str().unwrap(), url).await;
+    token_from_email(url).unwrap()
+}
+
 async fn deliver_all(t: &TestApp) {
     t.notify_now().await;
     t.digest_now().await;
@@ -524,7 +533,7 @@ async fn join_request_flow_accept_and_withdraw() {
             Some(&a.s),
         )
         .await;
-    let token = token_from_email(inv.body["invites"][0]["invite_url"].as_str().unwrap()).unwrap();
+    let token = emailed_invite(&t, &inv).await;
     t.post(
         &format!("/v1/group-invites/{token}/accept"),
         json!({}),
@@ -985,7 +994,7 @@ async fn reminders_go_out_two_hours_before_once_and_never_name_the_group() {
             Some(&a.s),
         )
         .await;
-    let token = token_from_email(inv.body["invites"][0]["invite_url"].as_str().unwrap()).unwrap();
+    let token = emailed_invite(&t, &inv).await;
     t.post(
         &format!("/v1/group-invites/{token}/accept"),
         json!({}),
@@ -1125,7 +1134,7 @@ async fn above_32_participants_email_is_off_unless_the_person_opts_in() {
             Some(&a.s),
         )
         .await;
-    let token = token_from_email(inv.body["invites"][0]["invite_url"].as_str().unwrap()).unwrap();
+    let token = emailed_invite(&t, &inv).await;
     t.post(
         &format!("/v1/group-invites/{token}/accept"),
         json!({}),

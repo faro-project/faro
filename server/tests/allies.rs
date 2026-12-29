@@ -961,6 +961,7 @@ async fn an_invitation_from_a_disabled_inviter_does_not_open_registration() {
         .await;
     assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
     // The invitation no longer lets the address register, or be looked up.
+    wait_for_mail(&t, "pat@elsewhere.net", "/invite#token=").await;
     t.mailer.clear();
     t.post(
         "/v1/auth/magic-link",
