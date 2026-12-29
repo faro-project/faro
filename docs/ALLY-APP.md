@@ -679,11 +679,11 @@ The build says which of these it is (a build-time setting: `dmg`, `nsis`, `deb`,
 
 **Where the second layer lives.** The client's package checks (`pkgutil` and `spctl` on a `.pkg`, the MSI's facts, Authenticode through `faro-platform-windows`) and the new ones (a `.app` bundle, an NSIS `.exe`) move into one crate both use (plan WP20), so the app doesn't depend on the client's service or its capture code.
 
-**The platform names.** Linux has two package formats for one platform. `platform` is a free string and selection matches it exactly, so `linux-deb` and `linux-rpm` keep them apart with no change to `faro-update` (decided, P19). *Rejected:* a new `format` field in `custom`: a change to the signed metadata's reading, for the same effect.
+**The platform names.** Linux has two package formats for one platform. `platform` is 1 to 32 characters of `[a-z0-9_-]` and selection matches it exactly, so `linux-deb` and `linux-rpm` keep them apart (decided, P19). The hyphen had to be allowed in `faro-update` first (built 2026-12-29). *Rejected:* a new `format` field in `custom`: a change to the signed metadata's reading, for the same effect.
 
 **A new kind of target needs a fix first.** `TargetKind` is a closed enum and `targets.json` is parsed whole. One entry with a kind a client doesn't know makes that client fail to read the file, and a client that can't read it can't update to one that can. No release has been published, so nothing installed has this problem yet. Before the first real release, clients and the mirror learn to skip a target whose kind they don't know (a change in `faro-update`, pinned by a test; built, plan WP5). Faro Ally's packages are then `kind: ally`, with the platforms `macos`, `windows`, `linux-deb`, `linux-rpm` and `android`.
 
-If a release goes out before that change, the app's packages are `kind: client` with the platforms `macos-ally` and `windows-ally` instead. `platform` is a free string and selection matches it exactly, so those clients would skip them.
+If a release goes out before that change, the app's packages are `kind: client` with the platforms `macos-ally` and `windows-ally` instead. Selection matches `platform` exactly, so clients that allow a hyphen in it (built since 2026-12-29) would skip them.
 
 An instance older than the release that knows the new kind doesn't mirror the app's packages. The app then tries its other instances.
 
