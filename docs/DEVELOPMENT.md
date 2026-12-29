@@ -518,7 +518,7 @@ The logs, which the rig writes as root, are then handed to the owner of the buil
 `linux_session.sh` has stand-ins for logind and systemd. `crates/faro-service/tests/systemd_session.sh` has the real ones: this computer's own systemd, booted in the sandbox by `rigs/systemd.sh`, with its journal, its D-Bus and logind. dpkg installs the package, its unit runs as it is with its hardening, sessions are opened as `login` or a display manager opens them (through PAM), and the desktop's compositor runs in the account's own systemd manager. The checks (`tests/linux_session/systemd.rs`):
 
 - the unit is enabled and runs, its directories have their modes, and the journal gets each line with its priority;
-- the agent and its helpers are in `/user.slice/user-<uid>.slice/faro-agent-<session>.scope`, keep the unit's system-call filters and private mounts, and still capture and name the app in front;
+- the agent, and on GNOME the helper that holds the share, are in `/user.slice/user-<uid>.slice/faro-agent-<session>.scope`, keep the unit's system-call filters and private mounts, and still capture and name the app in front;
 - `systemctl restart` replaces the agent, `stop` leaves none, and after a crash systemd starts the service again;
 - another program of the account's, and a copy of the agent, are refused; on X11 also an agent that root traces from its first moment, and one whose file others may write;
 - on X11: two accounts on one seat and switching between them, a logout, and a session from a text console, whose type stays `tty`;
@@ -530,7 +530,7 @@ installers/linux/build-packages.sh --dev --no-onnx --programs target/debug
 sudo FARO_DEB=$(ls $PWD/target/linux-packages/faro_*.deb) crates/faro-service/tests/systemd_session.sh   # or x11, gnome, kwin
 ```
 
-Three to ten minutes each. It needs what the rigs need, and `libpam-systemd` and `dbus-user-session`. The output stays in `target/systemd-session/<desktop>/`, with the whole journal. `--here` uses the systemd that runs the computer and is for CI's throwaway runners alone: it installs and purges Faro and makes accounts.
+Three to ten minutes each. It needs what the rigs need, and `libpam-systemd` and `dbus-user-session`. The output stays in `target/systemd-session/<desktop>/`, with the whole journal. `--here` uses the systemd that runs the computer and is for CI's throwaway runners alone: it installs and purges Faro, and makes the accounts `faro-rig-one` and `faro-rig-two` and removes them. It refuses a computer that has any of them already.
 
 To boot the same systemd for something else, start `systemd.sh` in the sandbox (by itself it refuses to run):
 
