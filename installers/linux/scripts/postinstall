@@ -3,19 +3,26 @@
 # service on a first install, or restart it on an upgrade. The service
 # starts each session's agent itself, so nothing runs as the member here.
 #
+# On GNOME, the service also puts Faro's extension where GNOME Shell looks
+# for it (faro_platform_linux::gnome_install), so that is not done here.
+#
 # How each package manager calls it:
 #   dpkg postinst:   configure <old version, empty on a first install>
+#                    (after a removal that was no purge it is the version
+#                    that was removed, so postremove leaves a mark)
 #   rpm %post:       1 on a first install, 2 or more on an upgrade
 #   pacman:          post_install <new version> (first install only;
 #                    an upgrade runs postupgrade)
 set -e
 
 first=1
+removed=/var/lib/faro/removed
 case "${1:-}" in
-    configure) [ -n "${2:-}" ] && first=0 ;;
+    configure) if [ -n "${2:-}" ] && [ ! -e "$removed" ]; then first=0; fi ;;
     abort-*) exit 0 ;;
-    [0-9]) [ "$1" -ge 2 ] && first=0 ;;
+    [0-9]) if [ "$1" -ge 2 ]; then first=0; fi ;;
 esac
+rm -f "$removed"
 
 # Who may change Faro's files is checked by the service (its integrity
 # loop): keep them root's.
@@ -32,7 +39,7 @@ if [ "$first" = 1 ]; then
     cat <<'MSG'
 
 Faro is installed and running. Enroll this computer from your Faro web
-app's link, or run: sudo faro-service enroll '<link>'
+app's link, or run: sudo faro-service enroll --link '<link>'
 
 On GNOME, log out and in once so the desktop loads Faro's extension.
 MSG

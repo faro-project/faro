@@ -57,9 +57,10 @@ wayland-backend = "0.3.17"
 bitflags = "2"
 # The screen-cast backend's frame reader (LINUX.md §6.2): PipeWire's own
 # client library, which the agent links (`libpipewire-0.3`, a package
-# dependency). No feature for a newer library is turned on, so it builds
-# against the oldest one supported, Ubuntu 22.04's 0.3.48. Building needs
-# the library's headers and libclang (docs/DEVELOPMENT.md).
+# dependency). No feature for a newer library is turned on, so it links
+# and runs with the oldest one supported, Ubuntu 22.04's 0.3.48. Building
+# needs libclang and the library's headers, of 1.0.5 or so: the crate doesn't
+# compile with 0.3.48's (installers/linux/fetch-pipewire-headers.sh).
 pipewire = { version = "0.10", default-features = false }
 
 [dev-dependencies]

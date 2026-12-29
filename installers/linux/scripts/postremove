@@ -1,5 +1,6 @@
 #!/bin/sh
-# After Faro is removed (LINUX.md §13.4). A purge (`apt purge`; every
+# After Faro is removed (LINUX.md §13.4): take away the GNOME Shell extension,
+# which the service put in place and no package database knows. A purge (`apt purge`; every
 # removal with rpm and pacman, which have none) also removes the state
 # directory (the device key and the outbox), the configuration and each
 # account's agent log.
@@ -19,10 +20,17 @@ case "${1:-}" in
     *) purge=1 ;;
 esac
 
+rm -rf /usr/share/gnome-shell/extensions/faro@faro-project.org \
+    /usr/share/gnome-shell/.faro-extension.new
 if [ -d /run/systemd/system ]; then
     systemctl daemon-reload || true
 fi
-if [ "$purge" = 1 ]; then
+if [ "$purge" = 0 ]; then
+    # So that postinstall starts the service when Faro is installed again:
+    # dpkg then says what it says for an upgrade.
+    install -d -m 700 /var/lib/faro
+    : > /var/lib/faro/removed
+else
     rm -rf /var/lib/faro /etc/faro /run/faro
     # Each account's agent log, without following a link a member put in
     # their home: only a plain folder of that name is removed.

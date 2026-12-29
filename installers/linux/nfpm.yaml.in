@@ -25,6 +25,13 @@ homepage: https://github.com/faro-project/faro
 license: "@LICENSE@"
 
 contents:
+  # Named, so that rpm removes them too. dpkg and pacman do so by themselves.
+  - dst: /usr/lib/faro
+    type: dir
+    file_info: { mode: 0755, owner: root, group: root }
+  - dst: /etc/faro
+    type: dir
+    file_info: { mode: 0755, owner: root, group: root }
   - src: "@STAGE@/usr/lib/faro/faro-service"
     dst: /usr/lib/faro/faro-service
     file_info: { mode: 0755, owner: root, group: root }
@@ -38,10 +45,13 @@ contents:
   - src: /usr/lib/faro/faro-service
     dst: /usr/bin/faro-service
     type: symlink
+  # No mode: nFPM would give it to the directories too, and nobody but root
+  # could read what is in one of 0644. The staged modes are the right ones
+  # (0755 and 0644). check-packages.sh looks.
   - src: "@STAGE@/usr/share/faro/"
     dst: /usr/share/faro/
     type: tree
-    file_info: { mode: 0644, owner: root, group: root }
+    file_info: { owner: root, group: root }
   - src: "@STAGE@/usr/lib/systemd/system/faro-service.service"
     dst: /usr/lib/systemd/system/faro-service.service
     file_info: { mode: 0644, owner: root, group: root }
@@ -63,33 +73,47 @@ scripts:
   preremove: "@SCRIPTS@/preremove"
   postremove: "@SCRIPTS@/postremove"
 
-# The dependencies of LINUX.md §13.3, in each distribution's names. The
-# GTK 4 and PipeWire libraries are for the agent's windows and the portal
-# capture (tasks T16a and T11b). X11 needs no library: the agent speaks
-# the X protocol itself (LINUX.md §6.1). at-spi2-core has the accessibility
-# bus, through which the agent reads browsers' addresses (§7.2): the name was
-# looked up on Ubuntu alone, and Fedora's and Arch's are unconfirmed.
-# nf_tables is the kernel's and needs no package.
+# The dependencies of LINUX.md §13.3, in each distribution's names:
+# - glibc, as new as the programs need (build-packages.sh fills it in), and
+#   the runtimes of the C compiler and of C++ (ONNX Runtime is C++).
+# - PipeWire's client library, which the agent links, and the modules that
+#   pipewire-client.conf names. Debian and Ubuntu have those in a package of
+#   their own; the names on Fedora and Arch are not confirmed on those systems
+#   (check-packages.sh does it).
+# - at-spi2-core has the accessibility bus, through which the agent reads
+#   browsers' addresses (§7.2). Its name on Fedora and Arch isn't confirmed.
+# - bash runs faro-uninstall, which the removal script needs.
+# Not here: X libraries, since the agent speaks the X protocol itself (§6.1);
+# GTK 4, until the agent has windows that link it (§10.1); GNOME Shell and
+# the portals, which belong to the desktop; nf_tables, which is the kernel's.
 overrides:
   deb:
     depends:
+      - libc6 (>= @GLIBC@)
+      - libgcc-s1
+      - libstdc++6
       - systemd
       - polkitd | policykit-1
-      - libgtk-4-1
       - libpipewire-0.3-0t64 | libpipewire-0.3-0
+      - libpipewire-0.3-modules
       - at-spi2-core
   rpm:
     depends:
+      - glibc >= @GLIBC@
+      - libgcc
+      - libstdc++
+      - bash
       - systemd
       - polkit
-      - gtk4
       - pipewire-libs
       - at-spi2-core
   archlinux:
     depends:
+      - glibc>=@GLIBC@
+      - gcc-libs
+      - bash
       - systemd
       - polkit
-      - gtk4
       - libpipewire
       - at-spi2-core
 
