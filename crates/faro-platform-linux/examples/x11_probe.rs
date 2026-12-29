@@ -92,9 +92,12 @@ mod probe {
     /// The share of a frame's pixels that aren't black: a capture that
     /// "worked" but shows nothing reads 0%.
     fn lit(frame: &faro_platform::Frame) -> f64 {
-        let px = frame.pixels().chunks_exact(4);
+        let px = frame.pixels().as_chunks::<4>().0;
         let total = px.len().max(1);
-        let lit = px.filter(|p| p[0] != 0 || p[1] != 0 || p[2] != 0).count();
+        let lit = px
+            .iter()
+            .filter(|p| p[0] != 0 || p[1] != 0 || p[2] != 0)
+            .count();
         100.0 * lit as f64 / total as f64
     }
 

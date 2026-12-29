@@ -147,7 +147,7 @@ mod probe {
     /// colour: enough to tell a real picture from an empty one.
     fn measure(frame: &Frame) -> (f64, [u64; 3]) {
         let (mut lit, mut total, mut sum) = (0u64, 0u64, [0u64; 3]);
-        for p in frame.pixels().chunks_exact(4) {
+        for p in frame.pixels().as_chunks::<4>().0 {
             total += 1;
             lit += u64::from(p[..3] != [0, 0, 0]);
             for (s, c) in sum.iter_mut().zip(p) {

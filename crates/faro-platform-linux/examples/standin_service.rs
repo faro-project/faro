@@ -59,7 +59,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         f.check()?;
                         let n = (f.pixels().len() / 4).max(1) as u64;
                         let mut sum = [0u64; 3];
-                        for p in f.pixels().chunks_exact(4) {
+                        for p in f.pixels().as_chunks::<4>().0 {
                             for (s, v) in sum.iter_mut().zip(p) {
                                 *s += u64::from(*v);
                             }

@@ -109,8 +109,12 @@ impl PartialEq for PeerPidfd {
     fn eq(&self, other: &Self) -> bool {
         #[cfg(target_os = "linux")]
         return std::sync::Arc::ptr_eq(&self.fd, &other.fd);
+        // There is none to compare where there is no pidfd.
         #[cfg(not(target_os = "linux"))]
-        return self.never == other.never;
+        {
+            let _ = other;
+            match self.never {}
+        }
     }
 }
 

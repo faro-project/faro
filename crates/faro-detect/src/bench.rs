@@ -175,7 +175,7 @@ pub fn run(
             let support: usize = rows[k].iter().sum();
             let predicted: usize = rows.iter().map(|r| r[k]).sum();
             let correct = rows[k][k];
-            let ratio = |n: usize, d: usize| (d > 0).then(|| n as f64 / d as f64);
+            let ratio = |n: usize, d: usize| (d > 0).then_some(n as f64 / d as f64);
             ClassMetrics {
                 label: label.clone(),
                 support,

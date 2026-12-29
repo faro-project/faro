@@ -426,7 +426,7 @@ fn a_desktop_with_no_way_at_all_is_named_once() {
 #[test]
 #[ignore = "the portal's helper process, started by the tests"]
 fn portal_share_helper() {
-    portal::helper::run();
+    let _ = portal::helper::run();
 }
 
 /// sway's own socket, where the agent looks for it.

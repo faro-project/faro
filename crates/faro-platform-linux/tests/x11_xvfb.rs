@@ -405,9 +405,9 @@ fn a_composited_desktop_is_captured_as_it_looks() {
         let frames = capture.capture_all_displays().expect("capture");
         assert_eq!(frames.len(), 1);
         let near = |p: &[u8]| p.iter().zip(colour).all(|(a, b)| a.abs_diff(b) <= 1);
-        let pixels = frames[0].pixels().chunks_exact(4);
+        let pixels = frames[0].pixels().as_chunks::<4>().0;
         let all = pixels.len() as f64;
-        100.0 * pixels.filter(|p| near(p)).count() as f64 / all
+        100.0 * pixels.iter().filter(|p| near(*p)).count() as f64 / all
     };
     let open = |(w, h): (u16, u16), colour: [u8; 4], state: Option<&str>| {
         let window = conn.generate_id().unwrap();

@@ -203,7 +203,7 @@ impl Scaled {
             (turned_w, turned_h)
         };
         let mut out = Zeroizing::new(vec![0u8; self.rgba.len()]);
-        for (to, px) in out.chunks_exact_mut(4).enumerate() {
+        for (to, px) in out.as_chunks_mut::<4>().0.iter_mut().enumerate() {
             let (x, y) = (to % w, to / w);
             let x = if turn.flipped { w - 1 - x } else { x };
             // Where that point went.

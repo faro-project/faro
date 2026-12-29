@@ -1171,8 +1171,10 @@ impl Dispatch<toplevel::ZwlrForeignToplevelHandleV1, ()> for State<Seen> {
                 let activated = toplevel::State::Activated as u32;
                 w.next.2 = Some(
                     state
-                        .chunks_exact(4)
-                        .any(|n| n == activated.to_ne_bytes().as_slice()),
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .any(|n| *n == activated.to_ne_bytes()),
                 );
             }
             toplevel::Event::Done => {

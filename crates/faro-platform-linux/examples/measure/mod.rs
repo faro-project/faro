@@ -8,7 +8,7 @@ use faro_platform::Frame;
 pub fn measure(frame: &Frame) -> (f64, [[u64; 3]; 4]) {
     let (w, h) = (frame.width() as usize, frame.height() as usize);
     let (mut lit, mut count, mut sum) = (0u64, [0u64; 4], [[0u64; 3]; 4]);
-    for (i, p) in frame.pixels().chunks_exact(4).enumerate() {
+    for (i, p) in frame.pixels().as_chunks::<4>().0.iter().enumerate() {
         let quarter = usize::from(i % w >= w / 2) + 2 * usize::from(i / w >= h / 2);
         lit += u64::from(p[..3] != [0, 0, 0]);
         count[quarter] += 1;

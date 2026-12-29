@@ -153,7 +153,7 @@ pub use imp::{Addresses, Launcher, Looked, Options};
 /// Where there is no Linux there is nothing to read.
 #[cfg(not(target_os = "linux"))]
 #[derive(Debug, Clone, Default)]
-pub struct Addresses;
+pub struct Addresses(());
 
 #[cfg(target_os = "linux")]
 mod imp {

@@ -185,10 +185,12 @@ impl Package {
     pub fn this_service(state_dir: &Path) -> std::io::Result<Self> {
         #[cfg(target_os = "linux")]
         let platform = installed_format()?.map(|f| f.platform().to_owned());
+        #[cfg(target_os = "linux")]
+        let platform = platform.unwrap_or_else(|| std::env::consts::OS.to_owned());
         #[cfg(not(target_os = "linux"))]
-        let platform = None;
+        let platform = std::env::consts::OS.to_owned();
         Ok(Package {
-            platform: platform.unwrap_or_else(|| std::env::consts::OS.to_owned()),
+            platform,
             installer: install::platform_installer(state_dir)?,
         })
     }
