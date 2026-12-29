@@ -12,10 +12,9 @@
 //! reaped only after the service has forgotten its pid, so the pid the IPC
 //! source admits can never be a recycled one (LINUX.md §5.3 rule 1).
 //!
-//! Spike L4 (not run): whether the screen-cast portal accepts a session
-//! from a process placed like this, and which application it names. The
-//! code assumes it does (the design's expectation); if not, LINUX.md §18
-//! names the fallback.
+//! Spike L4: the screen-cast portal accepts a session from a process placed
+//! like this on GNOME 46, under systemd 255 (LINUX.md §19). The code assumes
+//! it of the others; if one doesn't, LINUX.md §18 names the fallback.
 //!
 //! **Nothing here waits for long.** The user's systemd manager is the
 //! user's: they can put a socket in its place that accepts and never

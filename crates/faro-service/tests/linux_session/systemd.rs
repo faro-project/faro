@@ -358,7 +358,11 @@ async fn an_agent_file_others_may_write(
 async fn two_accounts_take_turns(rig: &Rig, login: &Login, first: u32) -> String {
     step("another account logs in too: two agents, and its session is the one at the screen");
     let name = "faro-rig-two";
-    run(Command::new("useradd").args(["--create-home", "--shell", "/bin/bash", name]));
+    // Not under /home, which is the computer's own in the sandbox too: a run
+    // that is killed would leave a home there that the next account can't use.
+    let home = "/run/faro-rig-two-home";
+    let args = ["--create-home", "--home-dir", home, "--shell", "/bin/bash"];
+    run(Command::new("useradd").args(args).arg(name));
     let id = |what: &str| -> u32 {
         let said = run(Command::new("id").args([what, name]));
         said.trim().parse().unwrap()

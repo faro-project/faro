@@ -28,7 +28,8 @@ set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
 RIGS=$HERE/../../faro-platform-linux/rigs
 fail() { echo "systemd_session.sh: $*" >&2; exit 1; }
-LIMIT=30min
+# As both `timeout` and systemd read it.
+LIMIT=1800s
 
 if [ "${1:-}" != --inside ]; then
     [ "$(id -u)" = 0 ] || fail "needs root"

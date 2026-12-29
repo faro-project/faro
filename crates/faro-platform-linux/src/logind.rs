@@ -142,11 +142,11 @@ pub fn parse_service_id(s: &str) -> Option<&str> {
 
 /// logind's words are enough: an ordinary user's graphical session.
 ///
-/// Spike L16 (not run): logind lists every graphical session, including
-/// one behind a user switch and a remote one (GNOME Remote Login, xrdp),
-/// with the right `Type`, `Class`, `Active` and `Remote`. A remote session
-/// gets an agent like a local one; what capture works there is L16's
-/// other question.
+/// Spike L16: logind lists every graphical session, also one behind a user
+/// switch (seen with systemd 255), and a remote one (GNOME Remote Login,
+/// xrdp; not run), with the right `Type`, `Class`, `Active` and `Remote`. A
+/// remote session gets an agent like a local one; what capture works there
+/// is L16's other question.
 fn plainly_graphical(s: &LogindSession) -> bool {
     matches!(s.kind.as_str(), "x11" | "wayland") && s.class == "user" && s.uid != 0
 }
