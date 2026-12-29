@@ -225,6 +225,35 @@ fn platform_arch_kind_and_any_matching() {
     );
 }
 
+/// The three packages of a Linux release are listed by their format, and a
+/// computer is offered its own and no other's (LINUX.md §12.1).
+#[test]
+fn a_linux_computer_is_offered_its_own_package_format() {
+    let formats = ["linux-deb", "linux-rpm", "linux-pacman"];
+    let packages = formats.map(|p| {
+        let t = target(TargetKind::Client, p, "x86_64", "1.0.0", &["stable"], b"p");
+        (p, t)
+    });
+    let vt = verified(packages.to_vec());
+    let offered = |platform| {
+        vt.select(
+            &Channel::stable(),
+            TargetKind::Client,
+            platform,
+            "x86_64",
+            None,
+        )
+        .map(|t| t.name)
+    };
+    for p in formats {
+        assert_eq!(offered(p).as_deref(), Some(p));
+    }
+    // A service that no package database owns, and the other computers.
+    for p in ["linux", "macos", "windows"] {
+        assert_eq!(offered(p), None);
+    }
+}
+
 #[test]
 fn min_os_filters_when_os_version_known() {
     let mut new = client("2.0.0", &["stable"]);

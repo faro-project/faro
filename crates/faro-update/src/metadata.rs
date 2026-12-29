@@ -260,7 +260,9 @@ pub enum TargetKind {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TargetCustom {
     pub kind: TargetKind,
-    /// `macos`, `windows`, `linux`, `android`, or `any` for platform-independent
+    /// `macos`, `windows`, `linux`, `android`, the package formats of a
+    /// Linux computer (`linux-deb`, `linux-rpm`, `linux-pacman`; LINUX.md
+    /// §12.1), or `any` for platform-independent
     /// artifacts such as models and blocklists. An iPhone (`ios`) takes
     /// only `any` data bundles, never packages.
     pub platform: String,
@@ -329,7 +331,7 @@ impl RoleMetadata for Targets {
                 return Err(format!("invalid target name {name:?}"));
             }
             let c = &file.custom;
-            if !is_valid_token(&c.platform) {
+            if !is_valid_platform(&c.platform) {
                 return Err(format!(
                     "target {name:?}: invalid platform {:?}",
                     c.platform
@@ -450,7 +452,12 @@ pub fn is_valid_target_name(name: &str) -> bool {
         })
 }
 
-/// Platform / arch tokens: `[a-z0-9_]{1,32}`.
+/// Platforms: `[a-z0-9_-]{1,32}`.
+fn is_valid_platform(s: &str) -> bool {
+    is_valid_token(&s.replace('-', "_"))
+}
+
+/// Architectures: `[a-z0-9_]{1,32}`.
 fn is_valid_token(s: &str) -> bool {
     (1..=32).contains(&s.len())
         && s.bytes()
@@ -513,6 +520,16 @@ mod tests {
         assert!(!is_valid_channel_name("Stable"));
         assert!(!is_valid_channel_name("1beta"));
         assert!(!is_valid_channel_name(""));
+    }
+
+    #[test]
+    fn platforms() {
+        for ok in ["macos", "any", "linux-deb", "linux-rpm", "linux-pacman"] {
+            assert!(is_valid_platform(ok), "{ok}");
+        }
+        for bad in ["", "Linux", "linux/deb", "linux deb", "..", &"a".repeat(33)] {
+            assert!(!is_valid_platform(bad), "{bad}");
+        }
     }
 
     #[test]

@@ -47,6 +47,13 @@ keys=(--targets-key "$t/keys/targets.key.json" --timestamp-key "$t/keys/timestam
 mkdir -p "$t/dist"
 printf 'pkg one' > "$t/dist/Faro-0.1.0-beta.1.pkg"
 printf 'msi one' > "$t/dist/Faro-0.1.0-beta.1-x64.msi"
+# A Linux package in its signed envelope, as installers/linux/
+# build-packages.sh makes it: the mark, the format's letter, 64 bytes of
+# signature (which the service checks, not these scripts), the package.
+envelope() { printf 'FAROPKG1%s' "$1"; head -c 64 /dev/zero | tr '\0' s; printf '%s' "$2"; }
+envelope d 'deb one' > "$t/dist/Faro-0.1.0-beta.1-x86_64.deb.signed"
+envelope r 'rpm one' > "$t/dist/Faro-0.1.0-beta.1-x86_64.rpm.signed"
+envelope p 'pacman one' > "$t/dist/Faro-0.1.0-beta.1-x86_64.pkg.tar.zst.signed"
 printf 'server one' > "$t/dist/faro-server-0.1.0-beta.1-linux-aarch64"
 b3hex() { "$FARO_RELEASE" describe-target --file "$1" | jq -r .blake3 | sed 's/^b3://'; }
 # A model and a domain list: only the fields the scripts read.
@@ -67,6 +74,9 @@ step "first release: nothing published yet"
 "$here/build-layout.sh" --version 0.1.0-beta.1 \
     --artifact "client:macos:any:13=$t/dist/Faro-0.1.0-beta.1.pkg" \
     --artifact "client:windows:x86_64:10.0.19045=$t/dist/Faro-0.1.0-beta.1-x64.msi" \
+    --artifact "client:linux-deb:x86_64=$t/dist/Faro-0.1.0-beta.1-x86_64.deb.signed" \
+    --artifact "client:linux-rpm:x86_64=$t/dist/Faro-0.1.0-beta.1-x86_64.rpm.signed" \
+    --artifact "client:linux-pacman:x86_64=$t/dist/Faro-0.1.0-beta.1-x86_64.pkg.tar.zst.signed" \
     --artifact "server:linux:aarch64=$t/dist/faro-server-0.1.0-beta.1-linux-aarch64" \
     "${data[@]}" \
     --roots "$t/keys" --published "$t/pub1" "${keys[@]}" --out "$t/layout1"
@@ -82,6 +92,17 @@ targets_payload |
               and .version == "0.1.0-beta.1" and .min_os == "10.0.19045"' \
         > /dev/null || die "wrong Windows client entry"
 [[ "$(published targets/client/windows/Faro-0.1.0-beta.1-x64.msi)" == "msi one" ]] || die "the MSI is not published"
+for format in linux-deb:deb linux-rpm:rpm linux-pacman:pkg.tar.zst; do
+    platform="${format%%:*}"
+    name="client/$platform/Faro-0.1.0-beta.1-x86_64.${format#*:}.signed"
+    listed "$name"
+    targets_payload |
+        jq -e --arg n "$name" --arg p "$platform" '.targets[$n].custom
+                | .kind == "client" and .platform == $p and .arch == "x86_64"
+                  and .version == "0.1.0-beta.1" and .channels == ["beta"] and (has("min_os") | not)' \
+            > /dev/null || die "wrong $platform client entry"
+    cmp -s <(published "targets/$name") "$t/dist/${name##*/}" || die "the $platform package is not published as it is"
+done
 listed model/any/test-1.0.0_int8-beta.data
 listed blocklist/any/domains-1.0.0-beta.data
 targets_payload |
@@ -100,10 +121,17 @@ targets_payload |
 
 step "a client package of the wrong kind, arch or version is refused"
 printf 'msi' > "$t/dist/Faro-0.0.9-x64.msi"
+printf '!<arch>\n' > "$t/dist/faro_0.1.0~beta.1-1_amd64.deb"
+envelope x 'what' > "$t/dist/Faro-0.1.0-beta.1-x86_64.what.signed"
 for bad in "client:windows:x86_64:10.0.19045=$t/dist/Faro-0.0.9-x64.msi" \
            "client:windows:aarch64=$t/dist/Faro-0.1.0-beta.1-x64.msi" \
            "client:windows:x86_64=$t/dist/Faro-0.1.0-beta.1.pkg" \
-           "client:macos:any:13=$t/dist/Faro-0.1.0-beta.1-x64.msi"; do
+           "client:macos:any:13=$t/dist/Faro-0.1.0-beta.1-x64.msi" \
+           "client:linux-deb:x86_64=$t/dist/faro_0.1.0~beta.1-1_amd64.deb" \
+           "client:linux-deb:x86_64=$t/dist/Faro-0.1.0-beta.1-x86_64.rpm.signed" \
+           "client:linux-rpm:x86_64=$t/dist/Faro-0.1.0-beta.1-x86_64.pkg.tar.zst.signed" \
+           "client:linux-pacman:x86_64=$t/dist/Faro-0.1.0-beta.1-x86_64.deb.signed" \
+           "client:linux-pacman:x86_64=$t/dist/Faro-0.1.0-beta.1-x86_64.what.signed"; do
     fails "$here/build-layout.sh" --version 0.1.0-beta.1 --artifact "$bad" \
         --roots "$t/keys" --published "$t/pub1" "${keys[@]}" --out "$t/bad-layout"
     rm -rf "$t/bad-layout"
