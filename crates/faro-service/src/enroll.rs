@@ -187,6 +187,9 @@ pub async fn enroll_as(
     if !confirm(&info) {
         return Err(EnrollError::Declined);
     }
+    // Before the code is used up: an old event log would refuse the new
+    // device for good.
+    dir.discard_leftovers().await?;
     let key = state::store_device_key(dir)?;
     let enrollment = shared::register(
         &client,

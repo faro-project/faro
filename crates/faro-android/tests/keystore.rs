@@ -95,3 +95,86 @@ async fn the_keys_are_wrapped_a_failing_keystore_changes_nothing_and_a_lost_one_
         .starts_with(MAGIC));
     assert!(!device.is_empty());
 }
+
+/// Clearing an enrollment waits until the outbox is closed, on every
+/// platform: an SQLite call can't be cancelled, so one of a core that is
+/// already gone can still have the database open. A connection of the test's
+/// that holds the write lock keeps such a call going here.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_enrollment_is_not_cleared_while_its_outbox_is_open() {
+    support::init_logging();
+    let w = World::new().await;
+    let tmp = tempfile::tempdir().unwrap();
+    let phone = FakePhone::new();
+    let core = phone_core(tmp.path(), phone.clone(), Some(explicit));
+    let first = enroll_and_approve(&w, &core).await;
+    core.start().unwrap();
+    support::eventually("the runtime", async || {
+        (!w.stored_kinds(&first).await.is_empty()).then_some(())
+    })
+    .await;
+    let state = core.state_dir().to_owned();
+    let outbox = state.join("outbox.sqlite3");
+
+    let other = rusqlite::Connection::open(&outbox).unwrap();
+    other
+        .busy_timeout(std::time::Duration::from_secs(5))
+        .unwrap();
+    other.execute_batch("BEGIN IMMEDIATE").unwrap();
+    // The shutdown event waits for the lock, for up to five seconds, and the
+    // core is dropped meanwhile.
+    core.stop();
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    drop(core);
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+
+    phone.with(|s| s.keystore_gone = true);
+    let c = phone_core(tmp.path(), phone.clone(), Some(explicit));
+    assert!(c.status().enrolled, "cleared under an open outbox");
+    assert!(outbox.exists() && state.join("device.key").exists());
+    drop(c);
+
+    // Closed, it is cleared whole, and the next enrollment has its own.
+    other.execute_batch("ROLLBACK").unwrap();
+    drop(other);
+    let lost = support::eventually("the lost keys are noticed", async || {
+        let c = phone_core(tmp.path(), phone.clone(), Some(explicit));
+        (!c.status().enrolled).then_some(c)
+    })
+    .await;
+    let mut left: Vec<_> = std::fs::read_dir(&state)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    left.sort();
+    assert_eq!(left, ["retired.json", "service.lock"]);
+    phone.with(|s| s.keystore_gone = false);
+    assert_ne!(enroll_and_approve(&w, &lost).await, first);
+}
+
+/// Clearing was cut short (the app was killed, or a file couldn't be
+/// removed), so the old outbox and endorsement are still there: the next
+/// enrollment discards them instead of being refused by the outbox for good.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn what_an_earlier_enrollment_left_does_not_stop_the_next() {
+    support::init_logging();
+    let w = World::new().await;
+    let tmp = tempfile::tempdir().unwrap();
+    let phone = FakePhone::new();
+    let core = phone_core(tmp.path(), phone.clone(), Some(explicit));
+    let first = enroll_and_approve(&w, &core).await;
+    let state = core.state_dir().to_owned();
+    std::fs::remove_file(state.join("enrollment.json")).unwrap();
+    assert!(state.join("outbox.sqlite3").exists() && state.join("endorsement.json").exists());
+
+    let again = enroll_and_approve(&w, &core).await;
+    assert_ne!(again, first);
+    assert!(core.status().active);
+
+    // The next start does it too, for a phone that isn't enrolled again.
+    std::fs::remove_file(state.join("enrollment.json")).unwrap();
+    drop(core);
+    let core = phone_core(tmp.path(), phone, Some(explicit));
+    assert!(!core.status().enrolled);
+    assert!(!state.join("outbox.sqlite3").exists() && !state.join("device.key").exists());
+}

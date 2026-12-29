@@ -14,7 +14,7 @@ use super::status::{ErrorSource, StatusTx};
 use crate::backoff::Backoff;
 use crate::client::{ClientError, InstanceClient};
 use crate::source::ReachOut;
-use crate::state::Enrollment;
+use crate::state::{Enrollment, StateDir};
 use faro_client::uplink::{self, EventsDrained, OutboxAccess, RefusedEvent, UplinkError};
 use faro_client::ReachOutOutcome;
 use faro_core::clock::Clock;
@@ -35,12 +35,24 @@ use tokio::time::Instant;
 
 /// The outbox, shared between the core and the network tasks. Every call
 /// runs on Tokio's blocking pool: SQLite with `synchronous=FULL` fsyncs.
+///
+/// Such a call can't be cancelled: it goes on, with the database open, when
+/// the task that waits for it is dropped. So the state lock goes with the
+/// connection, and whoever takes the lock next (to clear a retired
+/// enrollment, say) knows that the database is closed.
 #[derive(Clone)]
-pub struct OutboxHandle(Arc<Mutex<Outbox>>);
+pub struct OutboxHandle(Arc<Mutex<OpenOutbox>>);
+
+/// In this order: the connection closes, then the lock is let go.
+struct OpenOutbox {
+    outbox: Outbox,
+    _dir: StateDir,
+}
 
 impl OutboxHandle {
-    pub fn new(outbox: Outbox) -> Self {
-        OutboxHandle(Arc::new(Mutex::new(outbox)))
+    /// `dir` holds the state lock ([`StateDir::holding`]).
+    pub fn new(outbox: Outbox, dir: StateDir) -> Self {
+        OutboxHandle(Arc::new(Mutex::new(OpenOutbox { outbox, _dir: dir })))
     }
 
     pub async fn run<T, F>(&self, f: F) -> Result<T, OutboxError>
@@ -51,7 +63,7 @@ impl OutboxHandle {
         let inner = self.0.clone();
         tokio::task::spawn_blocking(move || {
             let mut g = inner.lock().unwrap_or_else(PoisonError::into_inner);
-            f(&mut g)
+            f(&mut g.outbox)
         })
         .await
         .map_err(|_| OutboxError::Corrupt("outbox task panicked".into()))?

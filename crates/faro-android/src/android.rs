@@ -84,7 +84,8 @@ struct RetiredMark {
 /// How long [`FaroAndroid::leave`] waits for the instance to acknowledge
 /// the goodbye.
 const GOODBYE_DELIVER: Duration = Duration::from_secs(20);
-/// How long it waits for the runtime to let go of the state.
+/// How long it waits for the runtime to let go of the state, and clearing an
+/// enrollment for the last SQLite call of the runtime that used it.
 const GOODBYE_LOCK_WAIT: Duration = Duration::from_secs(10);
 
 /// A `dev` build's lowered detection thresholds, under the data directory:
@@ -353,6 +354,9 @@ impl FaroAndroid {
             member_key: link.member_key,
             link_secret: link.link_secret,
         };
+        // Before the code is used up: what is left of an earlier enrollment
+        // goes, or this one can't begin.
+        finish_clearing(&i.dir).map_err(state_err)?;
         let mut too_old = None;
         let dir = i.dir.clone();
         let clock = i.opts.clock.clone();
@@ -425,7 +429,7 @@ impl FaroAndroid {
         }
         // Not running: activate here, holding the state directory so a
         // runtime can't start meanwhile.
-        let _lock = match i.dir.try_lock() {
+        let lock = match i.dir.try_lock() {
             Ok(l) => l,
             Err(faro_service::state::StateError::Busy { .. }) => return Ok(ApprovalState::Pending),
             Err(e) => return Err(state_err(e)),
@@ -451,7 +455,7 @@ impl FaroAndroid {
             Ok(false) => Ok(ApprovalState::Pending),
             Err(e) if is_retired(&e) => {
                 i.retired.store(true, Ordering::SeqCst);
-                forget_enrollment(&i.dir, i.opts.clock.wall_ms(), Some(&_lock));
+                forget_enrollment(&i.dir, i.opts.clock.wall_ms(), &lock, Cleared::Retired);
                 Ok(ApprovalState::Refused)
             }
             Err(e) => Err(enroll_err(e)),
@@ -481,7 +485,9 @@ impl FaroAndroid {
                 i.retired.store(true, Ordering::SeqCst);
                 // A running runtime is refused too and stops; the
                 // enrollment is cleared then (`reap`).
-                forget_enrollment(&i.dir, i.opts.clock.wall_ms(), None);
+                if let Ok(lock) = i.dir.try_lock() {
+                    forget_enrollment(&i.dir, i.opts.clock.wall_ms(), &lock, Cleared::Retired);
+                }
             }
         }
         tracing::info!(sent = outcome.is_sent(), "reach out");
@@ -718,7 +724,14 @@ impl FaroAndroid {
                 });
             }
         };
-        if !forget_enrollment_as(&i.dir, i.opts.clock.wall_ms(), None, Cleared::Left) {
+        let cleared = match i.block_on(i.dir.lock_within(GOODBYE_LOCK_WAIT))? {
+            Ok(lock) => forget_enrollment(&i.dir, i.opts.clock.wall_ms(), &lock, Cleared::Left),
+            Err(e) => {
+                tracing::error!(error = %e, "cannot lock the state directory");
+                false
+            }
+        };
+        if !cleared {
             tracing::error!("left, but the enrollment couldn't be cleared");
         }
         i.retired.store(false, Ordering::SeqCst);
@@ -798,6 +811,9 @@ impl FaroAndroid {
         )
         .map_err(state_err)?;
         forget_lost_keys(&dir, opts.clock.wall_ms());
+        if let Err(e) = finish_clearing(&dir) {
+            tracing::warn!(error = %e, "an earlier enrollment isn't quite cleared; enrolling tries again");
+        }
         let rt = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .thread_name("faro-rt")
@@ -919,11 +935,81 @@ fn is_retired(e: &EnrollError) -> bool {
 /// that happened, and nothing queued can be delivered, so nothing is lost.
 /// The phone can then be enrolled again with a new code.
 ///
-/// Needs the state lock: `held`, or taken here. While a runtime holds it
-/// this does nothing and returns false; the runtime stops on the same
-/// refusal and clears it then.
-fn forget_enrollment(dir: &StateDir, now_ms: i64, held: Option<&StateLock>) -> bool {
-    forget_enrollment_as(dir, now_ms, held, Cleared::Retired)
+/// `_lock` is the state lock. A runtime (or a goodbye) holds it until its
+/// last connection to the outbox has closed ([`StateDir::lock_within`]), so
+/// no file goes while it is open: SQLite may go on writing to a deleted
+/// database, and some systems refuse to delete it. A file that can't be
+/// removed all the same is tried again by [`finish_clearing`].
+fn forget_enrollment(dir: &StateDir, now_ms: i64, _lock: &StateLock, why: Cleared) -> bool {
+    if let Err(e) = dir.remove(state::ENROLLMENT_FILE) {
+        tracing::error!(error = %e, "cannot clear the retired enrollment");
+        return false;
+    }
+    if let Err(e) = remove_enrollment_files(dir) {
+        tracing::warn!(error = %e, "cannot remove a retired enrollment's file");
+    }
+    if let Err(e) = dir.write_json(
+        RETIRED_FILE,
+        &RetiredMark {
+            cleared_at_ms: now_ms,
+            left: why == Cleared::Left,
+            keys_lost: why == Cleared::KeysLost,
+        },
+    ) {
+        tracing::warn!(error = %e, "cannot write {RETIRED_FILE}");
+    }
+    tracing::info!(
+        left = why == Cleared::Left,
+        keys_lost = why == Cleared::KeysLost,
+        "the enrollment is cleared"
+    );
+    true
+}
+
+/// Remove everything in the state directory but the lock and
+/// [`RETIRED_FILE`]. Goes on after a file that can't be removed, and then
+/// returns the first such error ([`StateError::Leftover`]).
+fn remove_enrollment_files(dir: &StateDir) -> Result<(), StateError> {
+    let leftover = |path: &Path, source| StateError::Leftover {
+        path: path.to_owned(),
+        source,
+    };
+    let mut first = Ok(());
+    for entry in std::fs::read_dir(dir.path()).map_err(|e| leftover(dir.path(), e))? {
+        let removed = entry
+            .map_err(|e| leftover(dir.path(), e))
+            .and_then(|entry| {
+                if entry.file_name() == LOCK_FILE || entry.file_name() == RETIRED_FILE {
+                    return Ok(());
+                }
+                let path = entry.path();
+                match entry.file_type() {
+                    Ok(t) if t.is_dir() => std::fs::remove_dir_all(&path),
+                    _ => std::fs::remove_file(&path),
+                }
+                .map_err(|e| leftover(&path, e))
+            });
+        if first.is_ok() {
+            first = removed;
+        }
+    }
+    first
+}
+
+/// Finish clearing an enrollment that is over: the app can be killed between
+/// two files of [`forget_enrollment`], and a file can refuse to go. The next
+/// enrollment would take what is left (the outbox, the endorsement, the
+/// settings) for its own. Does nothing while enrolled; an error means the
+/// phone can't be enrolled yet.
+fn finish_clearing(dir: &StateDir) -> Result<(), StateError> {
+    if dir.exists(state::ENROLLMENT_FILE) {
+        return Ok(());
+    }
+    let _lock = dir.try_lock()?;
+    if dir.exists(state::ENROLLMENT_FILE) {
+        return Ok(());
+    }
+    remove_enrollment_files(dir)
 }
 
 /// Why an enrollment was cleared ([`RetiredMark`]).
@@ -953,73 +1039,19 @@ fn forget_lost_keys(dir: &StateDir, now_ms: i64) {
         match dir.read_secret(name) {
             Err(StateError::KeyUnavailable { .. }) => {
                 tracing::error!("the Keystore key for this phone's keys is gone");
-                forget_enrollment_as(dir, now_ms, None, Cleared::KeysLost);
+                // Busy: a runtime still uses it; the next start clears it.
+                match dir.try_lock() {
+                    Ok(lock) => {
+                        forget_enrollment(dir, now_ms, &lock, Cleared::KeysLost);
+                    }
+                    Err(e) => tracing::warn!(error = %e, "cannot clear the enrollment now"),
+                }
                 return;
             }
             Err(e) => tracing::warn!(error = %e, "cannot check this phone's keys now"),
             Ok(_) => {}
         }
     }
-}
-
-/// [`forget_enrollment`], marked as `left` on purpose, retired or keys lost.
-fn forget_enrollment_as(
-    dir: &StateDir,
-    now_ms: i64,
-    held: Option<&StateLock>,
-    why: Cleared,
-) -> bool {
-    let _taken = match held {
-        Some(_) => None,
-        None => match dir.try_lock() {
-            Ok(l) => Some(l),
-            Err(StateError::Busy { .. }) => return false,
-            Err(e) => {
-                tracing::error!(error = %e, "cannot clear the retired enrollment");
-                return false;
-            }
-        },
-    };
-    if let Err(e) = dir.remove(state::ENROLLMENT_FILE) {
-        tracing::error!(error = %e, "cannot clear the retired enrollment");
-        return false;
-    }
-    let entries = match std::fs::read_dir(dir.path()) {
-        Ok(entries) => entries.filter_map(Result::ok).collect::<Vec<_>>(),
-        Err(e) => {
-            tracing::warn!(error = %e, "cannot list the state directory");
-            Vec::new()
-        }
-    };
-    for entry in entries {
-        if entry.file_name() == LOCK_FILE {
-            continue;
-        }
-        let path = entry.path();
-        let removed = match entry.file_type() {
-            Ok(t) if t.is_dir() => std::fs::remove_dir_all(&path),
-            _ => std::fs::remove_file(&path),
-        };
-        if let Err(e) = removed {
-            tracing::warn!(error = %e, file = ?entry.file_name(), "cannot remove a retired enrollment's file");
-        }
-    }
-    if let Err(e) = dir.write_json(
-        RETIRED_FILE,
-        &RetiredMark {
-            cleared_at_ms: now_ms,
-            left: why == Cleared::Left,
-            keys_lost: why == Cleared::KeysLost,
-        },
-    ) {
-        tracing::warn!(error = %e, "cannot write {RETIRED_FILE}");
-    }
-    tracing::info!(
-        left = why == Cleared::Left,
-        keys_lost = why == Cleared::KeysLost,
-        "the enrollment is cleared"
-    );
-    true
 }
 
 /// A `faro://enroll` link, or `<instance address> <code>`.
@@ -1115,7 +1147,13 @@ impl Inner {
                 Err(e) => tracing::error!(error = %e, "the runtime stopped with an error"),
             }
             if retired.load(Ordering::SeqCst) {
-                forget_enrollment(&dir, clock.wall_ms(), None);
+                // The runtime's last tasks can still have the outbox open.
+                match dir.lock_within(GOODBYE_LOCK_WAIT).await {
+                    Ok(lock) => {
+                        forget_enrollment(&dir, clock.wall_ms(), &lock, Cleared::Retired);
+                    }
+                    Err(e) => tracing::error!(error = %e, "cannot clear the retired enrollment"),
+                }
             }
         }));
     }

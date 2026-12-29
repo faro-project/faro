@@ -37,7 +37,7 @@ use faro_proto::{
 use faro_service::client::{ClientOptions, DeviceSelf, ReportAccepted};
 use faro_service::enroll::{self, EnrollParams};
 use faro_service::link::{parse_instance_url, EnrollCode};
-use faro_service::state::StateDir;
+use faro_service::state::{self, StateDir};
 use faro_service::{Config, InProcessFrameSource, Phase, Service, ServiceStatus};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -404,6 +404,26 @@ async fn full_lifecycle_against_mock_instance() {
         member_key: None,
         link_secret: None,
     };
+    // The event log of an earlier enrollment is still there, and can't be
+    // removed (a directory here; on Windows a database that is open): no
+    // enrollment, and nothing was begun, so the code is still good.
+    let old_log = dir.file(faro_core::outbox::OUTBOX_FILE);
+    std::fs::create_dir(&old_log).unwrap();
+    let refused = enroll::enroll(&dir, Arc::new(clock.clone()), &params, |_| true).await;
+    assert!(
+        matches!(
+            refused,
+            Err(enroll::EnrollError::State(
+                state::StateError::Leftover { .. }
+            ))
+        ),
+        "{refused:?}"
+    );
+    assert!(!dir.exists(state::DEVICE_KEY_FILE));
+    std::fs::remove_dir(&old_log).unwrap();
+    // One that can be removed is, or the new device could never start.
+    let old = (InstanceId::new("inst_old"), DeviceId::new("dev_old"));
+    drop(faro_core::Outbox::open(dir.path(), &old.0, &old.1).unwrap());
     let mut shown = None;
     let enrollment = enroll::enroll(&dir, Arc::new(clock.clone()), &params, |info| {
         shown = Some(info.name.clone());
