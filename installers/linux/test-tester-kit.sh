@@ -12,8 +12,8 @@
 # how they fail or complain, was taken from ausearch 3.1.2 and systemd 255. The
 # refusals decided outside the kernel are worded as in the sources of systemd
 # 255, dbus-daemon 1.14 and dbus-broker 35 to 37 (37 puts "selinux/avc: " in
-# front where it can't write to the audit log), and the hex in the kernel's as in
-# that of Linux 6.8: no computer here has SELinux to make a real one.
+# front where it can't write to the audit log), and the hex and the classes of the
+# network in the kernel's as in that of Linux 6.8: no computer here has SELinux to make a real one.
 #
 # Works as an ordinary user where such a user may make namespaces. Ubuntu
 # 24.04 forbids it, so there it needs root.
@@ -327,7 +327,24 @@ unsure "1 { send_msg } scontext=$SERVICE_TYPE tcontext=$SERVICE_TYPE tclass=dbus
 PACKET="saddr=192.0.2.1 src=443 netif=eth0 to system_u:object_r:made_up_packet_t:s0 tclass=packet"
 to_faro "a socket of Faro's type, in another program" "" 78 systemd-logind recv $SERVICE_TYPE "$PACKET"
 to_faro "a socket of the agent's type, in another program" "" 78 systemd-logind recv $AGENT_TYPE "$PACKET"
-to_faro "a socket of Faro's type, in a program of the same type" "" 77 httpd recv $SERVICE_TYPE "$PACKET"
+# Each class of the network, with the permission and the type that go with it.
+NETWORK=("packet recv made_up_packet_t" "peer recv netlabel_peer_t" "netif ingress netif_t"
+    "node recvfrom node_t" "association recvfrom ipsec_spd_t")
+on_network() { # PID COMM CONTEXT "CLASS PERMISSION TYPE"
+    local class permission type
+    read -r class permission type <<< "$4"
+    refusal "$1" "$2" "$permission" "$3" "saddr=192.0.2.1 src=443 netif=eth0 to system_u:object_r:$type:s0 tclass=$class"
+}
+for item in "${NETWORK[@]}"; do
+    read -r class permission type <<< "$item"
+    on_network 77 httpd $SERVICE_TYPE "$item" | ERR="" ausearch 0
+    kit "class $class: a socket of Faro's type, in a program of the same type" installed
+    unsure "1 { $permission } comm=\"httpd\" scontext=$SERVICE_TYPE tcontext=system_u:object_r:$type:s0 tclass=$class"
+    on_network 4242 tokio-rt-worker $HTTPD "$item" | ERR="" ausearch 0
+    kit "class $class: another program's socket, while Faro ran" installed
+    says "$CLEAN"
+    silent '^NOT AS EXPECTED|^COULD NOT LOOK|tokio'
+done
 to_faro "a port, by the type of the socket" "" 78 systemd-logind name_bind $SERVICE_TYPE "src=80 to system_u:object_r:http_port_t:s0 tclass=tcp_socket"
 to_faro "a number in /proc with another type than its process" "" 78 systemd-logind search $LOGIND "name=\"77\" dev=\"proc\" ino=9 to $AGENT_TYPE tclass=dir"
 user_refusal "$(by_daemon 78 78)" | ERR="" ausearch 0
@@ -337,11 +354,11 @@ refusal 4242 tokio-rt-worker recv $SERVICE_TYPE "$PACKET" | ERR="" ausearch 0
 kit "a socket of Faro's type, in Faro" installed
 says "NOT AS EXPECTED: refused, how often and what: 1 { recv } comm=\"tokio-rt-worker\" scontext=$SERVICE_TYPE tcontext=${PACKET##*to }"
 silent '^OK|^COULD NOT LOOK'
-{ refusal 78 systemd-logind recv $HTTPD "$PACKET"; refusal 4242 tokio-rt-worker recv $HTTPD "$PACKET"
+{ refusal 78 systemd-logind recv $HTTPD "$PACKET"
   refusal 78 systemd-logind read $HTTPD; } | ERR="" ausearch 0
 kit "a type that is neither the process's nor Faro's" installed
 says "$CLEAN"
-silent '^NOT AS EXPECTED|^COULD NOT LOOK|logind|tokio'
+silent '^NOT AS EXPECTED|^COULD NOT LOOK|logind'
 # But not when the record shows that it is another program's.
 { refusal 79 polkitd search $POLKIT "name=\"77\" dev=\"proc\" ino=9 to $SERVICE_TYPE tclass=dir"
   refusal 78 systemd-logind signal $LOGIND "opid=77 ocomm=\"httpd\" to $SERVICE_TYPE tclass=process"
