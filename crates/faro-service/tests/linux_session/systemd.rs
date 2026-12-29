@@ -37,7 +37,7 @@ async fn x11() {
     let (mut rig, w, dev, _clock) = installed(Desktop::X11).await;
     let login = log_in(&mut rig, How::Graphical).await;
     let first = watched(&rig).await;
-    captures_of_a_window(&rig).await;
+    captures_of_a_window(&rig, 0).await;
     nobody_else_is_let_in(&rig, first).await;
     the_account_can_t_look_into(&rig, first);
     assert_eq!(w.tampers(&dev).await, [], "nothing to report so far");
@@ -100,11 +100,19 @@ async fn wayland(rig: &mut Rig, w: &World, dev: &Device) {
         rig.python("act.py", &["share", "60"]).await;
     }
     let first = watched(rig).await;
-    captures_of_a_window(rig).await;
+    let mut failed = 0;
+    if rig.desktop == Desktop::Gnome {
+        rig.shared().await;
+        failed = rig.failures();
+        println!("   {failed} captures were due before the dialog was answered");
+    }
+    captures_of_a_window(rig, failed).await;
     let helpers: Vec<u32> = (pids(&rig.scope()).into_iter())
         .filter(|p| *p != first)
         .collect();
     println!("   the agent has {} helpers", helpers.len());
+    // The one that holds GNOME's share stays; KWin's lives for one picture.
+    assert!(rig.desktop != Desktop::Gnome || !helpers.is_empty());
     for p in helpers {
         assert_is_hardened(p);
     }
@@ -220,7 +228,9 @@ fn assert_is_hardened(pid: u32) {
     );
 }
 
-async fn captures_of_a_window(rig: &Rig) {
+/// `failed`: how many captures have failed so far, as they do while nobody has
+/// answered GNOME's dialog.
+async fn captures_of_a_window(rig: &Rig, failed: u64) {
     step("captures come in, and what is in front with them");
     let mut window = rig.as_the_user(&["zenity", "--info", "--title", "xxx films", "--text", "x"]);
     let before = rig.captures();
@@ -230,7 +240,7 @@ async fn captures_of_a_window(rig: &Rig) {
     })
     .await;
     window.stop();
-    assert_eq!(rig.failures(), 0, "no capture failed");
+    assert_eq!(rig.failures(), failed, "no capture failed");
 }
 
 /// The agent hides from its own account (§5.3 rule 3).

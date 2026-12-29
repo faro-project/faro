@@ -333,8 +333,7 @@ async fn the_service_watches_a_session(desktop: Desktop) {
     let first = rig.agent_after(0, SOON).await;
     rig.assert_is_the_accounts(first);
     if desktop == Desktop::Gnome {
-        let token = format!("{STATE}/accounts/{}/screencast.json", rig.uid);
-        until("the token is kept", SOON, || Path::new(&token).exists()).await;
+        rig.shared().await;
     }
 
     step("captures come in, and what is in front with them");
@@ -1063,6 +1062,13 @@ impl Rig {
         self.status()
             .and_then(|s| s["service"]["health"]["captures"].as_u64())
             .unwrap_or(0)
+    }
+
+    /// The dialog's answer has arrived: the service keeps the token. A
+    /// capture that was due before that has failed, and rightly.
+    async fn shared(&self) {
+        let token = format!("{STATE}/accounts/{}/screencast.json", self.uid);
+        until("the token is kept", SOON, || Path::new(&token).exists()).await;
     }
 
     /// Captures that failed.

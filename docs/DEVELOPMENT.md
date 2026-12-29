@@ -532,7 +532,11 @@ sudo FARO_DEB=$(ls $PWD/target/linux-packages/faro_*.deb) crates/faro-service/te
 
 Three to ten minutes each. It needs what the rigs need, and `libpam-systemd` and `dbus-user-session`. The output stays in `target/systemd-session/<desktop>/`, with the whole journal. `--here` uses the systemd that runs the computer and is for CI's throwaway runners alone: it installs and purges Faro and makes accounts.
 
-`sudo crates/faro-platform-linux/rigs/systemd.sh COMMAND` boots the same systemd for something else.
+To boot the same systemd for something else, start `systemd.sh` in the sandbox (by itself it refuses to run):
+
+```sh
+sudo crates/faro-platform-linux/rigs/sandbox.sh bash crates/faro-platform-linux/rigs/systemd.sh systemctl status
+```
 
 `cargo test` lists these tests as ignored; run by themselves they refuse to start.
 

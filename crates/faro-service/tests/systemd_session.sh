@@ -44,6 +44,10 @@ if [ "${1:-}" != --inside ]; then
         [ "${FARO_THROWAWAY_COMPUTER:-}" = 1 ] || fail "--here installs and purges Faro on this computer: see its head"
         [ -d /run/systemd/system ] || fail "no systemd runs this computer"
         [ ! -e /usr/lib/faro ] && [ ! -e /var/lib/faro ] || fail "Faro is on this computer already"
+        # They are removed at the end, with their homes.
+        for u in faro-rig-one faro-rig-two; do
+            ! getent passwd $u > /dev/null || fail "there is an account $u on this computer already"
+        done
     fi
     FARO_DEB=$(realpath -e "${FARO_DEB:?names the package: see the head of this script}") || exit 1
     cd "$HERE/../../.." || exit 1
