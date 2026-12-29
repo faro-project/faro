@@ -550,7 +550,7 @@ jobs:
           name: release-server-${{ matrix.arch }}
           path: dist/faro-server-*
           if-no-files-found: error
-          retention-days: 7
+          retention-days: ${{ env.DRY_RUN == 'true' && 1 || 7 }}
       - if: always()
         env:
           IMG: faro-server:release-${{ matrix.arch }}
@@ -1208,6 +1208,36 @@ jobs:
           pattern: draft-*
           path: ${{ runner.temp }}/dist
           merge-multiple: true
+      # Before anything touches the last draft. A re-run after this run's
+      # artifacts were deleted (below) or expired finds only what it built
+      # again, and would put a draft with that alone in a complete one's
+      # place. A job that failed has no files here, and is reported below.
+      - name: The builds are all here
+        if: env.DRY_RUN == 'true'
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          missing=0
+          need() { # JOB FILE...: a file of each kind, if the job succeeded
+            local job="$1" name
+            shift
+            [[ "$(jq -r --arg job "$job" '.[$job].result' <<< "$RESULTS")" == success ]] || return 0
+            for name in "$@"; do
+              compgen -G "$RUNNER_TEMP/dist/$name" > /dev/null || { echo "::error title=A build is gone::No $name, though its job succeeded."; missing=1; }
+            done
+          }
+          # `layout` succeeds only with the first two there.
+          need layout 'Faro-*-dev.pkg' 'Faro-*-dev-x64.msi'
+          need server 'faro-server-*-linux-x86_64' 'faro-server-*-linux-aarch64'
+          need android-apk 'Faro-*-android-debug.apk'
+          need linux-packages 'Faro-*-dev-amd64.deb' 'Faro-*-dev-x86_64.rpm' 'Faro-*-dev-x86_64.pkg.tar.zst'
+          need ally 'Faro-Ally-*.dmg' 'Faro-Ally-*.exe'
+          need ally-android 'Faro-Ally-*.apk'
+          need ally-linux 'Faro-Ally-*.deb' 'Faro-Ally-*.rpm'
+          if (( missing )); then
+            echo "::error title=No new draft::This run's artifacts were deleted or have expired, so it can't make a complete draft. The last draft is as it was. Start a new dry run instead of a re-run."
+            exit 1
+          fi
 
       # The container image: join the two digests and tag them, as
       # container.yml did for tags before. Both platforms or nothing.
@@ -1255,7 +1285,7 @@ jobs:
           CHECK: ${{ needs.linux-packages-check.result }}
         run: |
           if [[ "$BUILD" != success ]]; then
-            echo "::error title=No Linux packages::The draft has NO Linux packages: linux-packages ended with \"$BUILD\"."
+            echo "::error title=No Linux packages::The draft has NO Linux packages: linux-packages ended with \"$BUILD\". Re-run failed jobs, within a day, makes the draft again with them."
           elif [[ "$CHECK" != success ]]; then
             echo "::error title=Linux packages not checked::The draft has Linux packages that did not pass linux-packages-check (\"$CHECK\"). Its notes say so. Read that job before you give them to anyone."
           fi
@@ -1327,9 +1357,13 @@ jobs:
       # them is the maintainer's choice (publishing the draft), so delete
       # the copies anyone could download as artifacts. The layout, signed
       # with the throwaway keys, stays for its day, to look at. A run that
-      # stops earlier leaves them all for a day.
+      # stops earlier leaves them all for a day, and so does one with a failed
+      # job: "Re-run failed jobs" then makes a complete draft from them.
       - name: Delete the dry run's artifacts
-        if: env.DRY_RUN == 'true'
+        if: >-
+          env.DRY_RUN == 'true'
+          && !contains(needs.*.result, 'failure')
+          && !contains(needs.*.result, 'cancelled')
         run: |
           gh api --paginate "repos/$GH_REPO/actions/runs/$GITHUB_RUN_ID/artifacts" \
               --jq '.artifacts[] | select(.name | test("^(release-|draft-)")) | .id' |
