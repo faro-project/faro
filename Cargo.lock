@@ -1388,6 +1388,7 @@ dependencies = [
  "faro-proto",
  "faro-server",
  "faro-service",
+ "rusqlite",
  "semver",
  "serde",
  "serde_json",

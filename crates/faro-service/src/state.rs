@@ -36,6 +36,7 @@ use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 use zeroize::Zeroizing;
 
 pub const DEVICE_KEY_FILE: &str = "device.key";
@@ -44,6 +45,8 @@ pub const ENDORSEMENT_FILE: &str = "endorsement.json";
 pub const SETTINGS_FILE: &str = "settings.json";
 /// Locked by whichever process writes the event chain (`run`, `goodbye`).
 pub const LOCK_FILE: &str = "service.lock";
+/// How often [`StateDir::lock_within`] tries a busy lock again.
+const LOCK_POLL: Duration = Duration::from_millis(100);
 /// Permissions the service has seen granted, so a revocation made while the
 /// service was stopped is still reported (runtime/core.rs).
 pub const PERMISSIONS_FILE: &str = "permissions.json";
@@ -62,6 +65,17 @@ pub const INBOX_KEY_DOC_FILE: &str = "inbox_key.json";
 pub const BLOCK_STATE_FILE: &str = "blocking.json";
 /// The system DNS settings to restore (runtime/dns).
 pub const DNS_STATE_FILE: &str = "dns.json";
+
+/// What [`StateDir::discard_leftovers`] removes. The database goes before
+/// its journal files: SQLite ignores those beside a new database.
+const LEFTOVERS: [&str; 4] = [
+    ENDORSEMENT_FILE,
+    faro_core::outbox::OUTBOX_FILE,
+    "outbox.sqlite3-wal",
+    "outbox.sqlite3-shm",
+];
+/// How long it waits for the state lock.
+const LEFTOVERS_LOCK_WAIT: Duration = Duration::from_secs(5);
 
 /// The secret files a [`SecretWrap`] protects: the device key and the inbox
 /// key. Every other state file is read and written as it is.
@@ -124,6 +138,15 @@ pub enum StateError {
     Busy { path: PathBuf },
     #[error("this device is already enrolled with {instance} as {device}; remove the state directory to enroll again")]
     AlreadyEnrolled { instance: String, device: DeviceId },
+    /// A file of an enrollment that is over is still there and can't be
+    /// removed. A new enrollment would take it for its own, so there is none
+    /// until it is gone.
+    #[error("{path} is left from an earlier enrollment and can't be removed: {source}. Close what is using it, or restart the device, and enroll again")]
+    Leftover {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
 }
 
 fn io_err(path: &Path) -> impl FnOnce(std::io::Error) -> StateError + '_ {
@@ -141,6 +164,9 @@ pub use faro_client::Enrollment;
 pub struct StateDir {
     path: PathBuf,
     wrap: Option<Arc<dyn SecretWrap>>,
+    /// The state lock, held as long as this handle or a clone of it is
+    /// ([`StateDir::holding`]).
+    held: Option<Arc<StateLock>>,
 }
 
 impl StateDir {
@@ -181,7 +207,11 @@ impl StateDir {
             Err(e) => return Err(io_err(&path)(e)),
         }
         secure_dir(&path)?;
-        Ok(StateDir { path, wrap })
+        Ok(StateDir {
+            path,
+            wrap,
+            held: None,
+        })
     }
 
     pub fn path(&self) -> &Path {
@@ -356,10 +386,12 @@ impl StateDir {
     /// would each sign a different event with the same `seq`: a forked
     /// chain, which the instance reports to allies as tamper. `run` holds
     /// the lock for its lifetime and `goodbye` for its own, so a `goodbye`
-    /// can't be written while the service is still running. The OS releases
-    /// it when the process exits, however it exits.
+    /// can't be written while the service is still running. Both hold it
+    /// until their last connection to the outbox has closed, which can be
+    /// after they return, so whoever holds the lock may remove the files.
+    /// The OS releases it when the process exits, however it exits.
     ///
-    /// Returns [`StateError::Busy`] if another process holds it.
+    /// Returns [`StateError::Busy`] if somebody else holds it.
     pub fn try_lock(&self) -> Result<StateLock, StateError> {
         let path = self.file(LOCK_FILE);
         let mut opts = fs::OpenOptions::new();
@@ -372,6 +404,60 @@ impl StateDir {
             Err(fs::TryLockError::WouldBlock) => Err(StateError::Busy { path }),
             Err(fs::TryLockError::Error(e)) => Err(io_err(&path)(e)),
         }
+    }
+
+    /// [`Self::try_lock`], tried again until `wait` has passed: whoever
+    /// holds it may be stopping.
+    pub async fn lock_within(&self, wait: Duration) -> Result<StateLock, StateError> {
+        let deadline = Instant::now() + wait;
+        loop {
+            match self.try_lock() {
+                Err(StateError::Busy { .. }) if Instant::now() < deadline => {
+                    tokio::time::sleep(LOCK_POLL).await;
+                }
+                r => return r,
+            }
+        }
+    }
+
+    /// This handle with `lock` in it: the lock is released when the last
+    /// clone is dropped. Whoever may still write here, or has a file here
+    /// open, keeps a clone, so that a task that outlives the service it
+    /// belonged to (one that was aborted, or an SQLite call that can't be)
+    /// keeps everybody else out until it is done.
+    pub(crate) fn holding(mut self, lock: StateLock) -> StateDir {
+        self.held = Some(Arc::new(lock));
+        self
+    }
+
+    /// Remove what an enrollment that is over left where the next would take
+    /// it for its own: its event log (the outbox), which refuses any other
+    /// device, and its endorsement. Something is left when clearing the
+    /// enrollment was cut short or a file couldn't be removed. Nothing in it
+    /// can be sent any more: the record with the device's token is gone.
+    ///
+    /// An error, and nothing may enroll, if one can't be removed. Does
+    /// nothing if the device is enrolled.
+    pub(crate) async fn discard_leftovers(&self) -> Result<(), StateError> {
+        let any = || LEFTOVERS.iter().any(|n| self.exists(n));
+        if self.exists(ENROLLMENT_FILE) || !any() {
+            return Ok(());
+        }
+        let _lock = self.lock_within(LEFTOVERS_LOCK_WAIT).await?;
+        if self.exists(ENROLLMENT_FILE) {
+            return Ok(());
+        }
+        for name in LEFTOVERS {
+            match self.remove(name) {
+                Ok(()) => {}
+                Err(StateError::Io { path, source }) => {
+                    return Err(StateError::Leftover { path, source })
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        tracing::warn!("removed the event log an earlier enrollment left behind");
+        Ok(())
     }
 
     /// The enrollment record, or [`StateError::NotEnrolled`].
@@ -808,6 +894,46 @@ mod tests {
         let _second = again.try_lock().expect("free once the first is dropped");
         #[cfg(unix)]
         assert_eq!(mode(&dir.file(LOCK_FILE)), 0o600);
+    }
+
+    #[test]
+    fn the_lock_is_held_as_long_as_any_clone_of_the_handle() {
+        let tmp = tempfile::tempdir().unwrap();
+        let other = StateDir::open(tmp.path().join("state")).unwrap();
+        let dir = other.clone();
+        let lock = dir.try_lock().unwrap();
+        let dir = dir.holding(lock);
+        let task = dir.clone();
+        drop(dir);
+        assert!(matches!(other.try_lock(), Err(StateError::Busy { .. })));
+        drop(task);
+        assert!(other.try_lock().is_ok());
+    }
+
+    #[tokio::test]
+    async fn leftovers_go_before_an_enrollment_and_never_while_enrolled() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = StateDir::open(tmp.path().join("state")).unwrap();
+        let fill = || {
+            for n in LEFTOVERS {
+                fs::write(dir.file(n), "old").unwrap();
+            }
+        };
+        fill();
+        fs::write(dir.file(DNS_STATE_FILE), "{}").unwrap();
+        dir.write_secret(ENROLLMENT_FILE, b"{}").unwrap();
+        dir.discard_leftovers().await.unwrap();
+        assert!(LEFTOVERS.iter().all(|n| dir.exists(n)), "enrolled");
+        dir.remove(ENROLLMENT_FILE).unwrap();
+        dir.discard_leftovers().await.unwrap();
+        assert!(!LEFTOVERS.iter().any(|n| dir.exists(n)));
+        assert!(dir.exists(DNS_STATE_FILE), "still needed to restore DNS");
+
+        // One that can't be removed (a directory, as an open file is on
+        // Windows) is an error, not passed over.
+        fs::create_dir(dir.file(LEFTOVERS[1])).unwrap();
+        let e = dir.discard_leftovers().await.unwrap_err();
+        assert!(matches!(e, StateError::Leftover { .. }), "{e}");
     }
 
     #[test]

@@ -821,6 +821,7 @@ async fn an_ally_deleting_their_account() {
     let token = t.invite(&max_s, &w.pat.email).await;
     let r = t.accept(&token, &w.pat.session).await;
     assert_eq!(r.status, StatusCode::CREATED, "{:?}", r.body);
+    wait_for_mail(t, "max@example.org", "accepted your invitation").await;
     let (_, pat_s) = t.sign_in(&w.pat.email).await;
     t.mailer.clear();
 

@@ -41,6 +41,9 @@ Not done yet: the update path and a release signing setup (AND-7 to AND-9).
 - Android NDK r30 (`ndk;30.0.16248370`). Recent command-line tools replace `sdkmanager` with `android sdk install ndk/30.0.16248370`; `build-android.sh` finds it under `ANDROID_HOME/ndk/` or through `ANDROID_NDK_HOME`.
 - Rust with the Android targets: `rustup target add aarch64-linux-android x86_64-linux-android`.
 - `cargo install cargo-ndk`.
+- On Linux, PipeWire's headers and libclang: `apt install pkg-config libpipewire-0.3-dev libclang-dev`.
+  `build-android.sh` builds the Kotlin bindings' generator for the computer it runs on, with
+  `faro-service`'s Linux backend in it. The app itself has nothing of PipeWire.
 - Nothing for Gradle: the committed wrapper (`./gradlew`) downloads Gradle 8.10.2 and checks its checksum.
 - Git Bash on Windows. The Gradle build runs `crates/faro-android/build-android.sh` with Git Bash's `bash.exe` (not WSL's); `-Pfaro.bash=<path>` picks another shell.
 
@@ -181,8 +184,8 @@ pull-request code). It runs on pushes to `main`, on manual dispatch and on pull 
 - `model` (`macos-15`) builds the image model, because its pinned Python wheels are macOS only, and
   passes it on as an artifact.
 - `android` (`ubuntu-24.04`) sets up JDK 17, the Android SDK (`platforms;android-35`, build-tools
-  35.0.0) and the NDK `ndk;30.0.16248370` with `android-actions/setup-android`, installs Rust and
-  cargo-ndk, runs `cargo test -p faro-android`, builds the domain list, then Gradle's unit tests
+  35.0.0) and the NDK `ndk;30.0.16248370` with `android-actions/setup-android`, installs Rust,
+  cargo-ndk and PipeWire's headers, runs `cargo test -p faro-android`, builds the domain list, then Gradle's unit tests
   (`:app:recordPaparazziDebug`, which runs them all and records the screenshots) and
   `:app:assembleDebug` with the model and the list. It keeps the debug APK
   (`faro-android-debug-<commit>`) and the screenshots (`faro-android-screens-<commit>`) for 14

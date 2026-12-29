@@ -67,7 +67,10 @@ async fn join(t: &TestApp, by: &P, gid: &str, p: &P) {
         )
         .await;
     assert_eq!(r.status, StatusCode::CREATED, "{:?}", r.body);
-    let tok = token_from_email(r.body["invites"][0]["invite_url"].as_str().unwrap()).unwrap();
+    // Emailed asynchronously: wait, so it can't land in what a test counts.
+    let url = r.body["invites"][0]["invite_url"].as_str().unwrap();
+    wait_for_mail(t, &p.email, url).await;
+    let tok = token_from_email(url).unwrap();
     let a = t
         .post(
             &format!("/v1/group-invites/{tok}/accept"),

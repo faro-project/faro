@@ -1,16 +1,21 @@
 //! `DomainCategorizer::from_bytes`: a bundle file from disk or from the
 //! update channel. Must never panic, and a bundle that loads must answer
-//! lookups and write back out.
+//! lookups, write back out, and hold an index that can be read to the end.
+//!
+//! Most mutated inputs get a right checksum again (`seal`), so that what
+//! comes after it is fuzzed: anyone who writes a bundle can do the same.
 #![no_main]
 
-use faro_detect::DomainCategorizer;
-use libfuzzer_sys::fuzz_target;
+use libfuzzer_sys::{fuzz_mutator, fuzz_target, fuzzer_mutate};
 
-fuzz_target!(|data: &[u8]| {
-    if let Ok(d) = DomainCategorizer::from_bytes(data) {
-        let _ = d.categorize_url("https://a.b.example.test/path?q=1");
-        let _ = d.categorize_url("xn--bcher-kva.example");
-        let _ = d.len();
-        let _ = d.to_bytes();
+fuzz_target!(|data: &[u8]| faro_detect_fuzz::bundle(data));
+
+fuzz_mutator!(|data: &mut [u8], size: usize, max_size: usize, seed: u32| {
+    let size = fuzzer_mutate(data, size, max_size);
+    match seed % 8 {
+        0 => {}
+        4 => faro_detect_fuzz::seal(&mut data[..size], false),
+        _ => faro_detect_fuzz::seal(&mut data[..size], true),
     }
+    size
 });

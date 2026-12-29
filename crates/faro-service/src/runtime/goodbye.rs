@@ -40,7 +40,7 @@ use super::status::StatusTx;
 use crate::client::{ClientError, ClientOptions, Retired};
 use crate::config::Config;
 use crate::enroll::{self, EnrollError};
-use crate::state::{self, StateDir, StateError, StateLock};
+use crate::state::{self, StateDir, StateError};
 use faro_client::uplink::{self, Delivery, DeliveryPass};
 use faro_core::clock::{Clock, SystemClock};
 use faro_core::{EventWriter, Outbox, OutboxError, PrunePolicy, RecipientSet, WriterError};
@@ -48,12 +48,7 @@ use faro_proto::body::{EventBody, GoodbyeReason};
 use faro_proto::Urgency;
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::time::Instant;
 use url::Url;
-
-/// How often a busy state lock is retried while waiting for the service to
-/// exit.
-const LOCK_POLL: Duration = Duration::from_millis(250);
 
 /// What [`say_goodbye`] needs besides the config.
 #[derive(Clone)]
@@ -142,7 +137,13 @@ pub async fn say_goodbye(
     opts: GoodbyeOptions,
 ) -> Result<GoodbyeOutcome, GoodbyeError> {
     let dir = StateDir::open_with(&config.state_dir, opts.secret_wrap.clone())?;
-    let _lock = lock_within(&dir, opts.lock_wait).await?;
+    // `launchctl bootout` can return while the service is still finishing
+    // its shutdown upload.
+    let lock = match dir.lock_within(opts.lock_wait).await {
+        Err(StateError::Busy { path }) => return Err(GoodbyeError::ServiceRunning { path }),
+        r => r?,
+    };
+    let dir = dir.holding(lock);
     let enrollment = match dir.enrollment() {
         Ok(e) => Arc::new(e),
         Err(StateError::NotEnrolled) => return Ok(GoodbyeOutcome::NotEnrolled),
@@ -152,7 +153,7 @@ pub async fn say_goodbye(
     if outbox.manifest_checkpoint()?.is_none() {
         return Ok(GoodbyeOutcome::NotActivated);
     }
-    let outbox = OutboxHandle::new(outbox);
+    let outbox = OutboxHandle::new(outbox, dir.clone());
     let key = state::load_device_key(&dir)?;
     let clock = opts
         .clock
@@ -275,24 +276,6 @@ impl Goodbye {
         outbox.run(move |o| o.commit(&prepared)).await?;
         tracing::info!(seq, reason = ?self.reason, "goodbye written");
         Ok(seq)
-    }
-}
-
-/// Retry the state lock until `wait` has passed: `launchctl bootout` can
-/// return while the service is still finishing its shutdown upload.
-async fn lock_within(dir: &StateDir, wait: Duration) -> Result<StateLock, GoodbyeError> {
-    let deadline = Instant::now() + wait;
-    loop {
-        match dir.try_lock() {
-            Ok(l) => return Ok(l),
-            Err(StateError::Busy { path }) => {
-                if Instant::now() >= deadline {
-                    return Err(GoodbyeError::ServiceRunning { path });
-                }
-                tokio::time::sleep(LOCK_POLL).await;
-            }
-            Err(e) => return Err(e.into()),
-        }
     }
 }
 

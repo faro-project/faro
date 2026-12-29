@@ -36,6 +36,7 @@ on:
       - "crates/faro-dnsfilter/**"
       - "crates/faro-ipc/**"
       - "crates/faro-platform/**"
+      - "crates/faro-platform-linux/**"
       - "crates/faro-platform-macos/**"
       - "crates/faro-platform-windows/**"
       - "crates/faro-proto/**"
@@ -62,6 +63,7 @@ on:
       - "crates/faro-dnsfilter/**"
       - "crates/faro-ipc/**"
       - "crates/faro-platform/**"
+      - "crates/faro-platform-linux/**"
       - "crates/faro-platform-macos/**"
       - "crates/faro-platform-windows/**"
       - "crates/faro-proto/**"
@@ -125,6 +127,17 @@ jobs:
       - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           tool: cargo-ndk
+      # Only for what is built for this runner, never for the app: on a Linux
+      # host faro-service, and so faro-android's tests and its uniffi-bindgen
+      # (build-android.sh runs it), link libpipewire through
+      # faro-platform-linux, whose bindings are made at build time with
+      # libclang. ci.yml's Linux tests install the same. The libraries for
+      # Android have no such dependency.
+      - name: PipeWire's headers for the host build
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libpipewire-0.3-dev libclang-dev
       # The app's Gradle build runs crates/faro-android/build-android.sh itself
       # (task buildFaroCore), so the Rust core is built for both ABIs there. Check
       # that the crate builds for the host first, so a Rust error fails fast.

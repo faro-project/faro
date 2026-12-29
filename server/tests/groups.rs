@@ -66,7 +66,7 @@ async fn invite(t: &TestApp, by: &Person, gid: &str, emails: &[&str]) -> Resp {
         for i in r.body["invites"].as_array().unwrap() {
             let inv = i["invited"].as_str().unwrap();
             if inv.contains('@') {
-                wait_for_mail(t, inv, "/group-invite#token=").await;
+                wait_for_mail(t, inv, i["invite_url"].as_str().unwrap()).await;
             }
         }
     }

@@ -67,6 +67,7 @@ pub mod bench;
 pub mod classifier;
 pub mod context;
 pub mod dhash;
+mod domain_index;
 pub mod domain_manifest;
 pub mod domains;
 mod error;

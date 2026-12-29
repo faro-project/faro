@@ -39,6 +39,7 @@ pub(crate) fn state_err(e: StateError) -> FaroAndroidError {
         StateError::Io { .. }
         | StateError::Unsafe { .. }
         | StateError::Wrap { .. }
+        | StateError::Leftover { .. }
         | StateError::Corrupt { .. } => FaroAndroidError::Storage(m),
     }
 }

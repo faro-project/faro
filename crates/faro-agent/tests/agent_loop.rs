@@ -21,7 +21,12 @@ use faro_platform::{
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
-const WAIT: Duration = Duration::from_secs(5);
+/// Long enough for anything that should happen, on a slow machine; only a
+/// test that fails waits it out. The largest captures here take about a
+/// second of processor time in an unoptimised build (the synthetic screen
+/// draws and shrinks every display), and several tests capture at once: 5 s
+/// was too short on a busy Intel Mac runner in CI.
+const WAIT: Duration = Duration::from_secs(20);
 
 type Conn = ServiceConnection<faro_ipc::ServerStream>;
 
@@ -61,7 +66,7 @@ fn config(path: &Path) -> AgentConfig {
         initial: Duration::from_millis(20),
         max: Duration::from_millis(200),
     };
-    c.send_timeout = Duration::from_secs(5);
+    c.send_timeout = WAIT;
     c
 }
 

@@ -600,24 +600,30 @@ impl FakePortal {
     /// the name, and not the interface.
     pub fn start_without_screen_cast(bus: impl AsRef<str>) -> FakePortal {
         let portal = FakePortal::start(bus, &[]);
-        let server = portal.conn.object_server();
-        let removed = server.remove::<ScreenCast, _>(proto::OBJECT_PATH);
-        assert!(portal.rt.block_on(removed).expect("the stand-in portal"));
+        portal.screen_cast(false);
         portal
     }
 
-    /// Give the portal its screen cast, or take it away: the portal stays.
+    /// Give the portal its screen cast, or take it away: the portal stays,
+    /// and so do the sessions it has.
     pub fn screen_cast(&self, on: bool) {
         let server = self.conn.object_server();
-        let changed = if on {
+        if on {
             let state = self.state.clone();
-            self.rt
+            let added = self
+                .rt
                 .block_on(server.at(proto::OBJECT_PATH, ScreenCast { state }))
+                .expect("the portal's object");
+            assert!(added, "the portal has a screen cast already");
         } else {
-            self.rt
+            // One that isn't there is an error. What a removal returns is
+            // whether the object went too, and it stays for as long as there
+            // are sessions beneath it.
+            let _object_went = self
+                .rt
                 .block_on(server.remove::<ScreenCast, _>(proto::OBJECT_PATH))
-        };
-        assert!(changed.expect("the portal's object"), "it was so already");
+                .expect("the portal has a screen cast to take away");
+        }
     }
 
     /// Not a test's own portal, but one that its bus started

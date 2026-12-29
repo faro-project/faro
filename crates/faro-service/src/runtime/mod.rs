@@ -359,8 +359,10 @@ impl ServiceBuilder {
     pub fn build(self) -> Result<Service, ServiceError> {
         self.config.validate()?;
         let dir = StateDir::open_with(&self.config.state_dir, self.secret_wrap.clone())?;
-        // Before reading the chain head: nothing else may append to it.
+        // Before reading the chain head: nothing else may append to it. Held
+        // until the last task that has this handle, or the outbox, is gone.
         let lock = dir.try_lock()?;
+        let dir = dir.holding(lock);
         let enrollment = Arc::new(dir.enrollment()?);
         let key = state::load_device_key(&dir)?;
         let clock: Arc<dyn Clock> = self.clock.unwrap_or_else(|| Arc::new(SystemClock::new()));
@@ -395,8 +397,9 @@ impl ServiceBuilder {
                 match ClientUpdater::new(dir.clone(), root, fetch, clock.clone(), spec, installer) {
                     // Not asked here: a package database can keep it waiting.
                     Ok(u) if ask => {
-                        let dir = dir.clone();
-                        Some(u.asking(Arc::new(move || Package::this_service(dir.path()))))
+                        // Only the path: the lock isn't held for this.
+                        let path = dir.path().to_owned();
+                        Some(u.asking(Arc::new(move || Package::this_service(&path))))
                     }
                     Ok(u) => Some(u),
                     Err(e) => {
@@ -557,12 +560,12 @@ impl ServiceBuilder {
         })?;
         Ok(Service {
             config: self.config,
+            outbox: OutboxHandle::new(outbox, dir.clone()),
             dir,
             enrollment,
             key: key_for_net,
             clock,
             client,
-            outbox: OutboxHandle::new(outbox),
             source,
             detector,
             detector_config,
@@ -581,7 +584,6 @@ impl ServiceBuilder {
             update_first_check,
             model_tamper,
             artifacts,
-            lock,
             gate,
             boot,
             blocker,
@@ -684,6 +686,7 @@ struct Pokes {
 /// A built, not yet running service.
 pub struct Service {
     config: Config,
+    /// With the state lock ([`StateDir::holding`]).
     dir: StateDir,
     enrollment: Arc<Enrollment>,
     key: Arc<SigningKey>,
@@ -713,8 +716,6 @@ pub struct Service {
     model_tamper: Vec<TamperSignal>,
     /// Models and blocklists from the update channel.
     artifacts: Artifacts,
-    /// Held until `run` returns ([`StateDir::try_lock`]).
-    lock: state::StateLock,
     /// Shared by the network tasks.
     gate: IdentityGate,
     boot: Arc<dyn BootClock>,
@@ -795,7 +796,6 @@ impl Service {
             update_first_check,
             model_tamper,
             artifacts,
-            lock: _lock,
             gate,
             boot,
             blocker,

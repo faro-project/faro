@@ -5,3 +5,15 @@
 # The bundled Bible texts are made by assets/scripture/make-scripture.py from
 # pinned sources: the same bytes on every checkout, and no line-by-line diffs.
 assets/scripture/*/*.json text eol=lf -diff linguist-generated
+
+# What runs on Linux keeps LF too, from whatever checkout it is built: the
+# packages' files (the kernel looks for "bash\r" in a script with CRLF), and
+# the Linux crate, whose KWin script is compiled into the agent as it stands.
+installers/linux/** text=auto eol=lf
+crates/faro-platform-linux/** text=auto eol=lf
+# The same for what else is installed on a Linux machine: the instance's unit,
+# environment examples and container files, and Faro Ally's desktop entry and
+# Arch package.
+deploy/** text=auto eol=lf
+apps/ally/src-tauri/linux/** text=auto eol=lf
+apps/ally/linux/** text=auto eol=lf

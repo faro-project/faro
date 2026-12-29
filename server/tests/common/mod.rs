@@ -189,18 +189,31 @@ impl TestApp {
             .post("/v1/auth/magic-link", json!({ "email": email }), None)
             .await;
         assert_eq!(r.status, StatusCode::ACCEPTED, "{:?}", r.body);
-        // Sending is asynchronous; wait for a *new* message.
+        self.sign_in_token_after(before, email).await
+    }
+
+    /// The token of the newest sign-in link emailed to `email` since
+    /// `before` messages had been sent. Sending is asynchronous, and notices
+    /// that earlier requests caused go out on their own tasks: one to the
+    /// same address can land before, between or after, so only a message
+    /// that holds a sign-in link counts.
+    async fn sign_in_token_after(&self, before: usize, email: &str) -> String {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
         loop {
             let sent = self.mailer.sent();
-            if sent.len() > before {
-                if let Some(m) = sent[before..].iter().rev().find(|m| m.to == email) {
-                    return token_from_email(&m.text).expect("token in email");
-                }
+            let new = sent.get(before..).unwrap_or_default();
+            if let Some(token) = new
+                .iter()
+                .rev()
+                .filter(|m| m.to == email && m.text.contains("/auth/verify#token="))
+                .find_map(|m| token_from_email(&m.text))
+            {
+                return token;
             }
             assert!(
                 tokio::time::Instant::now() < deadline,
-                "no email for {email}"
+                "no sign-in link emailed to {email}; sent since it was asked for: {:?}",
+                new.iter().map(|m| (&m.to, &m.subject)).collect::<Vec<_>>()
             );
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
@@ -263,24 +276,7 @@ impl TestApp {
             )
             .await;
         assert_eq!(r.status, StatusCode::ACCEPTED, "{:?}", r.body);
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-        loop {
-            let sent = self.mailer.sent();
-            // Other mail to the same address (a notice) may arrive first.
-            if let Some(token) = sent[before.min(sent.len())..]
-                .iter()
-                .rev()
-                .filter(|m| m.to == email)
-                .find_map(|m| token_from_email(&m.text))
-            {
-                return (token, verifier);
-            }
-            assert!(
-                tokio::time::Instant::now() < deadline,
-                "no email for {email}"
-            );
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
+        (self.sign_in_token_after(before, email).await, verifier)
     }
 
     /// Sign in as Faro Ally does (creating the account under open
@@ -904,12 +900,23 @@ pub struct Ally {
 
 /// Poll the outbox for an email to `to` whose text contains `needle`.
 pub async fn wait_for_mail(t: &TestApp, to: &str, needle: &str) -> faro_server::mailer::Email {
+    wait_for_mail_after(t, 0, to, needle).await
+}
+
+/// [`wait_for_mail`], passing over the first `before` messages.
+async fn wait_for_mail_after(
+    t: &TestApp,
+    before: usize,
+    to: &str,
+    needle: &str,
+) -> faro_server::mailer::Email {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
     loop {
         if let Some(m) = t
             .mailer
             .sent()
             .into_iter()
+            .skip(before)
             .rev()
             .find(|m| m.to == to && m.text.contains(needle))
         {
@@ -1053,7 +1060,10 @@ impl TestApp {
     }
 
     /// Invite → sign in → make keys (unless the account has them) →
-    /// accept → approve. The ally ends up active.
+    /// accept → approve. The ally ends up active, and the notices that
+    /// accepting and approving send have arrived: they go out on their own
+    /// tasks, so a test that clears or counts the mail next would otherwise
+    /// race with them.
     pub async fn link_ally(
         &self,
         member: &UserId,
@@ -1064,12 +1074,17 @@ impl TestApp {
         let token = self.invite(member_session, email).await;
         let (id, session) = self.sign_in(email).await;
         let keys = self.keys_of(&id, &session).await;
+        let before = self.mailer.sent().len();
         let r = self.accept(&token, &session).await;
         assert_eq!(r.status, StatusCode::CREATED, "{:?}", r.body);
         let r = self
             .approve(member, member_keys, member_session, &id, &keys.public())
             .await;
         assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+        let me = self.get("/v1/me", Some(member_session)).await;
+        let member_email = me.body["user"]["email"].as_str().expect("email");
+        wait_for_mail_after(self, before, member_email, "accepted your invitation").await;
+        wait_for_mail_after(self, before, email, "approved you as their ally").await;
         Ally {
             id,
             session,
