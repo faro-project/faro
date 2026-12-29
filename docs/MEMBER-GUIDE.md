@@ -464,7 +464,7 @@ Two things are missing that a Mac and a Windows PC have, so tell everyone who us
 
 ### Which desktops
 
-Faro is made for Ubuntu 22.04 or later, Fedora (the releases the Fedora project still supports) and Arch Linux, on ordinary 64-bit (x86_64) computers.
+Faro is made for Ubuntu 22.04 or later, Fedora (the releases the Fedora project still supports) and Arch Linux, on ordinary 64-bit (x86_64) computers. On Fedora Silverblue and other systems whose own files can't be changed, it can't add its part to GNOME, so it doesn't know there which app is in front.
 
 | Desktop session | What Faro can see | What it can't |
 |---|---|---|

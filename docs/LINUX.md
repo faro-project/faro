@@ -1362,6 +1362,27 @@ Built ahead of the spikes, on the owner's word, on a Windows computer: the Linux
 
 **Not run for it:** a login through GDM, SDDM or LightDM, so also the X server's parent there; a virtual terminal; a session over the network; a unit started at a real boot; systemd before 255 (Ubuntu 22.04 has 249) and after; Fedora and Arch; SELinux and AppArmor around the service; suspend; the packages' own containers again.
 
+**What was run for the tester's kit (2026-12-29),** on the same computer: `rigs/tester-kit.sh`, which packs the kit with debug probes and runs it as `ubuntu` on Xvfb, KWin 5.27.11, GNOME Shell 46.0 with its lock screen, and sway 1.9, with a script in the place of the person. All four passed:
+
+- **On GNOME** the dialog was answered, the share came back with no question at a second start and after a lock, the extension named the app in front and was reported as turned off and as back on, and a lock that only logind's hint claimed was not believed. On KWin the pictures and the app in front, on Xvfb and sway the same and the lock hint, which counts there by itself.
+- **The results** held no window title, address, colour, token, account or computer name of those that were there to be found, and `clean` left nothing in the home.
+- **In a terminal** (`script`, on Xvfb), asked and skipped. What was typed ahead first answered the next question; now it is dropped.
+- **The call that puts a probe in an agent's scope** was made as root under systemd 255 in the sandbox, for another program: it moved. The kit makes it through `sudo`, which no rig has.
+- **Not run:** a kit to hand out (built in `ubuntu:22.04`; it needs `cargo-about` for the notices), the kit by a person, `sudo`, and every step a rig can't do: a dark screen, a suspend, an unplugged monitor, stopping the share from GNOME's sign, a browser, `again`, and `installed`.
+
+**What was run at the end (2026-12-29),** when the monitoring's last step was done, all on this one computer, with debug builds:
+
+| What | As | Result |
+|---|---|---|
+| Every leg of `linux_session.sh`, one after another, each with the service, a real instance and an ally that decrypts | the service as root, the desktops as ordinary users | All 7 passed: X11 (586 s), KWin (686 s), GNOME (543 s), the desktop that can't be captured (418 s), sway (1072 s), sway on a console (157 s), the false lock (991 s) |
+| Tests of `faro-platform-linux`, `faro-agent` and `faro-service` | `nobody` | 1058 passed, 1 failed, 23 ignored (they need a rig) |
+| Tests of `faro-ipc`, `faro-proto` and `faro-core`; `log_privacy` | root | 488 and 5 passed |
+| Tests of `faro-server` | root | 573 passed |
+| The web app: lint, types, tests, build | root | No error, 509 tests passed |
+| clippy with warnings as errors on the six client crates; `cargo fmt --check` | root | Clean |
+
+**The one failure** is `a_screen_cast_missing_now_and_then_is_not_an_unsupported_desktop` in `portal_fake`: the stand-in portal's own code trips over a newer zbus, not Faro's. Its repair is on another branch and isn't in this one yet. Not run in this pass: `systemd.sh`, `check-packages.sh`, a build with ONNX Runtime and CI on GitHub.
+
 ---
 
 ## 20. Considered and left out
