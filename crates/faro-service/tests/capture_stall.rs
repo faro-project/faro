@@ -1899,13 +1899,16 @@ async fn failing_captures_of_two_sessions_are_back_on_once() {
     let broken = "capture failed: broken";
     *s.fails.lock().unwrap() = Some(broken.to_owned());
     s.fail(5, broken).await;
+    // The minute in which a repeat is left out begins when the report is
+    // committed, which can be a while after its failures were counted.
+    s.dev.wait("told", |st| st.tamper_events == 1).await;
     s.says(hyprland(), true, "alex");
     settle().await;
     advance(&s.dev, 61_000, |_| false).await;
     s.log_out(ALEX, "alex").await;
     s.log_in("uid:501#2", "alex").await;
     s.fail(5, broken).await;
-    s.dev.wait("told", |st| st.tamper_events == 2).await;
+    s.dev.wait("told again", |st| st.tamper_events == 2).await;
     advance(&s.dev, 61_000, |_| false).await;
     let failed = off_and_on(&s.w, &s.dev).await;
     assert_eq!(failed.len(), 2, "{failed:?}");
