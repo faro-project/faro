@@ -1,97 +1,94 @@
 #!/bin/bash
-# Check the Linux packages build-packages.sh made (LINUX.md §13.3, §17):
-# install each in a clean container of its distribution, check the layout,
-# the modes and the programs, then remove it and check what is left.
+# Check the Linux packages build-packages.sh made (LINUX.md §13.3, §17): in a
+# clean container of each distribution, with that distribution's own package
+# manager, install them, look at every file, let the service put the GNOME
+# extension in place, install them again, have a removal refused, remove them
+# and purge them.
 #
-#   installers/linux/check-packages.sh [DIR]     (default target/linux-packages)
+#   installers/linux/check-packages.sh [--no-onnx] [--no-deps] [DIR] [IMAGE...]
 #
-# Needs docker (or podman as `docker`). The containers run no systemd, so
-# the package scripts skip starting the service; the removal runs with
-# FARO_UNINSTALL_FORCE=1, since a container has no enrolled instance to
-# say goodbye to. What needs a running systemd and a desktop (the unit
-# starting agents, polkit, the update install through systemd-run) is
-# checked by hand on real desktops (LINUX.md §18).
+#   DIR        where the packages are (default target/linux-packages)
+#   IMAGE...   only these distributions, e.g. ubuntu:22.04
+#   --no-onnx  the packages were built without the image model
+#   --no-deps  don't fetch the packages Faro depends on, for a computer that
+#              can't reach the distribution's servers: the agent then can't
+#              run, and what it links and PipeWire's modules aren't checked
+#
+# Needs docker (or podman as `docker`). FARO_CHECK_DOCKER_ARGS holds more
+# arguments for `docker run`, such as a proxy's.
+#
+# The containers run no systemd. First the package scripts see none, and
+# start nothing; then a stand-in for systemctl writes down what they ask of
+# it, and a stand-in for faro-service what is asked of the service. What needs
+# a running systemd and a desktop (the unit starting agents, polkit, the
+# update install through systemd-run) is checked by hand on real desktops
+# (LINUX.md §18), and by crates/faro-service/tests/linux_session.sh. The
+# scripts' decisions one by one: test-uninstall.sh.
+#
+# At the end lintian, rpmlint and namcap look at the packages. What they say
+# is printed and fails nothing.
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
 repo="$(cd "$here/../.." && pwd)"
-dir="$(cd "${1:-$repo/target/linux-packages}" && pwd)"
 die() { echo "check-packages.sh: $*" >&2; exit 1; }
+onnx=1
+deps=1
+dir=""
+only=()
+for arg in "$@"; do
+    case "$arg" in
+        --no-onnx) onnx=0 ;;
+        --no-deps) deps=0 ;;
+        -h|--help) sed -n '2,/^set -euo/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 0 ;;
+        -*) die "unknown argument: $arg" ;;
+        *:*) only+=("$arg") ;;
+        *) dir="$arg" ;;
+    esac
+done
+dir="$(cd "${dir:-$repo/target/linux-packages}" && pwd)"
 command -v docker >/dev/null || die "needs docker"
+read -r -a docker_args <<< "${FARO_CHECK_DOCKER_ARGS:-}"
 
 version="$(sed -n 's/^version = "\(.*\)"/\1/p' "$repo/Cargo.toml" | head -n1)"
 (cd "$dir" && sha256sum -c --quiet SHA256SUMS) || die "SHA256SUMS doesn't match"
 
-checks="$(mktemp -d)"
-trap 'rm -rf "$checks"' EXIT
-# The checks run inside each container after the install. $1 is the
-# version faro-service must report.
-cat > "$checks/installed.sh" <<'EOF'
-set -eu
-want="$1"
-fail() { echo "FAIL: $*" >&2; exit 1; }
-for p in /usr/lib/faro/faro-service /usr/lib/faro/faro-agent /usr/lib/faro/faro-uninstall; do
-    [ -f "$p" ] || fail "$p missing"
-    [ "$(stat -c '%U %a' "$p")" = "root 755" ] || fail "$p is $(stat -c '%U %a' "$p")"
-done
-[ "$(readlink /usr/bin/faro-service)" = /usr/lib/faro/faro-service ] || fail "/usr/bin/faro-service is not the link"
-for f in /usr/lib/systemd/system/faro-service.service \
-         /usr/share/polkit-1/actions/org.faro-project.policy \
-         /usr/share/applications/org.faro-project.Faro.desktop \
-         /usr/share/faro/models/opennsfw/manifest.json \
-         /usr/share/faro/domains/domains.manifest.json \
-         /usr/share/faro/pipewire/client.conf \
-         /usr/share/faro/notices/third-party.txt \
-         /etc/faro/service.toml; do
-    [ -f "$f" ] || fail "$f missing"
-    [ "$(stat -c '%U' "$f")" = root ] || fail "$f is not root's"
-done
-if find /usr/lib/faro /usr/share/faro -perm /022 | grep -q .; then
-    fail "files others can write: $(find /usr/lib/faro /usr/share/faro -perm /022)"
-fi
-got="$(/usr/lib/faro/faro-service --version | awk '{print $2}')"
-[ "$got" = "$want" ] || fail "faro-service reports $got, want $want"
-/usr/lib/faro/faro-agent --version >/dev/null || fail "faro-agent doesn't run"
-/usr/lib/faro/faro-service model-check --runs 1 >/dev/null || fail "the packaged model doesn't load"
-/usr/lib/faro/faro-service domains-check >/dev/null || fail "the packaged domain list doesn't load"
-echo "installed: ok"
-EOF
-cat > "$checks/removed.sh" <<'EOF'
-set -eu
-fail() { echo "FAIL: $*" >&2; exit 1; }
-for p in /usr/lib/faro /usr/bin/faro-service /usr/lib/systemd/system/faro-service.service \
-         /usr/share/polkit-1/actions/org.faro-project.policy \
-         /usr/share/applications/org.faro-project.Faro.desktop; do
-    [ ! -e "$p" ] || fail "$p is still there after the removal"
-done
-echo "removed: ok"
-EOF
-
-run() {
-    local image="$1" install="$2" remove="$3"
-    echo "==> $image"
-    docker run --rm -v "$dir:/pkgs:ro" -v "$checks:/checks:ro" -e FARO_UNINSTALL_FORCE=1 \
-        "$image" bash -c "set -eu; $install; sh /checks/installed.sh '$version'; $remove; sh /checks/removed.sh"
-}
-
 deb="$(cd "$dir" && ls faro_*_amd64.deb)"
 rpm="$(cd "$dir" && ls faro-*.x86_64.rpm)"
 pac="$(cd "$dir" && ls faro-*-x86_64.pkg.tar.zst)"
+ran=0
+wanted() { (( ! ${#only[@]} )) || [[ " ${only[*]} " == *" $1 "* ]]; }
+in_container() { # IMAGE COMMAND...
+    docker run --rm -v "$dir:/pkgs:ro" -v "$here/check-inside.sh:/check-inside.sh:ro" \
+        ${docker_args[@]+"${docker_args[@]}"} "$@"
+}
+run() { # IMAGE FORMAT PACKAGE
+    wanted "$1" || return 0
+    echo "==> $1"
+    in_container "$1" bash /check-inside.sh "$2" "/pkgs/$3" "$version" "$onnx" "$deps"
+    ran=$((ran + 1))
+}
 
-for image in ubuntu:22.04 ubuntu:24.04 debian:12; do
-    run "$image" \
-        "apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq /pkgs/$deb >/dev/null" \
-        "apt-get purge -y -qq faro >/dev/null && [ ! -e /var/lib/faro ] && [ ! -e /etc/faro ]"
+for image in ubuntu:22.04 ubuntu:24.04 ubuntu:26.04 debian:12; do
+    run "$image" deb "$deb"
 done
 # The Fedora releases the Fedora project supports (as of December 2026;
 # move these on when a release reaches its end of life).
 for image in fedora:44 fedora:45; do
-    run "$image" \
-        "dnf install -y -q /pkgs/$rpm >/dev/null" \
-        "dnf remove -y -q faro >/dev/null && [ ! -e /etc/faro ]"
+    run "$image" rpm "$rpm"
 done
-run archlinux:latest \
-    "pacman -Sy --noconfirm --needed >/dev/null && pacman -U --noconfirm /pkgs/$pac >/dev/null" \
-    "pacman -R --noconfirm faro >/dev/null && [ ! -e /etc/faro ]"
+run archlinux:latest pacman "$pac"
+(( ran )) || die "none of these images is in the list: ${only[*]}"
 
-echo "==> all packages install and remove cleanly"
+look() { # TOOL IMAGE COMMAND
+    wanted "$2" || return 0
+    echo "==> $1, for information"
+    in_container "$2" bash -c "$3" 2>&1 | sed 's/^/    /' || echo "    ($1 found something, or couldn't be run)"
+}
+if (( deps )); then
+    look lintian ubuntu:26.04 "apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends lintian > /dev/null 2>&1 && lintian /pkgs/$deb"
+    look rpmlint fedora:45 "dnf install -y -q rpmlint > /dev/null 2>&1 && rpmlint /pkgs/$rpm"
+    look namcap archlinux:latest "pacman -Syu --noconfirm namcap > /dev/null 2>&1 && namcap /pkgs/$pac"
+fi
+
+echo "==> $ran distributions: the packages install, install again and are removed cleanly"
