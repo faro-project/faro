@@ -39,8 +39,10 @@
 # key's 32-byte seed as 64 hex digits. Its public key is compiled into
 # faro-service (FARO_LINUX_PACKAGE_KEY), which refuses update packages the
 # key didn't sign. --dry-run makes a throwaway key instead (and says so),
-# so the whole path can be exercised without the real one; never publish
-# its packages. --dev builds faro-service with the `dev` feature (agents
+# so the whole path can be exercised without the real one; never release its
+# packages. A dry run of the release workflow builds these, with the model,
+# for the draft that testers get (DEVELOPMENT.md "Development builds for
+# testers"). --dev builds faro-service with the `dev` feature (agents
 # accepted by uid alone, no package key needed) and a throwaway key.
 #
 # Only with --dev or --dry-run:
@@ -122,7 +124,7 @@ if [[ -n "${FARO_LINUX_PACKAGE_KEY_FILE:-}" ]] && (( ! dry )); then
 elif (( dev || dry )); then
     key_file="$work/throwaway-package-key.hex"
     (umask 077; od -An -N32 -tx1 /dev/urandom | tr -d ' \n' > "$key_file")
-    echo "==> a THROWAWAY Linux package key: never publish these packages"
+    echo "==> a THROWAWAY Linux package key: never release these packages"
 else
     die "a release needs FARO_LINUX_PACKAGE_KEY_FILE (or use --dry-run or --dev)"
 fi
@@ -281,5 +283,5 @@ for format in deb rpm archlinux; do
 done
 (cd "$out" && sha256sum -- *.deb *.rpm *.pkg.tar.zst *.signed > SHA256SUMS)
 echo "==> $out"
-(( ! dev && ! dry )) || echo "    (signed with a THROWAWAY key: never publish them)"
+(( ! dev && ! dry )) || echo "    (signed with a THROWAWAY key: never release them)"
 (( onnx )) || echo "    (without the image model: check them with check-packages.sh --no-onnx)"

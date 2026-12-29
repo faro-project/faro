@@ -53,9 +53,16 @@ read -r -a docker_args <<< "${FARO_CHECK_DOCKER_ARGS:-}"
 version="$(sed -n 's/^version = "\(.*\)"/\1/p' "$repo/Cargo.toml" | head -n1)"
 (cd "$dir" && sha256sum -c --quiet SHA256SUMS) || die "SHA256SUMS doesn't match"
 
-deb="$(cd "$dir" && ls faro_*_amd64.deb)"
-rpm="$(cd "$dir" && ls faro-*.x86_64.rpm)"
-pac="$(cd "$dir" && ls faro-*-x86_64.pkg.tar.zst)"
+# By their format: the release workflow gives them other names than
+# build-packages.sh.
+one() { # EXTENSION
+    local files=("$dir"/[Ff]aro*."$1")
+    [[ ${#files[@]} == 1 && -f "${files[0]}" ]] || die "$dir must hold one .$1"
+    basename "${files[0]}"
+}
+deb="$(one deb)"
+rpm="$(one rpm)"
+pac="$(one pkg.tar.zst)"
 ran=0
 wanted() { (( ! ${#only[@]} )) || [[ " ${only[*]} " == *" $1 "* ]]; }
 in_container() { # IMAGE COMMAND...
