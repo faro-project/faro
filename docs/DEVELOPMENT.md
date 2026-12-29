@@ -1243,7 +1243,7 @@ The app's Gradle build runs `crates/faro-android/build-android.sh <out-dir>`, wh
 
 `apps/android` is the Kotlin shell around [the Android core](#the-android-core): the accessibility service that takes screenshots and reads the foreground app, the foreground service that runs the core, the device-admin receiver that makes removal never silent, enrollment and setup screens, and the status and notice screens. `apps/android/README.md` describes each class and the phone setup. What is built and what has been tried on a real phone is [ANDROID.md](ANDROID.md)'s status, which is the one place that says so; this page only says how to build it.
 
-You need JDK 17, the Android SDK (`platforms;android-35`, build tools 35.0.0, `ANDROID_HOME`), the NDK `30.0.16248370`, `cargo-ndk`, and the Rust targets `aarch64-linux-android` and `x86_64-linux-android`. Gradle comes from the committed wrapper. The image model is built on macOS only, so give Gradle the directory `crates/faro-detect/models/opennsfw/build.sh` writes, or the app has no model and rates from context signals:
+You need JDK 17, the Android SDK (`platforms;android-35`, build tools 35.0.0, `ANDROID_HOME`), the NDK `30.0.16248370`, `cargo-ndk`, and the Rust targets `aarch64-linux-android` and `x86_64-linux-android`; on a Linux host also PipeWire's headers, as [The Android core](#the-android-core) says. Gradle comes from the committed wrapper. The image model is built on macOS only, so give Gradle the directory `crates/faro-detect/models/opennsfw/build.sh` writes, or the app has no model and rates from context signals:
 
 ```sh
 cd apps/android
