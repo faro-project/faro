@@ -531,7 +531,7 @@ The table under [Checking that Faro is working](#checking-that-faro-is-working) 
 sudo /usr/lib/faro/faro-uninstall
 ```
 
-It tells your allies first (they see **Faro stopped on a computer**), then removes Faro. If your instance can't be reached, nothing is removed, unless you add `--force`: your allies then see only that the computer stopped checking in. Removing the package with `apt` or `dnf` does the same and is refused in the same case. On Arch, `pacman -R` can't be refused, and goes ahead without telling them. On Ubuntu, `sudo apt purge faro` afterwards also removes Faro's settings.
+It tells your allies first (they see **Faro stopped on a computer**), then removes Faro. If your instance can't be reached, nothing is removed, unless you add `--force`: your allies then see only that the computer stopped checking in. Removing the package with `apt` or `dnf` does the same and is refused in the same case. On Arch, `pacman -R` tells them first too, but it can't be stopped: when they can't be told, Faro is removed all the same, and they see only that the computer stopped checking in. On Ubuntu, `sudo apt purge faro` afterwards also removes Faro's settings.
 
 ---
 
