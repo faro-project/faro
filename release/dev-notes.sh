@@ -32,9 +32,15 @@ names() {
 }
 
 docs="$repo_url/blob/$commit/docs"
+deb="$(names 'Faro-*-dev-amd64.deb')"
+rpm="$(names 'Faro-*-dev-x86_64.rpm')"
+arch="$(names 'Faro-*-dev-x86_64.pkg.tar.zst')"
 
 echo "> [!WARNING]"
-echo "> **Development builds, for testers. Not a release.** Nothing here is signed by the Faro project, and nothing here updates itself. On a Mac or a Windows PC, a development build's monitoring can be got around: its service accepts any program as the agent. The Linux packages check that, but nobody has used them yet. Install one only if you agreed to test Faro and an instance has invited you, and read [If you were given a test build]($docs/BETA.md#if-you-were-given-a-test-build) first."
+# Only where the draft has them; how far they were tried is said beside them.
+linux_too=""
+[[ -z "$deb$rpm$arch" ]] || linux_too=" The Linux packages do check which program it is; how far they have been tried is said below."
+echo "> **Development builds, for testers. Not a release.** Nothing here is signed by the Faro project, and nothing here updates itself. On a Mac or a Windows PC, a development build's monitoring can be got around: its service accepts any program as the agent.$linux_too Install one only if you agreed to test Faro and an instance has invited you, and read [If you were given a test build]($docs/BETA.md#if-you-were-given-a-test-build) first."
 echo
 echo "## Faro $version, development builds"
 echo
@@ -56,9 +62,6 @@ ally="$(names 'Faro-Ally-*')"
 if [[ -n "$ally" ]]; then
     echo "- **Faro Ally** (the Mac and Windows ones are unsigned, so macOS and Windows will warn before opening them, and the Android one is signed with a throwaway key): $ally. The Mac build is for Apple Silicon only. The Android build is for Android 7 or later, on arm64 phones and x86_64 emulators. No update check."
 fi
-deb="$(names 'Faro-*-dev-amd64.deb')"
-rpm="$(names 'Faro-*-dev-x86_64.rpm')"
-arch="$(names 'Faro-*-dev-x86_64.pkg.tar.zst')"
 if [[ -n "$deb$rpm$arch" ]]; then
     echo "- **Linux** (64-bit x86_64), monitoring only: no website blocking, no icon and no notice at sign-in. **It has never run on a desktop that a person uses:** you would be the first. Read [A Linux test build]($docs/BETA.md#a-linux-test-build) before you install it, and [On Linux]($docs/MEMBER-GUIDE.md#on-linux) for enrolling and the rest."
     if [[ "$linux_check" == success ]]; then
