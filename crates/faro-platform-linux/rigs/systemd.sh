@@ -65,10 +65,12 @@ UNIT
     cat > /etc/systemd/system/faro-rig-command.service <<UNIT
 [Unit]
 After=systemd-logind.service systemd-user-sessions.service dbus.socket
+# However it ends, and also when it has removed \$R, where its output goes.
+SuccessAction=exit
+FailureAction=exit
 [Service]
 Type=oneshot
 ExecStart=/run/faro-rig-command
-ExecStopPost=/usr/bin/systemctl --no-block exit
 TimeoutStartSec=${RIG_LIMIT:-30min}
 StandardOutput=append:$R/log/command.log
 StandardError=inherit
