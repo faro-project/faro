@@ -2,6 +2,7 @@
 # (ARCHITECTURE.md §9, docs/DEVELOPMENT.md "Fuzzing").
 #
 # Requires a nightly toolchain and cargo-fuzz:
+#   cargo run --example seed_corpus      # writes corpus/<target>/seed-*
 #   cargo +nightly fuzz run domains_bundle
 # The empty [workspace] table keeps this crate out of the main workspace so
 # stable `cargo build`/`cargo test` never try to build it.
@@ -20,6 +21,12 @@ cargo-fuzz = true
 [dependencies]
 libfuzzer-sys = "0.4"
 faro-detect = { path = ".." }
+# To walk the index of a bundle that loads.
+fst = "0.4"
+
+[[example]]
+name = "seed_corpus"
+path = "examples/seed_corpus.rs"
 
 [[bin]]
 name = "domains_bundle"
