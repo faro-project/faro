@@ -462,7 +462,11 @@ impl DomainCategorizer {
     ///
     /// The bundle's signature is checked by the update channel before this
     /// runs; this still validates structure and the fst checksum so a
-    /// truncated or corrupted file is rejected instead of misbehaving.
+    /// truncated or corrupted file is rejected instead of misbehaving. The
+    /// checksum alone can't do that: anyone can write a right one over a
+    /// malformed index, and a lookup in that would panic. So the whole
+    /// index is checked, node by node (`domain_index`), and one with more
+    /// than 2^24 domains is refused.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, DetectError> {
         let err = |m: &str| DetectError::DomainBundle(m.to_owned());
         let mut r = Reader(bytes);
@@ -492,6 +496,8 @@ impl DomainCategorizer {
         if !r.0.is_empty() {
             return Err(err("trailing bytes"));
         }
+        // Before the fst crate sees the bytes: it trusts them.
+        crate::domain_index::check(fst_bytes).map_err(err)?;
         let map = fst::Map::new(SharedBytes(Arc::new(fst_bytes.to_vec())))
             .map_err(|e| DetectError::DomainBundle(e.to_string()))?;
         map.as_fst()
@@ -657,6 +663,59 @@ this line has spaces
             b[i] ^= 0x5a;
             assert!(DomainCategorizer::from_bytes(&b).is_err(), "byte {i}");
         }
+    }
+
+    /// What the nightly fuzz target finds: bundles with a right checksum whose
+    /// index says its root is past the end. They loaded, and the first
+    /// lookup panicked.
+    #[test]
+    fn bundles_the_fuzzer_found_are_refused() {
+        for bundle in [
+            // A root at 84 in an index of 38 bytes.
+            "4641524f444f4d0100002600000000000000030000000000000000fa00000ac7\
+             0000000000000000000000005400000000000000ac365a7b",
+            // One close to 2^64.
+            "4641524f444f4d0100004c000000000000000300000000000000bbb04d004b00\
+             00bba94d010000ffffffff1ffffff5ffffff00008000004727524f444f4d015e\
+             0100ff00fc004b0000bba94d010000ffffffff1ffffff5fffffffbfffb7e",
+        ] {
+            let bundle = hex::decode(bundle).unwrap();
+            // The checksum is right, so nothing but the structure is wrong.
+            let index = &bundle[18..];
+            let map = fst::Map::new(index).unwrap();
+            assert!(map.as_fst().verify().is_ok());
+            assert!(matches!(
+                DomainCategorizer::from_bytes(&bundle),
+                Err(DetectError::DomainBundle(_))
+            ));
+        }
+    }
+
+    /// Every byte of the index changed, with a checksum that is right again:
+    /// the bundle is refused, or it answers and writes back out.
+    #[test]
+    fn a_right_checksum_does_not_make_an_index_right() {
+        let d = sample();
+        let good = d.to_bytes();
+        let start = good.len() - d.map.as_fst().as_bytes().len();
+        let mut refused = 0;
+        for i in start..good.len() - 4 {
+            for x in [0x01, 0x5a, 0x80, 0xff] {
+                let mut b = good.clone();
+                b[i] ^= x;
+                crate::domain_index::seal(&mut b[start..]);
+                match DomainCategorizer::from_bytes(&b) {
+                    Ok(d) => {
+                        for host in ["a.b.example.com", "x.casino.test", "xxx", "a.test"] {
+                            let _ = d.categorize_url(host);
+                        }
+                        assert_eq!(d.to_bytes(), b);
+                    }
+                    Err(_) => refused += 1,
+                }
+            }
+        }
+        assert!(refused > 100, "{refused}");
     }
 
     #[test]
