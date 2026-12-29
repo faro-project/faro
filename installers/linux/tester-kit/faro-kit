@@ -532,10 +532,15 @@ refusals() {
     ! complained || known=
     # Whose a refusal is:
     # - Faro's, if it names Faro or comes from one of its processes. Their
-    #   threads have names of their own ("tokio-rt-worker").
+    #   threads have names of their own ("tokio-rt-worker"). A name with a space
+    #   is written in hex: the memory an agent shares for a capture is
+    #   "/memfd:faro-capture (deleted)".
     # - somebody else's, if its process still runs, was there before the refusal
     #   and isn't in one of Faro's control groups; or if its type is none that
-    #   Faro's processes have or the service had, and those are all known.
+    #   Faro's processes have or the service had, and those are all known. A
+    #   process that runs with another type than the refusal gives clears
+    #   nothing: the kernel weighs a socket by the socket's own type, and names
+    #   whatever process was running at that moment.
     # - else it can't be told: the process is gone.
     # The kernel also names what was refused: another process (opid=), or
     # something of a process, which has that process's type: its entry in /proc,
@@ -551,6 +556,17 @@ refusals() {
         function part(pattern) { return match($0, pattern) ? " " substr($0, RSTART, RLENGTH) : "" }
         function value(name,  v) { v = part(" " name "=[^ ]*"); sub(/^[^=]*=/, "", v); return v }
         function type(context,  p) { split(context, p, ":"); return p[3] }
+        # Whether a line names Faro, in words or in hex ("faro" with either case
+        # of each letter). The numbers a system call was given are hex too.
+        function names_faro(  i, word) {
+            if (tolower($0) ~ /faro/) return 1
+            for (i = 1; i <= NF; i++) {
+                if (/type=SYSCALL / && $i ~ /^a[0-3]=/) continue
+                word = toupper($i)
+                if (sub(/.*=/, "", word) && word ~ /^([0-9A-F][0-9A-F])*[46]6[46]1[57]2[46]F/) return 1
+            }
+            return 0
+        }
         function whose_pid(pid) {
             if (pid !~ /^[0-9]+$/) return "unknown"
             if (pid in faro) return "ours"
@@ -562,7 +578,14 @@ refusals() {
             return service && agent && before && known && t != "" && !(t in types) ? "other" : "unknown"
         }
         function whose_end(pid, context,  w) {
-            return (w = whose_pid(pid)) != "unknown" || pid in was ? w : whose_type(context)
+            w = whose_pid(pid)
+            if (w == "other" && type(context) == label[pid]) return w
+            return w == "ours" || pid in was ? w : whose_type(context)
+        }
+        # Of what goes over the network the process says nothing, unless it is of
+        # Faro and the type is too.
+        function whose_packet(pid, context) {
+            return whose_pid(pid) == "ours" && type(context) in types ? "ours" : whose_type(context)
         }
         # The same for the kernel, which also gives the name of the thread. Many
         # programs have threads of this name, and systemd gives a service it is
@@ -576,7 +599,7 @@ refusals() {
             context = value("tcontext"); class = value("tclass"); name = value("name")
             if (/ opid=/) return whose_task(value("opid"), context, value("ocomm"))
             if (class ~ /^cap/ || class == "process" && /[{]( (exec(mem|stack|heap)|set(exec|fscreate|current|keycreate|sockcreate)|fork))+ [}]/) return "other"
-            if (value("dev") == "\"proc\"" && class == "dir" && gsub(/^"|"$/, "", name) == 2 && whose_pid(name) == "other") return "other"
+            if (value("dev") == "\"proc\"" && class == "dir" && gsub(/^"|"$/, "", name) == 2 && whose_end(name, context) == "other") return "other"
             # A file on a disk has a type of its own, and this role.
             if (context ~ /^[^:]*:object_r:/ && !(type(context) in types)) return "other"
             return whose_type(context)
@@ -595,7 +618,7 @@ refusals() {
             if ($4 ~ /\/faro-/ || ($5 ~ /^faro-/ && $5 != "faro-kit")) {
                 faro[$1]; types[type($3)]
                 if (type($3) != "") { if ($5 ~ /^faro-service/) service = 1; if ($5 ~ /^faro-agent/) agent = 1 }
-            } else other[$1] = now - $2 + 1
+            } else { other[$1] = now - $2 + 1; label[$1] = type($3) }
             next
         }
         input == "history" {
@@ -612,7 +635,7 @@ refusals() {
             }
         }
         /^----/ { flush() }
-        tolower($0) ~ /faro/ { ours = 1 }
+        names_faro() { ours = 1 }
         # Of a signal, what it was for may be in a record beside the refusal.
         /^(node=[^ ]+ )?type=OBJ_PID / && whose_pid(value("opid")) == "ours" { ours = 1 }
         # A log that several computers write to has node=NAME in front.
@@ -621,7 +644,8 @@ refusals() {
             comm = value("comm"); from = value("scontext")
             if (!/avc: +denied +[{]/) w = "unknown"
             else if (/type=AVC /)
-                w = worse(whose_task(value("pid"), from, comm), whose_target())
+                w = worse(value("tclass") ~ /^(packet|peer|netif|node|association)$/ ? \
+                    whose_packet(value("pid"), from) : whose_task(value("pid"), from, comm), whose_target())
             else if (/ spid=[0-9]/) {
                 w = whose_end(value("spid"), from)
                 w = worse(w, / tpid=[0-9]/ ? whose_end(value("tpid"), value("tcontext")) : whose_type(value("tcontext")))

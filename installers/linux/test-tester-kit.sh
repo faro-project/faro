@@ -12,8 +12,8 @@
 # how they fail or complain, was taken from ausearch 3.1.2 and systemd 255. The
 # refusals decided outside the kernel are worded as in the sources of systemd
 # 255, dbus-daemon 1.14 and dbus-broker 35 to 37 (37 puts "selinux/avc: " in
-# front where it can't write to the audit log): no computer here has SELinux to
-# make a real one.
+# front where it can't write to the audit log), and the hex in the kernel's as in
+# that of Linux 6.8: no computer here has SELinux to make a real one.
 #
 # Works as an ordinary user where such a user may make namespaces. Ubuntu
 # 24.04 forbids it, so there it needs root.
@@ -234,6 +234,37 @@ stub ausearch <<< "cat '$work/event'"
 kit "the process is in a record beside the refusal" installed
 says "NOT AS EXPECTED: refused, how often and what: 1 { signal } comm=\"systemd-logind\" scontext=$LOGIND tcontext=$SERVICE_TYPE tclass=process"
 silent '^OK|^COULD NOT LOOK'
+# The kernel writes a name with a space in hex, and a command line too.
+hex() { od -An -v -tx1 | tr -d ' \n' | tr a-f A-F; }
+XORG=system_u:system_r:xserver_t:s0
+{ service_runs; agent_runs; others_run; echo "79 9000 $XORG 0::/user.slice/user-1000.slice/session-1.scope Xorg"; } | running
+MEMORY="to user_u:object_r:user_tmpfs_t:s0 tclass=file"
+for name in "/memfd:faro-capture (deleted)" "/memfd:faro-picture (deleted)" "/opt/FARO files/x"; do
+    refusal 79 Xorg "read write" $XORG "path=$(printf %s "$name" | hex) dev=\"tmpfs\" ino=9 $MEMORY" | ERR="" ausearch 0
+    kit "in hex: $name" installed
+    says "NOT AS EXPECTED: refused, how often and what: 1 { read write } comm=\"Xorg\" scontext=$XORG tcontext=${MEMORY#to }"
+    silent '^OK|^COULD NOT LOOK|memfd|2F6D'
+done
+refusal 79 Xorg read $XORG "path=$(printf '/opt/Faro files/x' | hex | tr A-F a-f) dev=\"tmpfs\" ino=9 $MEMORY" | ERR="" ausearch 0
+kit "in hex, in small letters" installed
+says "NOT AS EXPECTED: refused, how often and what: 1 { read } comm=\"Xorg\" scontext=$XORG tcontext=${MEMORY#to }"
+stub ausearch <<< "cat '$work/event'"
+for record in "PROCTITLE msg=audit($WHEN.100:11): proctitle=$(printf '/usr/lib/faro/faro-agent\0run' | hex)" \
+    "EXECVE msg=audit($WHEN.100:11): argc=2 a0=\"exe\" a1=$(printf '/etc/faro/a b' | hex)"; do
+    { refusal 999999 exe read $HTTPD; echo "type=$record"; } > "$work/event"
+    kit "a command line in hex: ${record%% *}" installed
+    says "NOT AS EXPECTED: refused, how often and what: 1 { read } comm=\"exe\" ${FORM/$SERVICE_TYPE/$HTTPD}"
+    silent '^OK|^COULD NOT LOOK'
+done
+# Other names in hex, the same digits half a letter off, and a system call's
+# numbers don't name it.
+{ refusal 79 Xorg read $XORG "path=$(printf '/memfd:far o (deleted)' | hex) dev=\"tmpfs\" ino=9 $MEMORY"
+  refusal 79 Xorg read $XORG "path=2F06661726F020 dev=\"tmpfs\" ino=9 $MEMORY"
+  echo "type=SYSCALL msg=audit($WHEN.100:11): arch=c000003e syscall=0 a0=6661726f a1=7f6661726f00 a2=0 a3=0 items=0 pid=79"; } > "$work/event"
+kit "in hex, but not Faro" installed
+says "$CLEAN"
+silent '^NOT AS EXPECTED|^COULD NOT LOOK|Xorg'
+{ service_runs; agent_runs; others_run; } | running
 
 # ---- could not look ---------------------------------------------------------
 # The process is gone, and nothing else says whose it was.
@@ -288,6 +319,26 @@ to_faro "a runtime's thread that is gone" 'ocomm="tokio-rt-worker" ' 78 systemd-
 user_refusal "$(by_daemon 78 "" | sed "s/ tpid=//; s/tcontext=[^ ]*/tcontext=$SERVICE_TYPE/")" | ERR="" ausearch 0
 kit "the bus names one end, and the other is of Faro's type" installed
 unsure "1 { send_msg } scontext=$SERVICE_TYPE tcontext=$SERVICE_TYPE tclass=dbus"
+# The process still runs and isn't Faro's, but the type isn't its own: the kernel
+# weighs a packet by the type of its socket, in whatever process was running.
+PACKET="saddr=192.0.2.1 src=443 netif=eth0 to system_u:object_r:made_up_packet_t:s0 tclass=packet"
+to_faro "a socket of Faro's type, in another program" "" 78 systemd-logind recv $SERVICE_TYPE "$PACKET"
+to_faro "a socket of the agent's type, in another program" "" 78 systemd-logind recv $AGENT_TYPE "$PACKET"
+to_faro "a socket of Faro's type, in a program of the same type" "" 77 httpd recv $SERVICE_TYPE "$PACKET"
+to_faro "a port, by the type of the socket" "" 78 systemd-logind name_bind $SERVICE_TYPE "src=80 to system_u:object_r:http_port_t:s0 tclass=tcp_socket"
+to_faro "a number in /proc with another type than its process" "" 78 systemd-logind search $LOGIND "name=\"77\" dev=\"proc\" ino=9 to $AGENT_TYPE tclass=dir"
+user_refusal "$(by_daemon 78 78)" | ERR="" ausearch 0
+kit "the bus gives a process another type than it has" installed
+unsure "1 { send_msg } $BUS"
+refusal 4242 tokio-rt-worker recv $SERVICE_TYPE "$PACKET" | ERR="" ausearch 0
+kit "a socket of Faro's type, in Faro" installed
+says "NOT AS EXPECTED: refused, how often and what: 1 { recv } comm=\"tokio-rt-worker\" scontext=$SERVICE_TYPE tcontext=${PACKET##*to }"
+silent '^OK|^COULD NOT LOOK'
+{ refusal 78 systemd-logind recv $HTTPD "$PACKET"; refusal 4242 tokio-rt-worker recv $HTTPD "$PACKET"
+  refusal 78 systemd-logind read $HTTPD; } | ERR="" ausearch 0
+kit "a type that is neither the process's nor Faro's" installed
+says "$CLEAN"
+silent '^NOT AS EXPECTED|^COULD NOT LOOK|logind|tokio'
 # But not when the record shows that it is another program's.
 { refusal 79 polkitd search $POLKIT "name=\"77\" dev=\"proc\" ino=9 to $SERVICE_TYPE tclass=dir"
   refusal 78 systemd-logind signal $LOGIND "opid=77 ocomm=\"httpd\" to $SERVICE_TYPE tclass=process"
