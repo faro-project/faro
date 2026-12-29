@@ -317,6 +317,10 @@ async fn the_service_watches_a_session(desktop: Desktop) {
     let _clock = keep_time(&w);
 
     let (mut service, dev) = rig.enroll(&w).await;
+    if desktop == Desktop::Gnome {
+        step("the service puts the extension where GNOME looks for it");
+        until("it is in place", SOON, extension_is_in_place).await;
+    }
     step("someone logs in; the service starts an agent in the session");
     let mut session = rig.log_in(&logind).await;
     if desktop == Desktop::Gnome {
@@ -638,6 +642,12 @@ async fn a_screen_is_off_and_on(rig: &Rig, w: &World, dev: &Device, told: &[Stri
         assert_eq!(rig.failures(), failed);
         assert_eq!(w.told(dev).await, told, "no more than before");
     }
+}
+
+/// As `faro-service status` says it.
+fn extension_is_in_place() -> bool {
+    let out = Command::new(SERVICE).arg("status").output().unwrap();
+    String::from_utf8_lossy(&out.stdout).contains("GNOME part:   installed, for GNOME ")
 }
 
 /// Off and on again; and off, to be on again in the next session.

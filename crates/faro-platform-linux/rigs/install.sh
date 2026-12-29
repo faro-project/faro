@@ -10,7 +10,16 @@ install_programs() {
     install -m 755 "$1/faro-service" "$1/faro-agent" /usr/lib/faro/
     ln -sf /usr/lib/faro/faro-service /usr/bin/faro-service
     install -D -m 644 "$LINUX/pipewire-client.conf" /usr/share/faro/pipewire/client.conf
+    local copy
+    for copy in esm legacy; do
+        install -d -m 755 "/usr/share/faro/gnome-shell-extension/$copy"
+        install -m 644 "$LINUX/gnome-shell-extension/$copy"/* "/usr/share/faro/gnome-shell-extension/$copy/"
+    done
 }
+
+# install_deb PACKAGE: the package itself, as a member installs it. dpkg says
+# which dependencies aren't there. Not a --dev one, for the same reason.
+install_deb() { dpkg --install "$1"; }
 
 # allow_capture [PROGRAM]: the packaged desktop file, with which KWin gives
 # the program its Exec names (default: the installed agent) the screen.
@@ -20,8 +29,9 @@ allow_capture() {
     [ $# = 0 ] || sed -i "s|^Exec=.*|Exec=$1|" "$to"
 }
 
-# install_extension: Faro's GNOME Shell extension, the copy for this GNOME.
-# GNOME Shell finds it only at its start.
+# install_extension: Faro's GNOME Shell extension, the copy for this GNOME,
+# for a rig without the service, which does this on a member's computer
+# (gnome_install.rs). GNOME Shell finds it only at its start.
 install_extension() {
     local major copy=esm
     major=$(gnome-shell --version | sed 's/[^0-9]*\([0-9]*\).*/\1/')

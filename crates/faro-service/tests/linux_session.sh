@@ -16,6 +16,8 @@
 # it: `sudo` runs cargo as root, which may have none on its PATH, and leaves
 # files of root's in target/. To build as yourself instead:
 #   sudo CARGO="sudo -H -u $USER $(command -v cargo)" .../linux_session.sh
+# FARO_DEB names a .deb that is installed instead of the programs just built:
+# one of `installers/linux/build-packages.sh --dry-run`, of the same version.
 set -u
 # For each desktop. A wait in the test has a limit of its own; this is for a
 # program that never answers it.
@@ -39,6 +41,12 @@ if [ "${1:-}" != --inside ]; then
     test=$(sed -n 's/.*Executable.*linux_session.rs (\(.*\)).*/\1/p' "$build")
     [ -n "$test" ] && ${CARGO:-cargo} build -p faro-service -p faro-agent --bins || exit 1
     target=$(realpath "$(dirname "$test")/..")
+    if [ -n "${FARO_DEB:-}" ]; then
+        FARO_DEB=$(realpath -e "$FARO_DEB") || exit 1
+        # Inside, /tmp is another one.
+        case $FARO_DEB in /tmp/*) FARO_DEB=/run/host$FARO_DEB ;; esac
+        export FARO_DEB
+    fi
     failed=()
     for d in "${desktops[@]}"; do
         echo "== $d"
@@ -55,11 +63,15 @@ fi
 . "$RIGS/install.sh"
 . "$RIGS/python.sh"
 cp "$RIGS"/*.py "$R/"
-install_programs "$3"
+if [ -n "${FARO_DEB:-}" ]; then
+    install_deb "$FARO_DEB" || exit 1
+else
+    install_programs "$3"
+fi
 case $2 in
 x11 | hyprland | false_lock) install_x_server ;;
 kwin) allow_capture ;;
-gnome) install_extension ;;
+gnome) ;; # The service puts the extension in place.
 esac
 cd "$HERE/.." || exit 1
 timeout --kill-after=10 "$LIMIT" "$4" --ignored --exact --nocapture --test-threads 1 "$2"
