@@ -21,7 +21,10 @@
 //! * **Then it is watched.** A copy that this service put there, or found in
 //!   order, and that is no longer what the package has, is an
 //!   `integrity_failure` (§8.1). It is put right at the service's next
-//!   start, not at once: the report needs a second look to find it.
+//!   start, not at once: the report needs a second look to find it. A
+//!   service that starts can't tell a changed copy from an older version's,
+//!   so it replaces either without a report: a change made just before a
+//!   restart of the service is only in its log.
 //! * **Where `/usr` can't be written** (an image-based system, a read-only
 //!   mount) it can't be put in place. The service's log says so once, and
 //!   `faro-service status` always; that isn't tampering, and allies aren't
@@ -200,6 +203,21 @@ mod imp {
             Some(match files(&dir, true) {
                 Ok(Some(there)) if there == packaged => format!("installed, for GNOME {release}"),
                 Err(e) => format!("not known: {e}"),
+                // Something is there: another version's copy, or a changed
+                // one. Which of the two isn't known here.
+                Ok(_) if std::fs::symlink_metadata(&dir).is_ok() => {
+                    let what = format!(
+                        "what is installed is not the packaged copy for GNOME {release} \
+                         (changed, or of another version)"
+                    );
+                    match writable(&dir) {
+                        Err(e) => format!("{what}, and can't be replaced: {e}"),
+                        Ok(()) => format!(
+                            "{what}; the service replaces it when it starts, and the packaged \
+                             one is loaded at the login after that"
+                        ),
+                    }
+                }
                 Ok(_) => match writable(&dir) {
                     Err(e) => format!("not installed: {e}"),
                     Ok(()) => "not installed yet; the service does it when it starts, and it is \
@@ -509,6 +527,7 @@ mod imp {
         #[test]
         fn the_copy_for_this_gnome_and_for_the_next_one() {
             let mut c = Computer::new("GNOME Shell 42.9\n");
+            assert!(c.1.status().unwrap().starts_with("not installed yet"));
             assert_eq!(c.look(), [""; 0]);
             assert_eq!(c.has(), "legacy extension.js");
             let mode = |p: PathBuf| std::fs::metadata(p).unwrap().mode() & 0o7777;
@@ -519,7 +538,8 @@ mod imp {
             assert_eq!(c.1.status().unwrap(), "installed, for GNOME 42");
             // The distribution is upgraded while the service runs.
             c.gnome("GNOME Shell 46.0\n");
-            assert!(c.1.status().unwrap().starts_with("not installed yet"));
+            let status = c.1.status().unwrap();
+            assert!(status.contains("not the packaged copy for GNOME 46"));
             assert_eq!(c.look(), [""; 0]);
             assert_eq!(c.has(), "esm extension.js");
             // Half way through one GNOME Shell doesn't run: as it was.
@@ -565,10 +585,14 @@ mod imp {
             ];
             assert_eq!(c.look(), want);
             assert_eq!(c.look(), want, "also at the second look");
+            let changed = "what is installed is not the packaged copy for GNOME 46 (changed";
+            assert!(c.1.status().unwrap().starts_with(changed));
             std::fs::remove_dir_all(c.at(DIR)).unwrap();
+            assert!(c.1.status().unwrap().starts_with("not installed yet"));
             let gone = format!("program files: {DIR} is missing or was changed");
             assert_eq!(c.look(), [gone.as_str()]);
             symlink("/tmp", c.at(DIR)).unwrap();
+            assert!(c.1.status().unwrap().starts_with(changed));
             assert_eq!(c.look(), [gone]);
             // The next service, over the link.
             c.1 = Extension::below(c.0.path(), c.1.ask);
