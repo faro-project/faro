@@ -1172,10 +1172,13 @@ mod backend {
             }
             let over = loop {
                 let answered = tokio::select! {
-                    why = share.ended() => break Over::Ended(why),
-                    answer = Second::answered(&mut self.second) => Some(answer),
-                    () = tokio::time::sleep(Duration::from_secs(1)) => None,
+                    // In this order: a yes that is there counts before the
+                    // end of the first share, which came along with it.
+                    biased;
                     () = stop(&mut self.stopped) => break Over::Stop,
+                    answer = Second::answered(&mut self.second) => Some(answer),
+                    why = share.ended() => break Over::Ended(why),
+                    () = tokio::time::sleep(Duration::from_secs(1)) => None,
                 };
                 if let Some(answer) = answered {
                     self.second = None;
@@ -1391,6 +1394,14 @@ mod backend {
                 let more =
                     left_out.len() < before.len() && left_out.iter().all(|id| before.contains(id));
                 if more {
+                    // Its token first: whoever sees the share finds it. A
+                    // desktop that won't remember this one still knows the
+                    // first by its token.
+                    if token.is_some() {
+                        if let Some(t) = self.rules.answered(&Answer::Approved { token }).token {
+                            self.tokens.replace(t);
+                        }
+                    }
                     state.left_out.clone_from(&left_out);
                     state.open.replace(open)
                 } else {
@@ -1407,13 +1418,6 @@ mod backend {
             drop(old);
             tracing::info!(monitors, "the screen is shared anew");
             say_left_out(&left_out);
-            // A desktop that won't remember this one still knows the first by
-            // its token.
-            if token.is_some() {
-                if let Some(t) = self.rules.answered(&Answer::Approved { token }).token {
-                    self.tokens.replace(t);
-                }
-            }
             self.remember(self.known.setup(portal));
             Some(share)
         }

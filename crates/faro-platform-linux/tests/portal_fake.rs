@@ -1549,6 +1549,33 @@ fn a_yes_to_the_second_share_outlives_the_first_one() {
 }
 
 #[test]
+fn a_yes_counts_before_the_end_of_the_first_share_that_came_along_with_it() {
+    let Some(bus) = Bus::start() else { return };
+    let (left, right) = ((LEFT, "l"), (RIGHT, "r"));
+    let (portal, _shell, mut b) = shared_then(&bus, &[left], &[left, right], |_| ());
+    portal.wait_for_dialog();
+    let (shares, remotes) = portal.with(|s| (s.shares, s.remotes));
+    // The backend looks each second whether the reader has ended, and is held
+    // there until both are waiting for it.
+    let held = b.reading.ended.lock().unwrap();
+    std::thread::sleep(Duration::from_millis(1500));
+    portal.answer(true);
+    wait_until("the desktop has the yes", || {
+        portal.with(|s| s.remotes) > remotes
+    });
+    portal.stop_the_first(1);
+    std::thread::sleep(Duration::from_millis(500));
+    drop(held);
+    wait_until("both are captured", || reds(&b.frames()) == [41, 42]);
+    assert_eq!(b.tokens.take_outgoing(), Some(Some("token-2".to_owned())));
+    assert_eq!(
+        portal.with(|s| s.shares),
+        shares + 1,
+        "the first isn't restored"
+    );
+}
+
+#[test]
 fn time_behind_a_lock_does_not_bring_the_next_question_nearer() {
     const AGAIN: [Duration; 1] = [Duration::from_secs(6)];
     let Some(bus) = Bus::start() else { return };
