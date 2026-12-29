@@ -11,6 +11,11 @@
 # session bus at `bus` in it, and a user manager to ask for the display
 # (user-manager.py): the places the service looks. Settings: see rig.sh.
 #
+# RIG_SYSTEMD=1: in a session that the real logind opened (systemd.sh). The bus
+# and the user manager are then the real ones, and are told of the display as
+# a desktop does it. GNOME Shell and KWin run in the user manager, as on a
+# whole desktop; PipeWire and the portal are started by it when somebody asks.
+#
 # It leaves in $R:
 #   session.env   the session's variables: `. $R/session.env` to join it
 #   log/          what each program printed
@@ -25,12 +30,16 @@ L=$R/log
 [ -d "$HOME" ] && [ -w "$HOME" ] || { export HOME=$R/home; mkdir -p "$HOME"; }
 export XDG_RUNTIME_DIR=/run/user/$(id -u)
 export DBUS_SESSION_BUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/bus
-export XDG_SESSION_CLASS=user XDG_SEAT=seat0 XDG_SESSION_ID=${RIG_SESSION:-c1} GSETTINGS_BACKEND=memory
+export GSETTINGS_BACKEND=memory
+real() { [ "${RIG_SYSTEMD:-0}" = 1 ]; }
+# A real login has these from logind.
+real || export XDG_SESSION_CLASS=user XDG_SEAT=seat0 XDG_SESSION_ID=${RIG_SESSION:-c1}
 die() { echo "session.sh: $1" >&2; tail -20 "$L/$2.log" >&2; exit 1; }
 # Nothing of the desktop outlives this script. Five seconds, then by force.
 down() {
     trap - EXIT
     trap '' TERM
+    real && systemctl --user stop $SHELL_UNIT $TARGET_UNIT 2> /dev/null
     kill $(jobs -p) 2> /dev/null
     for _ in $(seq 50); do [ -n "$(jobs -pr)" ] || break; sleep 0.1; done
     kill -KILL $(jobs -pr) 2> /dev/null
@@ -42,17 +51,46 @@ until_there() { for _ in $(seq 150); do [ -S "$1" ] && return; sleep 0.1; done; 
 # What the desktop tells the user manager at login, and others the test
 # may start later.
 publish() {
+    if real; then
+        export "$@"
+        dbus-update-activation-environment --systemd GSETTINGS_BACKEND XDG_SESSION_TYPE "${@%%=*}"
+        return
+    fi
     printf '%s\n' "$@" > "$R/manager.env.new" && mv "$R/manager.env.new" "$R/manager.env"
 }
+# compositor COMMAND...: starts it and sets SHELL_PID.
+SHELL_UNIT=faro-rig-shell.service TARGET_UNIT=faro-rig-session.service
+compositor() {
+    if ! real; then
+        "$@" > "$L/shell.log" 2>&1 &
+        export SHELL_PID=$!
+        return
+    fi
+    # The variables a login has given the session's programs, too.
+    local v vars=()
+    for v in $(compgen -e); do vars+=("--setenv=$v"); done
+    systemd-run --user --quiet --collect --unit=$SHELL_UNIT --slice=session.slice "${vars[@]}" \
+        --property="StandardOutput=append:$L/shell.log" --property="StandardError=append:$L/shell.log" "$@" ||
+        die "$1 can't be started" shell
+    export SHELL_PID=$(systemctl --user show --property=MainPID --value $SHELL_UNIT)
+}
 
-dbus-daemon --session --address="$DBUS_SESSION_BUS_ADDRESS" --nofork --nopidfile > "$L/bus.log" 2>&1 &
-until_there "$XDG_RUNTIME_DIR/bus" || die "no session bus" bus
-publish LANG=C.UTF-8
-mkdir -p "$XDG_RUNTIME_DIR/systemd"
-"$RIG_PYTHON" "$R/user-manager.py" "$XDG_RUNTIME_DIR/systemd/private" "$R/manager.env" > "$L/user-manager.log" 2>&1 &
-until_there "$XDG_RUNTIME_DIR/systemd/private" || die "no user manager" user-manager
+if real; then
+    until_there "$XDG_RUNTIME_DIR/bus" && until_there "$XDG_RUNTIME_DIR/systemd/private" || die "no user manager" session
+else
+    dbus-daemon --session --address="$DBUS_SESSION_BUS_ADDRESS" --nofork --nopidfile > "$L/bus.log" 2>&1 &
+    until_there "$XDG_RUNTIME_DIR/bus" || die "no session bus" bus
+    publish LANG=C.UTF-8
+    mkdir -p "$XDG_RUNTIME_DIR/systemd"
+    "$RIG_PYTHON" "$R/user-manager.py" "$XDG_RUNTIME_DIR/systemd/private" "$R/manager.env" > "$L/user-manager.log" 2>&1 &
+    until_there "$XDG_RUNTIME_DIR/systemd/private" || die "no user manager" user-manager
+fi
 
 screen_share() {
+    if real; then
+        systemctl --user start pipewire.service wireplumber.service || die "no pipewire" session
+        return
+    fi
     /usr/libexec/at-spi-bus-launcher --launch-immediately > "$L/a11y.log" 2>&1 &
     pipewire > "$L/pipewire.log" 2>&1 &
     until_there "$XDG_RUNTIME_DIR/pipewire-0" || die "no pipewire" pipewire
@@ -67,12 +105,12 @@ case $desktop in
 xvfb)
     export XDG_SESSION_TYPE=x11 XDG_CURRENT_DESKTOP=XFCE XDG_SESSION_DESKTOP=xfce
     # Free whatever this computer runs: sandbox.sh has its own /tmp and network.
-    export DISPLAY=:0 XAUTHORITY=$XDG_RUNTIME_DIR/Xauthority
+    export DISPLAY=${RIG_DISPLAY:-:0} XAUTHORITY=$XDG_RUNTIME_DIR/Xauthority
     xauth -q -f "$XAUTHORITY" add "$DISPLAY" . "$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')" 2> /dev/null
     /usr/lib/faro-rig/Xorg "$DISPLAY" -screen 0 "${RIG_SCREEN:-1280x720}x24" -nolisten tcp \
         -auth "$XAUTHORITY" > "$L/shell.log" 2>&1 &
     export SHELL_PID=$!
-    until_there /tmp/.X11-unix/X0 || die "no X server" shell
+    until_there "/tmp/.X11-unix/X${DISPLAY#:}" || die "no X server" shell
     # A window manager: it is what says which window is in front.
     openbox --sm-disable > "$L/openbox.log" 2>&1 &
     sleep 1
@@ -105,9 +143,8 @@ kwin)
     # KWin makes wayland-0 itself, but its wrapper does where that starts it.
     program=kwin_wayland
     [ "${KDE_WRAPPER:-0}" = 1 ] && program=kwin_wayland_wrapper
-    env ${KWIN_HOME:+"--chdir=$HOME"} ${KWIN_ENV:-} $program $backend $KWIN_ARGS --no-global-shortcuts \
-        --socket wayland-0 > "$L/shell.log" 2>&1 &
-    export SHELL_PID=$!
+    compositor env ${KWIN_HOME:+"--chdir=$HOME"} ${KWIN_ENV:-} $program $backend $KWIN_ARGS \
+        --no-global-shortcuts --socket wayland-0
     until_there "$XDG_RUNTIME_DIR/wayland-0" || die "no KWin" shell
     for _ in $(seq 100); do
         gdbus introspect --session --dest org.kde.KWin --object-path /KWin > /dev/null 2>&1 && break
@@ -133,8 +170,7 @@ gnome)
     monitors=()
     for m in $GNOME_MONITORS; do monitors+=(--virtual-monitor "$m"); done
     # --unsafe-mode: so that org.gnome.Shell.Eval can leave the overview.
-    gnome-shell --headless --wayland --unsafe-mode "${monitors[@]}" > "$L/shell.log" 2>&1 &
-    export SHELL_PID=$!
+    compositor gnome-shell --headless --wayland --unsafe-mode "${monitors[@]}"
     until_there "$XDG_RUNTIME_DIR/wayland-0" || die "no GNOME Shell" shell
     export WAYLAND_DISPLAY=wayland-0
     for _ in $(seq 150); do
@@ -144,11 +180,16 @@ gnome)
         kill -0 $SHELL_PID 2> /dev/null || die "GNOME Shell stopped" shell
         sleep 0.2
     done
-    bash "$R/portal-gnome.sh" & export PORTAL_GNOME_PID=$!
-    sleep 1
-    bash "$R/portal.sh" & export PORTAL_PID=$!
-    sleep 2
+    # The bus starts the real session's portal, which has to know the display.
+    real || { bash "$R/portal-gnome.sh" & export PORTAL_GNOME_PID=$!
+        sleep 1
+        bash "$R/portal.sh" & export PORTAL_PID=$!
+        sleep 2; }
     publish LANG=C.UTF-8 WAYLAND_DISPLAY=wayland-0 XDG_CURRENT_DESKTOP=GNOME
+    # GNOME's part of the portal starts only while this target is up, which
+    # gnome-session raises and which can't be started by its own name.
+    ! real || systemd-run --user --quiet --collect --unit=$TARGET_UNIT \
+        --property=BindsTo=graphical-session.target sleep infinity || die "no graphical session" session
     ;;
 sway | labwc)
     # wlroots compositors: their screens are pictures in memory, drawn without

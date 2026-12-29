@@ -564,6 +564,17 @@ impl World {
     /// The first report of `dev`, as the ally opens it.
     #[allow(dead_code)] // Not every test that shares this looks at one.
     pub async fn report(&self, dev: &Device, wait: Duration) -> DailyReport {
+        self.report_with(dev, wait, |_| true).await
+    }
+
+    /// A report of `dev` in which `wanted` holds, as the ally opens it.
+    #[allow(dead_code)] // As above.
+    pub async fn report_with(
+        &self,
+        dev: &Device,
+        wait: Duration,
+        wanted: impl Fn(&DailyReport) -> bool,
+    ) -> DailyReport {
         let start = Instant::now();
         loop {
             let page = self.t.feed(&self.member, &self.ally.session).await;
@@ -584,10 +595,13 @@ impl World {
                     };
                     let key = state::load_device_key(&dev.dir).unwrap();
                     let (me, keys) = (&self.ally.id, &self.ally.keys.enc);
-                    return faro_core::open_report(&upload, &key.public(), me, keys).unwrap();
+                    let report = faro_core::open_report(&upload, &key.public(), me, keys).unwrap();
+                    if wanted(&report) {
+                        return report;
+                    }
                 }
             }
-            assert!(start.elapsed() < wait, "no report");
+            assert!(start.elapsed() < wait, "no such report");
             tokio::time::sleep(Duration::from_secs(1)).await;
         }
     }

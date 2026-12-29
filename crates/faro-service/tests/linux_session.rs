@@ -16,7 +16,8 @@
 //! systemd does for it: making the scope's control group and moving the
 //! agent there; the user's systemd manager (`rigs/user-manager.py`). So
 //! this says nothing of the real ones, of the unit's hardening, or of a
-//! desktop a person uses. X11's server is a copy of Xvfb that root
+//! desktop a person uses; [`systemd`] has the tests with the real ones, run
+//! by `tests/systemd_session.sh`. X11's server is a copy of Xvfb that root
 //! installed as `Xorg` (`rigs/install.sh` says why that is no way in for a
 //! member).
 //!
@@ -33,6 +34,9 @@ mod e2e_support;
 #[path = "../../faro-platform-linux/tests/common/login1.rs"]
 #[allow(dead_code)]
 mod login1;
+
+#[path = "linux_session/systemd.rs"]
+mod systemd;
 
 use e2e_support::*;
 use faro_proto::body::{EventBody, TamperSignal};
@@ -159,7 +163,7 @@ async fn sway_console() {
     window.stop();
     rig.end_desktop(&mut session).await;
     rig.assert_ended_quietly(agent, &w, &dev, &[]).await;
-    logind.log_out(rig.session).await;
+    logind.log_out(&rig.session).await;
 
     service.stop();
     let mut service = rig.start_service();
@@ -208,10 +212,10 @@ async fn hyprland() {
     assert_eq!(w.told(&dev).await, told, "one cause, one signal");
 
     step("they log out, and in to an X11 desktop, which can be seen");
-    logind.log_out(rig.session).await;
+    logind.log_out(&rig.session).await;
     rig.end_desktop(&mut session).await;
     rig.assert_ended_quietly(first, &w, &dev, &told).await;
-    (rig.desktop, rig.session) = (Desktop::X11, "c2");
+    (rig.desktop, rig.session) = (Desktop::X11, "c2".into());
     let mut session = rig.log_in(&logind).await;
     rig.agent_after(first, SOON).await;
     told.push(format!("back: unsupported_desktop ({})", rig.user));
@@ -223,7 +227,7 @@ async fn hyprland() {
     let report = w.report(&dev, SOON).await;
     let kinds = kinds(&report, &rig.user);
     assert_eq!(kinds, [Desktop::Hyprland.words(), Desktop::X11.words()]);
-    logind.log_out(rig.session).await;
+    logind.log_out(&rig.session).await;
     rig.end_desktop(&mut session).await;
     service.stop();
 }
@@ -261,7 +265,7 @@ async fn false_lock() {
     let python = rig.python.clone();
     let mut hand = rig.as_the_user(&[&python, "-c", hand]);
     let hint = |locked: bool| [("LockedHint", locked.into())];
-    logind.change(rig.session, &hint(true)).await;
+    logind.change(&rig.session, &hint(true)).await;
     tokio::time::sleep(Duration::from_secs(10)).await;
     let paused = rig.captures();
     until("the lock is disbelieved", FALSE_LOCK, || {
@@ -289,13 +293,13 @@ async fn false_lock() {
     while rig.captures() < rhythm + 6 {
         assert!(started.elapsed() < 4 * NEXT_CAPTURE, "no captures");
         locked = !locked;
-        logind.change(rig.session, &hint(locked)).await;
+        logind.change(&rig.session, &hint(locked)).await;
         tokio::time::sleep(Duration::from_secs(10)).await;
     }
     let named = rig.captures() - shown;
     window.stop();
     service.stop();
-    logind.change(rig.session, &hint(false)).await;
+    logind.change(&rig.session, &hint(false)).await;
     let mut service = rig.start_service();
     rig.agent_after(first, SOON).await;
     let report = w.report(&dev, SOON).await;
@@ -346,25 +350,7 @@ async fn the_service_watches_a_session(desktop: Desktop) {
     })
     .await;
 
-    step("nobody else is let in on the agent's socket");
-    let (args, environment) = started_with(first);
-    let socket = format!("/run/faro/agent.{}.sock", rig.uid);
-    let connect = "import socket,sys; s=socket.socket(socket.AF_UNIX); s.connect(sys.argv[1]); \
-                   print('answered' if s.recv(1) else 'closed')";
-    let mut other = rig.as_the_user(&[&rig.python, "-c", connect, &socket]);
-    let pid = other.pid();
-    until("the other program is refused", SOON, || rig.refused(pid)).await;
-    other.0.wait().unwrap();
-    let said = std::fs::read_to_string(rig.dir.join("log/user.log")).unwrap();
-    assert!(!said.contains("answered"), "{said}");
-    // The very same program, arguments and environment as the agent's.
-    let mut c = Command::new(AGENT);
-    c.args(&args[1..]).env_clear().envs(environment);
-    let mut copy = Running(rig.own(c, "copy.log").spawn().unwrap());
-    let pid = copy.pid();
-    until("the copy is refused", SOON, || rig.refused(pid)).await;
-    copy.stop();
-    assert_eq!(rig.agent(), Some(first), "the real one stayed");
+    nobody_else_is_let_in(&rig, first).await;
     assert_eq!(w.tampers(&dev).await, [], "nothing to report so far");
 
     step("the agent is killed; another takes its place");
@@ -468,12 +454,12 @@ async fn the_service_watches_a_session(desktop: Desktop) {
     }
 
     step("they log out; the agent stops, and nobody is alarmed");
-    logind.log_out(rig.session).await;
+    logind.log_out(&rig.session).await;
     rig.end_desktop(&mut session).await;
     rig.assert_ended_quietly(fifth, &w, &dev, &told).await;
 
     step("they log in again; the screen is shared with no question");
-    rig.session = "c2";
+    rig.session = "c2".into();
     let mut session = rig.log_in(&logind).await;
     let sixth = rig.agent_after(fifth, SOON).await;
     rig.assert_is_the_accounts(sixth);
@@ -493,10 +479,33 @@ async fn the_service_watches_a_session(desktop: Desktop) {
     step("they log out, and the desktop is gone well before logind says so");
     rig.end_desktop(&mut session).await;
     tokio::time::sleep(LOGIND_LATE).await;
-    logind.log_out(rig.session).await;
+    logind.log_out(&rig.session).await;
     // The agent that saw it, or one started in the meantime.
     rig.assert_ended_quietly(sixth, &w, &dev, &told).await;
     service.stop();
+}
+
+/// Not another program of the account's, and not a copy of the agent.
+async fn nobody_else_is_let_in(rig: &Rig, first: u32) {
+    step("nobody else is let in on the agent's socket");
+    let (args, environment) = started_with(first);
+    let socket = format!("/run/faro/agent.{}.sock", rig.uid);
+    let connect = "import socket,sys; s=socket.socket(socket.AF_UNIX); s.connect(sys.argv[1]); \
+                   print('answered' if s.recv(1) else 'closed')";
+    let mut other = rig.as_the_user(&[&rig.python, "-c", connect, &socket]);
+    let pid = other.pid();
+    until("the other program is refused", SOON, || rig.refused(pid)).await;
+    other.0.wait().unwrap();
+    let said = std::fs::read_to_string(rig.dir.join("log/user.log")).unwrap();
+    assert!(!said.contains("answered"), "{said}");
+    // The very same program, arguments and environment as the agent's.
+    let mut c = Command::new(AGENT);
+    c.args(&args[1..]).env_clear().envs(environment);
+    let mut copy = Running(rig.own(c, "copy.log").spawn().unwrap());
+    let pid = copy.pid();
+    until("the copy is refused", SOON, || rig.refused(pid)).await;
+    copy.stop();
+    assert_eq!(rig.agent(), Some(first), "the real one stayed");
 }
 
 /// A program of the member's takes the name of the portal, which the browser
@@ -727,7 +736,10 @@ fn kinds(report: &DailyReport, user: &str) -> Vec<String> {
 struct Rig {
     desktop: Desktop,
     /// Its name at logind, which has a new one for each login.
-    session: &'static str,
+    session: String,
+    /// The service is the unit of this computer's systemd ([`systemd`]), and
+    /// says what it says to the journal.
+    systemd: bool,
     /// The desktop is started from a text console.
     console: bool,
     user: String,
@@ -755,7 +767,8 @@ impl Rig {
         assert!(!help.contains(dev_only), "a `dev` build proves nothing");
         Rig {
             desktop,
-            session: "c1",
+            session: "c1".into(),
+            systemd: false,
             console: false,
             uid: var("RIG_UID").parse().unwrap(),
             gid: gid.trim().parse().unwrap(),
@@ -769,6 +782,13 @@ impl Rig {
     /// The service is started, and its computer enrolled and approved.
     async fn enroll(&self, w: &World) -> (Running, Device) {
         step("the installed service waits; the computer is enrolled and approved");
+        self.configure();
+        let service = self.start_service();
+        (service, self.join(w).await)
+    }
+
+    /// The service's settings and its domain list, before it starts.
+    fn configure(&self) {
         std::fs::create_dir_all("/etc/faro").unwrap();
         // As strict and as quick as the settings may be; and the apps, for the
         // report to say which one the title was in.
@@ -784,7 +804,10 @@ impl Rig {
         };
         std::fs::write("/etc/faro/service.toml", format!("{config}{captures}")).unwrap();
         install_a_domain_list();
-        let service = self.start_service();
+    }
+
+    /// The computer, whose service runs, is enrolled and approved.
+    async fn join(&self, w: &World) -> Device {
         let code = w.t.enroll_code(&w.member_session).await;
         let url = w.gate.url();
         let said = run(Command::new(SERVICE)
@@ -795,7 +818,7 @@ impl Rig {
         let dev = w.adopt_device(tempfile::tempdir().unwrap(), PathBuf::from(STATE));
         w.endorse(&dev).await;
         until("the device is active", SOON, || self.status().is_some()).await;
-        (service, dev)
+        dev
     }
 
     fn output(&self, name: &str) -> File {
@@ -850,7 +873,7 @@ impl Rig {
 
     /// Where the agent is put.
     fn scope(&self) -> PathBuf {
-        let (uid, session) = (self.uid, self.session);
+        let (uid, session) = (self.uid, &self.session);
         Path::new(CGROUPS).join(format!(
             "user.slice/user-{uid}.slice/faro-agent-{session}.scope"
         ))
@@ -860,7 +883,7 @@ impl Rig {
     /// desktop and sway in the session's own, as does a console; GNOME and Plasma have the user manager
     /// start theirs.
     fn desktop_group(&self) -> String {
-        let (uid, session) = (self.uid, self.session);
+        let (uid, session) = (self.uid, &self.session);
         let slice = format!("user.slice/user-{uid}.slice");
         match self.desktop {
             Desktop::X11 | Desktop::Sway => format!("{slice}/session-{session}.scope"),
@@ -963,14 +986,14 @@ impl Rig {
             ("SHELL", "/bin/bash"),
             ("R", self.dir.to_str().unwrap()),
             ("RIG_PYTHON", &self.python),
-            ("RIG_SESSION", self.session),
+            ("RIG_SESSION", &self.session),
             ("GNOME_MONITORS", "1280x720"),
             ("SWAY_QUIET", if self.console { "1" } else { "0" }),
             ("KWIN_ARGS", "--width 1280 --height 720 --output-count 2"),
         ]);
         in_group(&mut c, &self.desktop_group());
         let session = Running(self.kept(c, "session.log").spawn().unwrap());
-        let mut s = Session::new(self.session, self.uid, &self.user, kind)
+        let mut s = Session::new(&self.session, self.uid, &self.user, kind)
             .with("Desktop", name)
             .with("Leader", session.pid());
         if self.desktop == Desktop::X11 {
@@ -1050,6 +1073,9 @@ impl Rig {
     }
 
     fn log(&self) -> String {
+        if self.systemd {
+            return systemd::journal(&["--output=cat"]);
+        }
         std::fs::read_to_string(self.dir.join("log/service.log")).unwrap()
     }
 

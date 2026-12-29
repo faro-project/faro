@@ -6,8 +6,10 @@
 # users, reads /proc of other users' processes and installs updates.
 #
 # Hardening (task T5), each option weighed against what the service does
-# and against the agents it starts, which inherit its mount namespace and
-# seccomp filters until they exec:
+# and against the agents it starts and their helpers. Those keep the
+# service's mount namespace and seccomp filters for as long as they live,
+# in their own scopes too: exec takes neither away. What each desktop needs
+# works under all of it (tests/systemd_session.sh in crates/faro-service):
 #   ProtectKernelModules  yes: the service loads no module itself; nf_tables
 #                         is loaded by the kernel on the first request
 #                         (spike L12 confirms on each distribution).
