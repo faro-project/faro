@@ -77,6 +77,10 @@ compositor() {
 
 if real; then
     until_there "$XDG_RUNTIME_DIR/bus" && until_there "$XDG_RUNTIME_DIR/systemd/private" || die "no user manager" session
+    # Everything it starts looks for the bus, PipeWire and the display there.
+    its=$(systemctl --user show-environment | sed -n 's/^XDG_RUNTIME_DIR=//p')
+    [ "$its" = "$XDG_RUNTIME_DIR" ] ||
+        die "the user manager's programs get XDG_RUNTIME_DIR=$its: see make_sound in install.sh" session
 else
     dbus-daemon --session --address="$DBUS_SESSION_BUS_ADDRESS" --nofork --nopidfile > "$L/bus.log" 2>&1 &
     until_there "$XDG_RUNTIME_DIR/bus" || die "no session bus" bus

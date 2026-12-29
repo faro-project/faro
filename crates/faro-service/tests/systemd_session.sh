@@ -12,8 +12,9 @@
 # libpam-systemd, dbus-user-session and at-spi2-core.
 #
 # --here uses the systemd that runs this computer. That INSTALLS Faro on it,
-# makes accounts, opens sessions on its screen and purges Faro again, so it is
-# for a computer that is thrown away, such as a CI runner: it wants
+# makes accounts, opens sessions on its screen and purges Faro again, and
+# leaves repaired what make_sound (rigs/install.sh) repairs, so it is for a
+# computer that is thrown away, such as a CI runner: it wants
 # FARO_THROWAWAY_COMPUTER=1 and no Faro there before.
 #
 # FARO_DEB: a package with the programs members get, for this distribution. A
@@ -102,6 +103,7 @@ if [ "${4:-}" = --here ]; then
     . "$RIGS/python.sh"
 fi
 . "$RIGS/install.sh"
+make_sound || exit 1
 [ "$desktop" != x11 ] || install_x_server
 install_deb "$FARO_DEB" || exit 1
 cd "$HERE/.." || exit 1

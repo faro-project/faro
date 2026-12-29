@@ -45,6 +45,29 @@ ok "what a rig writes to /usr, /etc, /var/lib, /run, /tmp and the home stays ins
 [ "$(sed 's/:.*//; s/ //g' "$work/log")" = lo ] || bad "a rig has another network than 127.0.0.1"
 ok "a rig has no network but the loopback"
 
+# The oddities of GitHub's images, made in a rig, are gone there; and the real
+# /usr/share is as it was.
+was=$(stat -c %a /usr/share)
+"$RIGS/sandbox.sh" bash -c '
+    odd=/usr/share/$1
+    mkdir "$odd" && chmod 777 /usr/share "$odd" || exit 1
+    python3 -I -c "import os, struct, sys
+acl = struct.pack(\"<I\", 2) + b\"\".join(struct.pack(\"<HHI\", t, 7, 2**32 - 1) for t in (1, 4, 32))
+os.setxattr(sys.argv[1], \"system.posix_acl_default\", acl)" "$odd" || exit 1
+    printf "A=XDG_RUNTIME_DIR\nXDG_RUNTIME_DIR=/run/user/1\n" >> /etc/environment
+    . "$RIGS/install.sh"
+    make_sound || exit 1
+    (umask 022; mkdir "$odd/masked")
+    stat -c "%a %n" /usr/share "$odd" "$odd/masked"
+    grep XDG_RUNTIME_DIR /etc/environment
+    make_sound' sh "$name" > "$work/log" 2>&1 || bad "a rig on an odd computer"
+[ "$(tail -n 4 "$work/log")" = "755 /usr/share
+755 /usr/share/$name
+755 /usr/share/$name/masked
+A=XDG_RUNTIME_DIR" ] || bad "a rig puts an odd computer right, and says nothing of one that is"
+[ "$(stat -c %a /usr/share)" = "$was" ] || bad "a rig changed the mode of /usr/share"
+ok "a rig puts right what GitHub's images have wrong, in its own copy"
+
 # Not in /tmp, which sandbox.sh refuses.
 mkdir -p "$RIGS/../../../target"
 copy=$(mktemp -d "$RIGS/../../../target/rigs.XXXXXX") || bad "no copy"

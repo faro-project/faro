@@ -3,6 +3,43 @@
 [ "${FARO_RIG_SANDBOX:-}" = 1 ] || { echo "install.sh: only inside sandbox.sh" >&2; exit 1; }
 LINUX=$(cd "$RIGS/../../../installers/linux" && pwd)
 
+# make_sound: takes from this copy of the computer what Faro would rightly tell
+# allies of, for the tests that begin with nothing to report. GitHub's Ubuntu
+# images have both (seen 2026-12-29):
+#   /usr/share        open to every account (mode 777), and a new folder in it
+#                     too, whatever the umask: a default ACL
+#   XDG_RUNTIME_DIR   set for every account, to one account's folder. The user
+#                     manager reads /etc/environment and hands it to all it
+#                     starts: PipeWire and the portal then end at once, GNOME Shell
+#                     doesn't come up, and GTK's programs wait for the portal
+# It says what it changed, and nothing on a computer that is as it should be.
+make_sound() {
+    python3 -I - << 'PYTHON'
+import glob, os, stat
+opened = 0
+for folder, _, _ in os.walk("/usr/share"):
+    mode = stat.S_IMODE(os.lstat(folder).st_mode)
+    acl = "system.posix_acl_default" in os.listxattr(folder)
+    if acl:
+        os.removexattr(folder, "system.posix_acl_default")
+    if mode & 0o022:
+        os.chmod(folder, mode & ~0o022)
+    opened += bool(acl or mode & 0o022)
+if opened:
+    print(f"make_sound: closed {opened} folders of /usr/share that others than root could write to")
+for path in ["/etc/environment", *glob.glob("/etc/environment.d/*.conf")]:
+    if not os.path.exists(path):
+        continue
+    with open(path, encoding="utf-8", errors="surrogateescape") as f:
+        lines = f.readlines()
+    kept = [l for l in lines if l.split("=")[0].split()[-1:] != ["XDG_RUNTIME_DIR"]]
+    if kept != lines:
+        with open(path, "w", encoding="utf-8", errors="surrogateescape") as f:
+            f.writelines(kept)
+        print(f"make_sound: took XDG_RUNTIME_DIR out of {path}")
+PYTHON
+}
+
 # install_programs DIR: the service and the agent built in DIR. Not a `dev`
 # build: that one takes any program of the user's for the agent.
 install_programs() {

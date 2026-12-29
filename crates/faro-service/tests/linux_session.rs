@@ -999,8 +999,21 @@ impl Rig {
             s = s.with("Display", ":0");
         }
         logind.log_in(s).await;
-        until("the desktop is up", SOON, || there.exists()).await;
+        self.desktop_is_up().await;
         session
+    }
+
+    /// `rigs/session.sh` has written the session's variables. Otherwise this
+    /// says why: what a desktop couldn't do is in its log.
+    async fn desktop_is_up(&self) {
+        let start = Instant::now();
+        while !self.dir.join("session.env").exists() {
+            if start.elapsed() >= SOON {
+                let log = std::fs::read_to_string(self.dir.join("log/session.log"));
+                panic!("no desktop in {SOON:?}: {}", log.unwrap_or_default());
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
     }
 
     /// A program of the session's, in its environment.

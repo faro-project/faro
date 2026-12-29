@@ -65,6 +65,7 @@ fi
 . "$RIGS/install.sh"
 . "$RIGS/python.sh"
 cp "$RIGS"/*.py "$R/"
+make_sound || exit 1
 if [ -n "${FARO_DEB:-}" ]; then
     install_deb "$FARO_DEB" || exit 1
 else

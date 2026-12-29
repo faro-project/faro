@@ -545,7 +545,7 @@ async fn log_in(rig: &mut Rig, how: How) -> Login {
     c.arg("bash").arg(rig.rigs.join("session.sh"));
     c.args([program, "sleep", "infinity"]);
     run(&mut c);
-    until("the desktop is up", SOON, || there.exists()).await;
+    rig.desktop_is_up().await;
 
     // `export -p`: declare -x XDG_SESSION_ID="3"
     let all = std::fs::read_to_string(&there).unwrap();
