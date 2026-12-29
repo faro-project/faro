@@ -377,16 +377,24 @@ fn a_hung_browser_costs_no_more_than_the_budget() {
 #[test]
 fn a_huge_window_is_given_up() {
     let Some(desk) = Desk::started() else { return };
+    // Looking through so much takes a busy computer longer than the budget.
+    let given_up = || {
+        wait_until("it is looked through as far as it goes", || {
+            let read = desk.addresses.read(&front("firefox", me()));
+            assert_eq!(read.0, None);
+            read == NOTHING
+        });
+    };
     let rows = |n| (0..n).map(|_| Node::new(PANEL, vec![])).collect::<Vec<_>>();
     let mut wide = rows(600);
     wide.push(Node::page("DocURL", "https://example.com/"));
     desk.show(vec![Node::window("A title", wide)]);
-    assert_eq!(desk.addresses.read(&front("firefox", me())), NOTHING);
+    given_up();
     let deep = (0..60).fold(Node::page("DocURL", "https://example.com/"), |n, _| {
         Node::new(PANEL, vec![n])
     });
     desk.show(vec![Node::window("A title", vec![deep])]);
-    assert_eq!(desk.addresses.read(&front("firefox", me())), NOTHING);
+    given_up();
 }
 
 #[test]

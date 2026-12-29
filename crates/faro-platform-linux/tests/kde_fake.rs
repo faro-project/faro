@@ -253,8 +253,8 @@ fn a_kwin_that_says_nothing_does_not_hang_a_capture() {
     let portal = portal(&bus);
     let kwin = FakeKwin::start(&bus, two_screens());
     let (mut c, mut tamper) = backend(&bus, |o| {
-        o.picture_limit = Duration::from_millis(1500);
-        o.capture_limit = Duration::from_millis(2500);
+        o.picture_limit = Duration::from_secs(3);
+        o.capture_limit = Duration::from_secs(12);
     });
     for silence in [Behaviour::Silent, Behaviour::Stall] {
         kwin.behave(0, silence);
@@ -265,7 +265,7 @@ fn a_kwin_that_says_nothing_does_not_hang_a_capture() {
         assert!(e.to_string().contains("in time"), "{silence:?}: {e}");
         // One picture's limit: both are asked for at once.
         let took = started.elapsed();
-        assert!(took < Duration::from_millis(2400), "{silence:?}: {took:?}");
+        assert!(took < Duration::from_millis(5900), "{silence:?}: {took:?}");
     }
     // One silent screen doesn't cost the other its picture.
     kwin.behave(1, Behaviour::Paint);

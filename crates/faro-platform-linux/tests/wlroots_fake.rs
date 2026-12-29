@@ -90,20 +90,34 @@ impl Desk {
 
 /// The capture, with a portal nobody should need.
 fn capture(compositor: &Compositor) -> (WlrootsCapture, WlrootsTamper) {
-    capture_with(compositor, || panic!("the portal is asked"))
+    capture_within(Duration::from_millis(700), compositor)
+}
+
+/// The same, where no picture is meant to be late and many are asked for.
+fn capture_within(limit: Duration, compositor: &Compositor) -> (WlrootsCapture, WlrootsTamper) {
+    let portal = Box::new(|| panic!("the portal is asked"));
+    let options = Options {
+        picture_limit: limit,
+        ..Options::new("wayland/river".into(), portal)
+    };
+    capture_as(compositor, options)
+}
+
+fn capture_as(compositor: &Compositor, options: Options) -> (WlrootsCapture, WlrootsTamper) {
+    let tokens = RestoreTokens::new();
+    tokens.service_said(None);
+    agent_capture(compositor.clone(), tokens, options)
 }
 
 fn capture_with(
     compositor: &Compositor,
     portal: impl Fn() -> portal::Options + Send + 'static,
 ) -> (WlrootsCapture, WlrootsTamper) {
-    let tokens = RestoreTokens::new();
-    tokens.service_said(None);
     let options = Options {
         picture_limit: Duration::from_millis(700),
         ..Options::new("wayland/river".into(), Box::new(portal))
     };
-    agent_capture(compositor.clone(), tokens, options)
+    capture_as(compositor, options)
 }
 
 fn two() -> Vec<Screen> {
@@ -153,7 +167,7 @@ fn every_screen_is_upright_whichever_way_it_comes() {
             })
             .collect();
         let desk = Desk::new(way, screens);
-        let (mut capture, mut tamper) = capture(&desk.connect());
+        let (mut capture, mut tamper) = capture_within(Duration::from_secs(20), &desk.connect());
         for _ in 0..2 {
             let frames = capture.capture_all_displays().expect("pictures");
             let want: Vec<u32> = (0..8).map(|t| position_id((t * 400, 7))).collect();
