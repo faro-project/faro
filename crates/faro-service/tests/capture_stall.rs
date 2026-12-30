@@ -403,6 +403,23 @@ async fn advance(
     }
 }
 
+/// [`advance`] by `ms`, all of which the core counts as awake time: the
+/// clock doesn't run on while the core is held up (it writes files and waits
+/// for the disk), when a tick would count only 5 s of it. Not during a
+/// member pause, which this would end.
+async fn advance_counted(dev: &Device, ms: u64) -> ServiceStatus {
+    let mut left = ms;
+    while left > 0 {
+        let step = left.min(2_000);
+        advance(dev, step, |_| false).await;
+        left -= step;
+        // Answered by the core's own loop; without a pause it changes
+        // nothing.
+        dev.handle().resume().await;
+    }
+    dev.status()
+}
+
 /// Let the core take in what was just sent.
 async fn settle() {
     tokio::time::sleep(Duration::from_millis(100)).await;
@@ -509,6 +526,7 @@ async fn a_connected_agent_nothing_captures_from_is_tamper() {
 /// with the #79 bug does, so the time driven was enough to notice.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn pauses_locks_logouts_and_user_switching_are_not_tamper() {
+    use faro_ipc::status::CaptureState;
     let mut s = setup().await;
     s.offline();
     let long = stall_ms() * 2;
@@ -533,12 +551,24 @@ async fn pauses_locks_logouts_and_user_switching_are_not_tamper() {
         .await;
 
     // The screen locked, then the display asleep.
-    for (start, end) in [
-        (SessionChange::Locked, SessionChange::Unlocked),
-        (SessionChange::DisplaySleep, SessionChange::DisplayWake),
+    for (start, end, state) in [
+        (
+            SessionChange::Locked,
+            SessionChange::Unlocked,
+            CaptureState::Locked,
+        ),
+        (
+            SessionChange::DisplaySleep,
+            SessionChange::DisplayWake,
+            CaptureState::Idle,
+        ),
     ] {
         s.send(SourceEvent::SessionChanged(start));
-        settle().await;
+        // The clock stands still until the core knows: it would ask for the
+        // next picture of the schedule otherwise.
+        s.dev
+            .wait("no captures", |st| st.capture.state == state)
+            .await;
         let before = s.dev.status().captures;
         let st = advance(&s.dev, long, quiet).await;
         assert_eq!(st.tamper_events, 0, "{start:?}: {st:?}");
@@ -609,12 +639,17 @@ fn session_state(s: &Setup, idle_secs: u64, locked: bool) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_locked_screen_in_use_is_not_believed_for_long() {
     use faro_ipc::status::CaptureState;
+    use faro_ipc::CaptureReason;
     let s = setup().await;
     s.offline();
     session_state(&s, 0, true);
-    s.dev
+    let st = s
+        .dev
         .wait("locked", |st| st.capture.state == CaptureState::Locked)
         .await;
+    // When a picture was last asked for: nothing more is while the lock is
+    // believed.
+    let before = st.capture.last_attempt_ms;
     // The agent resending "locked, in use" every minute. The claim is
     // believed for ten minutes of awake time, which the core counts per
     // tick and caps at 5 s a tick: on a slow machine the test's clock
@@ -624,7 +659,12 @@ async fn a_locked_screen_in_use_is_not_believed_for_long() {
     for _ in 0..60 {
         session_state(&s, 0, true);
         st = advance(&s.dev, 60_000, |st| {
-            st.capture.state != CaptureState::Locked
+            let locked = st.capture.state == CaptureState::Locked;
+            assert!(
+                !locked || st.capture.last_attempt_ms == before,
+                "a picture behind a lock that is believed: {st:?}"
+            );
+            !locked
         })
         .await;
         if st.capture.state != CaptureState::Locked {
@@ -632,9 +672,19 @@ async fn a_locked_screen_in_use_is_not_believed_for_long() {
         }
     }
     assert_eq!(st.capture.state, CaptureState::Active, "{st:?}");
+    // The picture asked for as capture resumes, answered. Not one more than
+    // are counted by now ([`Setup::capture`]): when the core is held up for
+    // a moment the clock runs on, and this one can be counted already.
+    s.dev
+        .drive_until("a capture after the lock", |st| {
+            let c = &st.capture;
+            c.last_attempt_ms > before && c.last_success_ms >= c.last_attempt_ms
+        })
+        .await;
     // The agent keeps the app back until it is told, so it is told before
-    // the first picture is asked for.
-    s.capture().await;
+    // the first picture is asked for. That one is for the resumed session,
+    // and the only one for it. The clock may have run on to the next of the
+    // schedule, at least 15 s later.
     let asked = std::mem::take(&mut *s.asked.lock().unwrap());
     let told = asked.iter().rposition(|c| {
         let session = ALEX.to_owned();
@@ -643,13 +693,20 @@ async fn a_locked_screen_in_use_is_not_believed_for_long() {
             believed: false,
         }
     });
-    let pictures = |a: &[SourceCommand]| {
-        a.iter()
-            .filter(|c| matches!(c, SourceCommand::CaptureNow(_)))
-            .count()
-    };
     let told = told.expect("the agent is told");
-    assert_eq!(pictures(&asked[told..]), 1, "{asked:?}");
+    let mut pictures = asked[told..].iter().filter_map(|c| match c {
+        SourceCommand::CaptureNow(why) => Some(*why),
+        _ => None,
+    });
+    assert_eq!(
+        pictures.next(),
+        Some(CaptureReason::SessionResumed),
+        "{asked:?}"
+    );
+    assert!(
+        pictures.all(|why| why == CaptureReason::Scheduled),
+        "{asked:?}"
+    );
     // Letting go of it for a moment forgives less than it adds, so the next
     // lock is no news and hides nothing either.
     advance(&s.dev, 60_000, |_| false).await;
@@ -1661,7 +1718,7 @@ async fn a_verdict_that_never_comes_is_capture_failing_after_three_minutes() {
     assert_eq!(st.capture_failures, before + 1, "{st:?}");
     s.fail(9, &no_way()).await;
     // The time counts while the session is in use.
-    let st = advance(&s.dev, NO_WAY_MAX_MS / 2, |_| false).await;
+    let st = advance_counted(&s.dev, NO_WAY_MAX_MS / 2).await;
     assert_eq!(st.tamper_events, 0, "{st:?}");
     let locked = |locked, idle_secs| SourceEvent::Session {
         idle_secs,
@@ -1678,12 +1735,12 @@ async fn a_verdict_that_never_comes_is_capture_failing_after_three_minutes() {
     settle().await;
     s.fail(1, &no_way()).await;
     s.new_agent().await;
-    let st = advance(&s.dev, NO_WAY_MAX_MS / 2 - 5_000, |_| false).await;
+    let st = advance_counted(&s.dev, NO_WAY_MAX_MS / 2 - 5_000).await;
     assert_eq!(st.tamper_events, 0, "{st:?}");
     assert_eq!(st.capture.consecutive_failures, 0, "{st:?}");
 
     // At the first capture that fails after that: those before it count too.
-    advance(&s.dev, 10_000, |_| false).await;
+    advance_counted(&s.dev, 10_000).await;
     let before = s.dev.status().capture_failures;
     s.fail(1, &no_way()).await;
     s.dev.wait("told", |st| st.tamper_events == 1).await;
@@ -1706,7 +1763,7 @@ async fn a_verdict_that_never_comes_is_capture_failing_after_three_minutes() {
 async fn no_way_for(s: &Setup, ms: u64) {
     for _ in 0..ms / 10_000 {
         s.fail(1, &no_way()).await;
-        advance(&s.dev, 10_000, |_| false).await;
+        advance_counted(&s.dev, 10_000).await;
     }
 }
 
