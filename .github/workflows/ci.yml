@@ -117,8 +117,9 @@ jobs:
       - run: cargo test --workspace --no-fail-fast
       # What the Linux packages' scripts decide, and what the tester's kit
       # says of a computer with Faro. As root: Ubuntu 24.04 lets
-      # no ordinary user make the namespaces it runs them in. Not yet seen
-      # to pass on a runner (see "Linux, for real" below).
+      # no ordinary user make the namespaces it runs them in. It passed on a
+      # runner on 2026-12-30; `continue-on-error` as in "Linux, for real"
+      # below.
       - name: Linux package scripts
         if: runner.os == 'Linux'
         continue-on-error: true
@@ -462,7 +463,8 @@ jobs:
           release/notices/third-party.sh macos "$RUNNER_TEMP/notices/macos.txt"
           release/notices/third-party.sh ios "$RUNNER_TEMP/notices/ios.txt"
           rm -rf "$RUNNER_TEMP/notices"
-      # Not yet seen to pass on a runner: then it belongs in the step above.
+      # Passed on a runner on 2026-12-30. Once it has a few times, it belongs
+      # in the step above.
       - name: Third-party notices (Linux)
         continue-on-error: true
         run: |

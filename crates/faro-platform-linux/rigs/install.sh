@@ -5,16 +5,17 @@ LINUX=$(cd "$RIGS/../../../installers/linux" && pwd)
 
 # make_sound: takes from this copy of the computer what Faro would rightly tell
 # allies of, for the tests that begin with nothing to report. GitHub's Ubuntu
-# images have the first two (seen 2026-12-29); the third was not seen there:
+# images have all three (seen 2026-12-29 and 30):
 #   /usr/share        open to every account (mode 777), and a new folder in it
 #                     too, whatever the umask: a default ACL
 #   XDG_RUNTIME_DIR   set for every account, to one account's folder. The user
 #                     manager reads /etc/environment and hands it to all it
 #                     starts: PipeWire and the portal then end at once, GNOME Shell
 #                     doesn't come up, and GTK's programs wait for the portal
-#   XDG_CONFIG_HOME   and the like, set the same way to a folder that another
-#                     account can't write to: the accessibility bus can't keep
-#                     its setting, and Faro says that accessibility is gone
+#   XDG_CONFIG_HOME   set the same way, to a folder that another account can't
+#                     write to: the accessibility bus can't keep its setting,
+#                     and Faro says that accessibility is gone. Every other
+#                     XDG_*_HOME goes too, though none was seen there
 # `sudo` reads the same files, so they go from this script's variables too. It
 # says what it changed, and nothing on a computer that is as it should be.
 make_sound() {
