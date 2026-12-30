@@ -117,9 +117,10 @@ jobs:
       - run: cargo test --workspace --no-fail-fast
       # What the Linux packages' scripts decide, and what the tester's kit
       # says of a computer with Faro. As root: Ubuntu 24.04 lets
-      # no ordinary user make the namespaces it runs them in. It passed on a
-      # runner on 2026-12-30; `continue-on-error` as in "Linux, for real"
-      # below.
+      # no ordinary user make the namespaces it runs them in. On GitHub
+      # it failed in its first two runs (2026-12-29: the kit's test could not
+      # read a checkout in a closed home) and has passed since;
+      # `continue-on-error` as in "Linux, for real" below.
       - name: Linux package scripts
         if: runner.os == 'Linux'
         continue-on-error: true
@@ -453,23 +454,17 @@ jobs:
             cargo deny --manifest-path "$c/Cargo.toml" --config deny.toml \
               check licenses bans sources advisories
           done
-      # The third-party notices the server and the macOS package ship
-      # (release/notices/third-party.sh): fails if a crate's licence can't
-      # be read or isn't on deny.toml's allowlist.
+      # The third-party notices the server and the macOS and Linux packages
+      # ship (release/notices/third-party.sh): fails if a crate's licence
+      # can't be read or isn't on deny.toml's allowlist.
       - name: Third-party notices
         run: |
           release/notices/third-party.sh --install-cargo-about
           release/notices/third-party.sh server "$RUNNER_TEMP/notices/server.txt"
           release/notices/third-party.sh macos "$RUNNER_TEMP/notices/macos.txt"
           release/notices/third-party.sh ios "$RUNNER_TEMP/notices/ios.txt"
+          release/notices/third-party.sh linux "$RUNNER_TEMP/notices/linux.txt"
           rm -rf "$RUNNER_TEMP/notices"
-      # Passed on a runner on 2026-12-30. Once it has a few times, it belongs
-      # in the step above.
-      - name: Third-party notices (Linux)
-        continue-on-error: true
-        run: |
-          release/notices/third-party.sh linux "$RUNNER_TEMP/linux.txt"
-          rm "$RUNNER_TEMP/linux.txt"
 
   # The release scripts (release/, docs/DEVELOPMENT.md "Releasing"), end to
   # end: throwaway keys, fake artifacts and a local git repository standing
