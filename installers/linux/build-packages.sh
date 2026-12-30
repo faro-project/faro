@@ -24,6 +24,9 @@
 # objdump and readelf (binutils), and cargo-about for the notices. The agent
 # links libpipewire, and its Rust bindings are made at build time with
 # libclang: `pkg-config`, `libpipewire-0.3-dev` and `libclang-dev` too.
+# With the image model, `libssl-dev` as well: the build script of ort-sys
+# is built against OpenSSL (its downloader, which this script never uses).
+# No program in the packages links it.
 # nFPM, which writes the packages, is fetched and checked by fetch-nfpm.sh,
 # and newer PipeWire headers than Ubuntu 22.04's by fetch-pipewire-headers.sh,
 # which says why.
@@ -107,6 +110,12 @@ stage="$work/stage"
 rm -rf "$work"
 mkdir -p "$stage" "$out"
 "$here/fetch-nfpm.sh" "$work/bin"
+
+# Asked for before the long build, which would only fail on it after
+# minutes: ort-sys's build script is built against OpenSSL.
+if (( onnx )); then
+    pkg-config --exists openssl || die "needs libssl-dev (or give --no-onnx)"
+fi
 
 # Ubuntu 22.04's PipeWire is too old to build against, not to run with.
 pw="$(pkg-config --modversion libpipewire-0.3)" || die "needs libpipewire-0.3-dev"

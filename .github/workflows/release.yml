@@ -657,7 +657,7 @@ jobs:
           apt-get update
           apt-get install -y --no-install-recommends \
             ca-certificates curl git build-essential pkg-config \
-            libpipewire-0.3-dev libclang-dev binutils unzip python3
+            libpipewire-0.3-dev libclang-dev libssl-dev binutils unzip python3
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: echo "::warning title=DEVELOPMENT LINUX PACKAGES::Dry run. The .deb, .rpm and Arch package are unsigned development builds with a throwaway package key, and they never update themselves. Only for a test machine, or a tester who has been told so (docs/DEVELOPMENT.md, Development builds for testers)."
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, 2026-11-15

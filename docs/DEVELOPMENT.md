@@ -680,7 +680,7 @@ A manifest without `resize` keeps meaning `direct`, and a `direct` manifest is w
 
 ## The Linux packages
 
-`installers/linux/build-packages.sh` builds the `.deb`, the `.rpm` and the Arch package, and each in its signed envelope for the updater, into `target/linux-packages` ([LINUX.md §13](LINUX.md#13-packages-the-layout-on-disk-and-uninstalling)). It needs `cargo-about` (without it a `--dev` package has a stand-in for the third-party notices), PipeWire's library and libclang. It fetches nFPM, and PipeWire's headers where the system's are too old, by digest.
+`installers/linux/build-packages.sh` builds the `.deb`, the `.rpm` and the Arch package, and each in its signed envelope for the updater, into `target/linux-packages` ([LINUX.md §13](LINUX.md#13-packages-the-layout-on-disk-and-uninstalling)). It needs `cargo-about` (without it a `--dev` package has a stand-in for the third-party notices), PipeWire's library and libclang, and with the image model OpenSSL's headers (`libssl-dev`: the build script of `ort-sys` is built against it, and no program in the packages links it). It fetches nFPM, and PipeWire's headers where the system's are too old, by digest.
 
 ```sh
 installers/linux/build-packages.sh --dev --no-onnx          # for this computer's distribution and newer, for testing only
