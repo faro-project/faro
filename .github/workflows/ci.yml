@@ -242,6 +242,14 @@ jobs:
           installers/linux/build-packages.sh --dev --no-onnx --programs target/debug
       - name: The rigs themselves
         run: sudo crates/faro-platform-linux/rigs/test.sh
+      # For whoever reads why a step below failed: what the image has odd.
+      - name: What the image gives every account
+        if: ${{ !cancelled() }}
+        run: |
+          stat -c '%a %n' /usr /usr/share /etc
+          getfacl --absolute-names /usr/share || true
+          grep -rHs XDG_ /etc/environment /etc/environment.d /etc/security/pam_env.conf \
+            /etc/systemd /usr/lib/environment.d || true
       # The runner's own systemd, booted in a sandbox. This and the two steps
       # below begin by putting right what the runner's image has wrong and
       # Faro would report (`make_sound` in rigs/install.sh).

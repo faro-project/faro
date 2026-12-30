@@ -54,17 +54,22 @@ was=$(stat -c %a /usr/share)
     python3 -I -c "import os, struct, sys
 acl = struct.pack(\"<I\", 2) + b\"\".join(struct.pack(\"<HHI\", t, 7, 2**32 - 1) for t in (1, 4, 32))
 os.setxattr(sys.argv[1], \"system.posix_acl_default\", acl)" "$odd" || exit 1
-    printf "A=XDG_RUNTIME_DIR\nXDG_RUNTIME_DIR=/run/user/1\n" >> /etc/environment
+    printf "%s\n" A=XDG_RUNTIME_DIR XDG_RUNTIME_DIR=/run/user/1 XDG_CONFIG_HOME=/run/1 \
+        "export XDG_DATA_HOME=\"/run/1\"" "#XDG_CACHE_HOME=" >> /etc/environment
+    export XDG_RUNTIME_DIR=/run/user/1 XDG_CONFIG_HOME=/run/1
     . "$RIGS/install.sh"
     make_sound || exit 1
     (umask 022; mkdir "$odd/masked")
     stat -c "%a %n" /usr/share "$odd" "$odd/masked"
-    grep XDG_RUNTIME_DIR /etc/environment
+    grep XDG_ /etc/environment
+    echo "${XDG_RUNTIME_DIR-none} ${XDG_CONFIG_HOME-none}"
     make_sound' sh "$name" > "$work/log" 2>&1 || bad "a rig on an odd computer"
-[ "$(tail -n 4 "$work/log")" = "755 /usr/share
+[ "$(tail -n 6 "$work/log")" = "755 /usr/share
 755 /usr/share/$name
 755 /usr/share/$name/masked
-A=XDG_RUNTIME_DIR" ] || bad "a rig puts an odd computer right, and says nothing of one that is"
+A=XDG_RUNTIME_DIR
+#XDG_CACHE_HOME=
+none none" ] || bad "a rig puts an odd computer right, and says nothing of one that is"
 [ "$(stat -c %a /usr/share)" = "$was" ] || bad "a rig changed the mode of /usr/share"
 ok "a rig puts right what GitHub's images have wrong, in its own copy"
 

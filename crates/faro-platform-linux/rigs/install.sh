@@ -5,17 +5,21 @@ LINUX=$(cd "$RIGS/../../../installers/linux" && pwd)
 
 # make_sound: takes from this copy of the computer what Faro would rightly tell
 # allies of, for the tests that begin with nothing to report. GitHub's Ubuntu
-# images have both (seen 2026-12-29):
+# images have the first two (seen 2026-12-29); the third was not seen there:
 #   /usr/share        open to every account (mode 777), and a new folder in it
 #                     too, whatever the umask: a default ACL
 #   XDG_RUNTIME_DIR   set for every account, to one account's folder. The user
 #                     manager reads /etc/environment and hands it to all it
 #                     starts: PipeWire and the portal then end at once, GNOME Shell
 #                     doesn't come up, and GTK's programs wait for the portal
-# It says what it changed, and nothing on a computer that is as it should be.
+#   XDG_CONFIG_HOME   and the like, set the same way to a folder that another
+#                     account can't write to: the accessibility bus can't keep
+#                     its setting, and Faro says that accessibility is gone
+# `sudo` reads the same files, so they go from this script's variables too. It
+# says what it changed, and nothing on a computer that is as it should be.
 make_sound() {
     python3 -I - << 'PYTHON'
-import glob, os, stat
+import glob, os, re, stat
 opened = 0
 for folder, _, _ in os.walk("/usr/share"):
     mode = stat.S_IMODE(os.lstat(folder).st_mode)
@@ -27,17 +31,22 @@ for folder, _, _ in os.walk("/usr/share"):
     opened += bool(acl or mode & 0o022)
 if opened:
     print(f"make_sound: closed {opened} folders of /usr/share that others than root could write to")
+for_all = re.compile(r"\s*(export\s+)?XDG_(RUNTIME_DIR|\w+_HOME)\s*=")
 for path in ["/etc/environment", *glob.glob("/etc/environment.d/*.conf")]:
     if not os.path.exists(path):
         continue
     with open(path, encoding="utf-8", errors="surrogateescape") as f:
         lines = f.readlines()
-    kept = [l for l in lines if l.split("=")[0].split()[-1:] != ["XDG_RUNTIME_DIR"]]
+    kept = [l for l in lines if not for_all.match(l)]
     if kept != lines:
         with open(path, "w", encoding="utf-8", errors="surrogateescape") as f:
             f.writelines(kept)
-        print(f"make_sound: took XDG_RUNTIME_DIR out of {path}")
+        for line in filter(for_all.match, lines):
+            print(f"make_sound: took out of {path}: {line.strip()}")
 PYTHON
+    local code=$?
+    unset XDG_RUNTIME_DIR $(compgen -e | grep '^XDG_.*_HOME$')
+    return $code
 }
 
 # install_programs DIR: the service and the agent built in DIR. Not a `dev`
