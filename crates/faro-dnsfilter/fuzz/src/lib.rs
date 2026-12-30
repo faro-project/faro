@@ -170,6 +170,43 @@ fn expected_nxdomain(msg: &[u8], name_len: usize) -> Vec<u8> {
     expect
 }
 
+/// Check that `counters` hold one blocked lookup and nothing else: in one
+/// category, with its host named if that is `adult` or `gambling`, and not
+/// named in any other (the always-blocked names and the member's own list
+/// are counted by category alone). `name` is the name that was blocked, if
+/// this file's parser could read it.
+fn check_counted_once(counters: &Counters, name: Option<&str>) {
+    let summaries = counters.summaries();
+    let [b] = &summaries[..] else {
+        panic!("one block in {} buckets", summaries.len());
+    };
+    let categories: Vec<(&str, u32)> = b.by_category.iter().map(|(c, n)| (&c[..], *n)).collect();
+    let &[(category, 1)] = &categories[..] else {
+        panic!("one block counted as {categories:?}");
+    };
+    let hosts: Vec<(&str, &str, u32)> = b
+        .hosts
+        .iter()
+        .map(|h| (&h.host[..], &h.category[..], h.count))
+        .collect();
+    if matches!(category, "adult" | "gambling") {
+        assert!(
+            matches!(hosts[..], [(_, c, 1)] if c == category),
+            "{hosts:?} for one {category} block"
+        );
+    } else {
+        assert!(hosts.is_empty(), "{hosts:?} named for {category}");
+    }
+    assert_eq!(b.other_hosts, 0);
+    if let Some(name) = name {
+        match filter().decide(name, 5) {
+            Verdict::Block { category: c, .. } => assert_eq!(c.to_string(), category, "{name}"),
+            Verdict::Allow => panic!("{name} is not blocked"),
+        }
+        assert!(hosts.iter().all(|h| h.0 == name), "{hosts:?}, not {name}");
+    }
+}
+
 /// The `dns` target: one bare DNS message, as a computer's resolver reads
 /// it from a UDP socket or (without its length) a TCP connection. Returns
 /// whether it was answered or forwarded.
@@ -182,7 +219,8 @@ fn expected_nxdomain(msg: &[u8], name_len: usize) -> Vec<u8> {
 /// changed, and its answer (the query echoed back) comes back to the same
 /// client with the client's id: unchanged, or as `NXDOMAIN` only for a
 /// blocked alias by this file's parser, and refetched over TCP when
-/// truncated.
+/// truncated. A blocked alias is counted once, under its own category
+/// ([`check_counted_once`]); no other answer counts anything.
 pub fn dns(data: &[u8]) -> bool {
     let now = 1_800_000_000_000;
     let mut e = Engine::new(filter().clone());
@@ -288,8 +326,13 @@ pub fn dns(data: &[u8]) -> bool {
             for h in &counted {
                 assert!(filter().decide(h, 5).is_blocked(), "{h} counted");
             }
-            let blocked_target =
-                targets(&answer).map(|t| t.iter().any(|n| filter().decide(n, 5).is_blocked()));
+            let nothing_counted = s.engine().counters().is_empty();
+            let found = targets(&answer);
+            // The first blocked name the answer points to.
+            let blocked_name = found
+                .as_ref()
+                .and_then(|t| t.iter().find(|n| filter().decide(n, 5).is_blocked()));
+            let blocked_target = found.as_ref().map(|_| blocked_name.is_some());
             match step {
                 FramedStep::Reply(r) => {
                     let q = parsed.as_ref().expect("forwarded, so parsed");
@@ -301,15 +344,18 @@ pub fn dns(data: &[u8]) -> bool {
                         if !filter().is_instance_host(q.name.as_str()) {
                             assert_ne!(blocked_target, Some(true), "a blocked alias passed");
                         }
-                        assert!(counted.is_empty());
+                        assert!(nothing_counted);
                     } else {
                         assert!(is_error_reply(&r.message, q));
                         match r.message[3] & 0x0f {
                             3 => {
                                 assert_ne!(blocked_target, Some(false), "NXDOMAIN, no alias");
-                                assert!(!counted.is_empty());
+                                check_counted_once(
+                                    s.engine().counters(),
+                                    blocked_name.map(String::as_str),
+                                );
                             }
-                            2 => assert!(counted.is_empty()),
+                            2 => assert!(nothing_counted),
                             other => panic!("rcode {other}"),
                         }
                     }
@@ -323,7 +369,7 @@ pub fn dns(data: &[u8]) -> bool {
                     assert!(dns::is_truncated(&answer));
                     assert_eq!(to, upstream);
                     assert_eq!(again, payload);
-                    assert!(counted.is_empty());
+                    assert!(nothing_counted);
                 }
                 other => panic!("{other:?} for an echoed answer"),
             }
@@ -763,11 +809,21 @@ pub fn seeds() -> Vec<(&'static str, String, Vec<u8>)> {
     add("dns", "dns-truncated", tc);
     // An allowed query carrying a CNAME to a blocked name after its
     // question: echoed back as its answer, it must get NXDOMAIN.
-    let mut alias = allowed.clone();
-    alias[7] = 1;
-    alias.extend_from_slice(&[0xc0, 0x0c, 0, 5, 0, 1, 0, 0, 0, 60, 0, 15]);
-    alias.extend_from_slice(b"\x03cdn\x04porn\x04test\x00");
-    add("dns", "dns-blocked-alias", alias);
+    // One for each kind of block: only the first two are counted by host.
+    for (name, target) in [
+        ("blocked", &b"\x03cdn\x04porn\x04test\x00"[..]),
+        ("gambling", b"\x06casino\x04test\x00"),
+        ("member-list", b"\x04news\x04test\x00"),
+        ("doh", b"\x03dns\x06google\x00"),
+        ("private-relay", b"\x04mask\x06icloud\x03com\x00"),
+    ] {
+        let mut alias = allowed.clone();
+        alias[7] = 1;
+        alias.extend_from_slice(&[0xc0, 0x0c, 0, 5, 0, 1, 0, 0, 0, 60]);
+        alias.extend_from_slice(&(target.len() as u16).to_be_bytes());
+        alias.extend_from_slice(target);
+        add("dns", &format!("dns-{name}-alias"), alias);
+    }
     // The same for the instance host, whose answers pass unchecked.
     let mut instance = query("faro.example.org", 1);
     instance[7] = 1;

@@ -334,6 +334,30 @@ fn a_blocked_alias_gets_nxdomain_and_an_unreadable_answer_servfail() {
 }
 
 #[test]
+fn a_blocked_alias_is_counted_once_and_named_only_if_adult_or_gambling() {
+    for (target, category, named) in [
+        ("x.porn.test", "adult", true),
+        ("casino.test", "gambling", true),
+        ("www.news.test", "member_list", false),
+        ("dns.google", "encrypted_dns", false),
+        ("mask.icloud.com", "private_relay", false),
+    ] {
+        let mut s = session();
+        let (_, payload) = forward(&mut s, udp_client(), "innocent.test");
+        let a = response(&payload, &[rr(PTR_Q, qtype::CNAME, &wire(target))]);
+        let r = reply(s.answer(addr(UPSTREAM), &a, false, T0, true));
+        assert_eq!(r.message[3] & 0x0f, 3, "{target}");
+        let summaries = s.engine().counters().summaries();
+        assert_eq!(summaries.len(), 1, "{target}");
+        let counts: Vec<_> = summaries[0].by_category.clone().into_iter().collect();
+        assert_eq!(counts, [(category.to_owned(), 1)], "{target}");
+        let hosts: Vec<&str> = summaries[0].hosts.iter().map(|h| &h.host[..]).collect();
+        assert_eq!(hosts, if named { vec![target] } else { vec![] });
+        assert_eq!(summaries[0].other_hosts, 0);
+    }
+}
+
+#[test]
 fn a_truncated_answer_is_fetched_again_over_tcp_and_sent_whole() {
     let mut s = session();
     let client = udp_client();
