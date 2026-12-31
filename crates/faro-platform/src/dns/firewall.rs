@@ -2,13 +2,12 @@
 //! TCP and UDP to ports 443 and 853 on known public resolvers
 //! (`faro_dnsfilter::RESOLVER_ADDRS`, which the caller passes in). A
 //! browser whose DNS over HTTPS, TLS or QUIC to one of them fails falls
-//! back to system DNS, and so to Faro. `super::wfp` turns a
-//! [`FirewallSpec`] into WFP filters.
+//! back to system DNS, and so to Faro. Windows' WFP filters and Linux'
+//! nftables rules are made from a [`FirewallSpec`].
 
+use super::DOH_PORTS;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
-/// DNS over HTTPS (TCP, and UDP for HTTP/3) and DNS over TLS / QUIC.
-pub const ENCRYPTED_DNS_PORTS: [u16; 2] = [443, 853];
 /// TCP and UDP.
 pub const PROTOCOLS: [u8; 2] = [PROTO_TCP, PROTO_UDP];
 pub const PROTO_TCP: u8 = 6;
@@ -30,7 +29,7 @@ impl FirewallSpec {
     /// that could only ever be this computer or nothing (loopback,
     /// unspecified), so the rules never touch Faro's own resolver.
     pub fn encrypted_dns(addrs: &[IpAddr]) -> Self {
-        Self::new(addrs, &ENCRYPTED_DNS_PORTS, &PROTOCOLS)
+        Self::new(addrs, &DOH_PORTS, &PROTOCOLS)
     }
 
     /// Drop `protocols` to `ports` on `addrs` (tests use it with a
@@ -74,7 +73,7 @@ impl FirewallSpec {
     }
 
     /// Whether a connection to `ip:port` over `protocol` is dropped: the
-    /// model the WFP filters implement (conditions on the same field are
+    /// model the WFP filters and the nftables rules implement (conditions on the same field are
     /// OR'ed, different fields AND'ed).
     pub fn drops(&self, ip: IpAddr, port: u16, protocol: u8) -> bool {
         let ip = match ip {

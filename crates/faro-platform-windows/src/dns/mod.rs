@@ -36,7 +36,6 @@
 //! done: an adapter on `127.0.0.1` might be another program's, not a
 //! leftover of Faro's.
 
-pub mod firewall;
 pub mod hosts;
 pub mod nrpt;
 #[cfg(windows)]
@@ -53,7 +52,8 @@ use faro_platform::dns::{
     DnsChanged, DnsError, DnsSetting, DnsSnapshot, DnsTarget, DnsWatch, SystemDns,
 };
 
-pub use firewall::FirewallSpec;
+/// What the firewall drops, the same on Linux.
+pub use faro_platform::dns::firewall::{self, FirewallSpec};
 pub use nrpt::NrptRule;
 
 /// The NRPT method's one target id.

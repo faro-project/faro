@@ -18,8 +18,13 @@
 //! | [`SystemDns::flush_cache`] | `dscacheutil -flushcache`, `killall -HUP mDNSResponder` | `DnsFlushResolverCache` |
 //! | [`DohFirewall`] | a `pf` anchor under `com.apple/faro` | WFP filters in a dynamic session |
 //!
+//! On Linux only [`DohFirewall`] exists yet: an nftables table owned by the
+//! service (`faro_platform_linux::nft`).
+//!
 //! [`fake`] has in-memory versions for tests. Nothing here may be called
 //! with effect outside the installed, root (or `LocalSystem`) service.
+
+pub mod firewall;
 
 use serde::{Deserialize, Serialize};
 use std::net::IpAddr;
