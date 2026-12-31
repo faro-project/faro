@@ -35,6 +35,7 @@
 //! is kept, with the links that Faro changed, in [`Note`].
 
 use super::conf;
+use super::unheard::Reading;
 use std::net::IpAddr;
 
 /// Faro's resolver is asked no more than this many (`faro_dnsfilter`).
@@ -72,6 +73,15 @@ impl Domain {
         }
     }
 
+    /// Its words in a list.
+    pub fn read(word: &str) -> Domain {
+        let name = word.strip_prefix('~');
+        Domain {
+            name: name.unwrap_or(word).to_owned(),
+            route_only: name.is_some(),
+        }
+    }
+
     fn is_everything(&self) -> bool {
         self.name == "." || self.name.is_empty()
     }
@@ -79,14 +89,6 @@ impl Domain {
     /// As `resolved.conf` has it.
     fn words(&self) -> String {
         format!("{}{}", if self.route_only { "~" } else { "" }, self.name)
-    }
-
-    fn read(word: &str) -> Domain {
-        let name = word.strip_prefix('~');
-        Domain {
-            name: name.unwrap_or(word).to_owned(),
-            route_only: name.is_some(),
-        }
     }
 }
 
@@ -162,6 +164,9 @@ pub enum Told {
     Yes,
     /// It doesn't run. It reads them when it starts.
     NotRunning,
+    /// systemd can't be reached, neither over the bus nor by `systemctl`. If
+    /// resolved runs, it goes on with what it read before.
+    NoWay,
     /// The computer is shutting down, where nothing can be started.
     ShuttingDown,
 }
@@ -242,6 +247,9 @@ pub struct Note {
     pub made_folder: bool,
     /// The links whose `~.` Faro took away, since this start of the computer.
     pub links: Vec<Changed>,
+    /// Which run of resolved Faro had read the drop-in last. Not known while
+    /// it must still be told.
+    pub read: Option<Reading>,
 }
 
 /// A link that Faro changed.
@@ -279,6 +287,7 @@ impl Note {
             search: search_of(&state.domains),
             made_folder: false,
             links: Vec::new(),
+            read: None,
         }
     }
 
@@ -301,6 +310,9 @@ impl Note {
                 l.name,
                 domains.join(" ")
             );
+        }
+        if let Some(r) = &self.read {
+            text += &format!("read={} {}\n", r.settings, r.run);
         }
         text
     }
@@ -328,6 +340,13 @@ impl Note {
             search: value("search").map(words).unwrap_or_default(),
             made_folder: value("made-folder") == Some("yes"),
             links: text.lines().filter_map(link).collect(),
+            read: value("read").and_then(|v| {
+                let (settings, run) = v.split_once(' ')?;
+                Some(Reading {
+                    run: run.to_owned(),
+                    settings: settings.parse().ok()?,
+                })
+            }),
         })
     }
 
@@ -877,6 +896,10 @@ mod tests {
             index: 7,
             name: "wlan0".into(),
             before: domains("home.example ~. ~lab"),
+        });
+        n.read = Some(Reading {
+            run: "0123abcd".into(),
+            settings: 1_798_743_582_647_399_616,
         });
         assert!(Note::read(&n.text()).unwrap() == n);
         let text = n.dropin();

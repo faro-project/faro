@@ -193,6 +193,11 @@ impl FakeResolved {
         self.me.begin().await;
     }
 
+    /// It goes on running, as after a restart of the bus.
+    pub async fn loses_the_bus(&self) {
+        self.me.conn.release_name(RESOLVED).await.unwrap();
+    }
+
     /// It says that something changed.
     pub async fn says(&self, property: &str) {
         let nothing = HashMap::<String, OwnedValue>::new();

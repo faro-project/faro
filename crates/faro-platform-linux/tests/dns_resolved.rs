@@ -317,14 +317,14 @@ async fn it_runs_and_is_not_on_the_bus() {
     let me = unsafe { libc::getuid() };
     answers(me);
     w.set(Some(LO)).await.unwrap();
-    w.resolved.stop().await;
+    w.resolved.loses_the_bus().await;
     w.resolved.calls();
     for bus in [true, false] {
         if !bus {
             w.bus.stop();
         }
         let look = w.dns.look().unwrap();
-        assert!(look.services.resolved && look.resolved.is_none());
+        assert!(look.services.resolved && !look.heard && look.has_read);
         assert_eq!(look.in_place, InPlace::Whole, "{bus}");
         if me != 0 {
             answers(me + 1);
@@ -341,6 +341,88 @@ async fn it_runs_and_is_not_on_the_bus() {
         w.set(Some(LO)).await.unwrap();
         assert_eq!(w.servers(), Some(ips(LO)));
     }
+    assert_eq!(w.resolved.calls(), Vec::<String>::new());
+}
+
+/// Judged by its files, and told by systemd at its own socket.
+#[tokio::test(flavor = "multi_thread")]
+async fn without_a_bus_it_is_told_by_systemd_itself() {
+    let Some(mut w) = World::new().await else {
+        return;
+    };
+    let at = |p: &str| w.dir.path().join(p);
+    for d in ["run/systemd/units", "run/systemd/system"] {
+        std::fs::create_dir_all(at(d)).unwrap();
+    }
+    symlink(
+        "0",
+        at("run/systemd/units/invocation:systemd-resolved.service"),
+    )
+    .unwrap();
+    w.set(Some(LO)).await.unwrap();
+    w.resolved.loses_the_bus().await;
+    w.bus.stop();
+    w.resolved.calls();
+    assert_eq!(w.servers(), Some(ips(LO)));
+
+    // Its note of a link that takes every name: this computer's loopback
+    // stands for one, the other isn't there.
+    let notes = at("run/systemd/resolve/netif");
+    std::fs::create_dir_all(&notes).unwrap();
+    let note = "SERVERS=10.8.0.1\nDOMAINS=~.\n";
+    std::fs::write(notes.join("999999"), note).unwrap();
+    assert_eq!(w.servers(), Some(ips(LO)));
+    std::fs::write(notes.join("1"), note).unwrap();
+    assert_eq!(w.servers(), Some(vec![NOT_WHOLE_MARKER]));
+    std::fs::remove_file(notes.join("1")).unwrap();
+    assert_eq!(w.servers(), Some(ips(LO)));
+
+    // Its drop-in goes: it must be told, and first nobody can.
+    std::fs::remove_file(at("etc/systemd/resolved.conf.d/zz-faro.conf")).unwrap();
+    for _ in 0..2 {
+        assert_eq!(w.servers(), Some(vec![NOT_WHOLE_MARKER]));
+        let e = w.set(Some(LO)).await.unwrap_err();
+        assert!(e.contains("can't be reached"), "{e}");
+        assert!(w.dropin().is_some());
+    }
+    assert_eq!(
+        w.servers(),
+        Some(vec![NOT_WHOLE_MARKER]),
+        "it hasn't read it"
+    );
+    // Now `systemctl` is there. (Written by another process, or one that
+    // another test starts meanwhile would hold it open.)
+    let script = r#"#!/bin/sh
+cd "${0%/usr/bin/systemctl}"
+case "$*" in
+*show*) echo ActiveState=active ;;
+*restart*)
+    echo "$*" >> calls
+    ln -sfn $$ run/systemd/units/invocation:systemd-resolved.service ;;
+esac
+"#;
+    std::fs::create_dir_all(at("usr/bin")).unwrap();
+    std::fs::write(at("run/systemd/private"), "").unwrap();
+    let wrote = std::process::Command::new("/bin/sh")
+        .args(["-c", "printf %s \"$1\" > \"$2\" && chmod 755 \"$2\"", "-"])
+        .arg(script)
+        .arg(at("usr/bin/systemctl"))
+        .status()
+        .unwrap();
+    assert!(wrote.success());
+    let restarts = || {
+        let calls = std::fs::read_to_string(at("calls")).unwrap_or_default();
+        calls.lines().count()
+    };
+    w.set(Some(LO)).await.unwrap();
+    assert_eq!((w.servers(), restarts()), (Some(ips(LO)), 1));
+    w.set(Some(LO)).await.unwrap();
+    assert_eq!(restarts(), 1);
+    // Back, and the first pointing, the same way.
+    w.set(None).await.unwrap();
+    assert_eq!((w.servers(), restarts()), (None, 2));
+    w.set(Some(LO)).await.unwrap();
+    assert_eq!((w.servers(), restarts()), (Some(ips(LO)), 3));
     assert_eq!(w.resolved.calls(), Vec::<String>::new());
 }
 

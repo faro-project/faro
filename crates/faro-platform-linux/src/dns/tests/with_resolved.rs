@@ -38,7 +38,6 @@ impl World {
             STUB,
             file("nameserver 127.0.0.53\noptions edns0 trust-ad\n"),
         );
-        w.put(UPLINKS, file("nameserver 192.168.1.1\n"));
         w.put(BOOT_ID, file("first\n"));
         let mut c = w.os.get();
         c.services.resolved = true;
@@ -73,6 +72,12 @@ impl World {
     /// It runs, but can't be asked: the bus was restarted, or isn't there yet.
     fn unheard(&self, so: bool) {
         self.os.get().off_the_bus = so;
+    }
+
+    /// A blocked name is refused: Faro alone is asked, or a VPN has the word.
+    fn filters(&self) -> bool {
+        let effect = self.os.get().resolved.effect(&lo());
+        matches!(effect, Effect::Faro | Effect::Vpn)
     }
 
     fn reads(&self) -> u32 {
@@ -393,7 +398,7 @@ fn while_it_is_not_on_the_bus_its_own_socket_is_no_strangers() {
     let look = w.dns.look().unwrap();
     assert!(!look.address_taken);
     assert_eq!(look.in_place, InPlace::Whole);
-    assert!(look.to_string().contains("isn't on the bus to be asked"));
+    assert!(look.to_string().contains("has read its settings: yes"));
     assert_eq!(w.automatic(), ips("192.168.1.1"), "as it was last");
     // Nor to a process that never heard it, nor while it is only starting.
     let w = w.another_process();
@@ -448,11 +453,6 @@ fn while_it_is_not_on_the_bus_the_files_are_judged_and_put_right() {
     w.gone();
     assert!(matches!(w.at(RESOLV_CONF).unwrap().what, What::Link(_)));
 
-    // A first pointing waits: what it asks would be lost.
-    w.unheard(true);
-    assert!(w.dns.snapshot().is_err());
-    assert!(w.dns.set(&setting(Some(lo()))).is_err());
-    w.gone();
     // The same if it is installed while the file is pointed.
     let new = w.at(RESOLV_CONF).unwrap();
     w.write(DHCP);
@@ -460,51 +460,401 @@ fn while_it_is_not_on_the_bus_the_files_are_judged_and_put_right() {
     w.point();
     w.put(RESOLV_CONF, new.clone());
     w.os.get().services.resolved = true;
+    w.unheard(true);
     assert_eq!(w.servers(), marker());
-    assert!(w.dns.set(&setting(Some(lo()))).is_err());
-    assert_eq!(w.servers(), marker());
-    assert!(w.at(RESOLVED_DROPIN).is_none());
-    w.unheard(false);
     w.point();
     assert_eq!(w.servers(), Some(lo()));
     assert_eq!(w.at(RESOLV_CONF), Some(new));
 }
 
+/// What systemd-resolved was is known from its files, so the first pointing
+/// doesn't wait for the bus.
 #[test]
-fn what_it_did_last_holds_while_it_is_not_on_the_bus() {
+fn a_first_pointing_while_it_is_not_on_the_bus() {
+    for no_bus in [false, true] {
+        let w = World::resolved();
+        w.members_file(
+            "dns_servers.conf",
+            "[Resolve]\nDNS=8.8.8.8\nDomains=~. corp.example\n",
+        );
+        w.link(|l| l.domains = words("home.example"));
+        let before = w.os.get().resolved.clone();
+        w.unheard(true);
+        w.os.get().no_bus = no_bus;
+        assert_eq!(w.servers(), None);
+        assert_eq!(w.automatic(), ips("8.8.8.8 192.168.1.1"));
+        w.point();
+        assert!(w.filters());
+        assert_eq!((w.servers(), w.reads()), (Some(lo()), 1), "{no_bus}");
+        assert_eq!(w.os.get().off_the_bus, no_bus);
+        assert_eq!(w.automatic(), ips("8.8.8.8 192.168.1.1"));
+        assert_eq!(w.os.get().resolved.domains, words("~. corp.example"));
+        w.restore();
+        w.gone();
+        assert!(w.os.get().resolved == before);
+    }
+    // It can't be told: nothing stays.
+    let w = World::resolved();
+    w.unheard(true);
+    w.os.get().told = Some(Ok(Told::NoWay));
+    let e = w.dns.set(&setting(Some(lo()))).unwrap_err();
+    assert!(e.to_string().contains("can't be reached"), "{e}");
+    assert_eq!(w.servers(), None);
+    w.gone();
+    // Offline, with its built-in servers in its list or not.
+    let w = World::resolved();
+    w.os.get().resolved.links.clear();
+    w.unheard(true);
+    assert_eq!(w.automatic(), ips(""));
+    let list = w.os.get().list();
+    w.put(UPLINKS, file(&(list + "nameserver 9.9.9.9\n")));
+    assert_eq!(w.automatic(), ips("9.9.9.9"));
+    w.os.get().offline = true;
+    assert_eq!(w.automatic(), ips(""));
+}
+
+/// The table in the module's docs, every cell of it: what Faro says is what a
+/// lookup of a blocked name would show, and what it does brings that about
+/// where anything can. Nobody asks systemd-resolved here but the test.
+#[test]
+fn every_cell_of_the_table() {
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Bus {
+        Heard,
+        /// It runs and has lost the bus.
+        Lost,
+        /// There is none.
+        None,
+    }
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum File {
+        Whole,
+        Changed,
+        Gone,
+    }
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Links {
+        Quiet,
+        Vpn,
+        TakeAll,
+        TakeAllOverTls,
+    }
+    let mut cells = 0;
+    for bus in [Bus::Heard, Bus::Lost, Bus::None] {
+        for dropin in [File::Whole, File::Changed, File::Gone] {
+            for read in [true, false] {
+                for links in [
+                    Links::Quiet,
+                    Links::Vpn,
+                    Links::TakeAll,
+                    Links::TakeAllOverTls,
+                ] {
+                    for how in 0..12 {
+                        // The first telling works, fails, or can't be done;
+                        // who manages the links; how it is told.
+                        let (telling, networkds, reloads) =
+                            (how % 3, how / 3 % 2 == 1, how / 6 == 1);
+                        cells += 1;
+                        let cell = format!("{bus:?} {dropin:?} read:{read} {links:?} {how}");
+                        let w = World::resolved();
+                        w.os.get().networkds = networkds;
+                        w.os.get().reloads = reloads;
+                        w.point();
+                        let whole = w.at(RESOLVED_DROPIN).unwrap();
+                        if !read {
+                            // The run that is under way began without it.
+                            w.os.get().files.remove(RESOLVED_DROPIN);
+                            w.os.get().resolved_starts();
+                        }
+                        match dropin {
+                            File::Whole if read => {}
+                            File::Whole => w.put(RESOLVED_DROPIN, whole),
+                            File::Changed => {
+                                w.put(RESOLVED_DROPIN, file("[Resolve]\nDNS=8.8.8.8\n"));
+                            }
+                            File::Gone => drop(w.os.get().files.remove(RESOLVED_DROPIN)),
+                        }
+                        let vpn = Link {
+                            vpn: true,
+                            ..network(5, "10.8.0.1", "~.")
+                        };
+                        match links {
+                            Links::Quiet => {}
+                            Links::Vpn => w.os.get().resolved.links.push(vpn),
+                            Links::TakeAll => w.link(|l| l.domains = words("~.")),
+                            Links::TakeAllOverTls => w.link(|l| {
+                                l.domains = words("~.");
+                                l.over_tls = OverTls::Yes;
+                            }),
+                        }
+                        w.unheard(bus != Bus::Heard);
+                        w.os.get().no_bus = bus == Bus::None;
+
+                        let is_vpn = links == Links::Vpn;
+                        let fine = matches!(links, Links::Quiet | Links::Vpn);
+                        let pointed = dropin == File::Whole && read && fine;
+                        let s = w.snapshot();
+                        let says = |s: &DnsSnapshot| s.targets[0].servers.clone();
+                        let want = if pointed { Some(lo()) } else { marker() };
+                        assert_eq!(says(&s), want, "{cell}");
+                        assert!(!pointed || w.filters(), "{cell}");
+                        // (Unheard, a file that changed since says nothing.)
+                        let known = read && (bus == Bus::Heard || dropin == File::Whole);
+                        assert_eq!(s.other_vpn, is_vpn && known, "{cell}");
+                        assert!(!s.encrypted_dns, "{cell}: put right first");
+                        // Another process says the same.
+                        let other = LinuxSystemDns::over(w.os.clone(), STATE);
+                        assert!(other.snapshot().unwrap() == s, "{cell}");
+
+                        // What is done. A link alone is changed over the bus.
+                        let reads = w.reads();
+                        let mut to_tell =
+                            !(pointed || dropin == File::Whole && read && bus == Bus::Heard);
+                        w.os.get().told = match telling {
+                            0 => None,
+                            1 => Some(Err(io::ErrorKind::TimedOut)),
+                            _ => Some(Ok(Told::NoWay)),
+                        };
+                        let first = w.dns.set(&setting(Some(lo())));
+                        let failed = telling != 0 && to_tell;
+                        assert_eq!(first.is_err(), failed, "{cell}: {first:?}");
+                        if failed {
+                            // The drop-in is there again, and it had read the
+                            // one before: its own word is that it asks Faro.
+                            let its_word = bus == Bus::Heard && read;
+                            for n in 0..2 {
+                                let yes = w.servers() == Some(lo());
+                                // (The link was put right in between.)
+                                assert_eq!(yes, its_word && (fine || n > 0), "{cell}");
+                                assert!(!yes || w.filters(), "{cell}");
+                                let again = w.dns.set(&setting(Some(lo())));
+                                assert_eq!(again.is_err(), !its_word, "{cell}");
+                            }
+                            let tries = w.os.get().tries;
+                            let more = !its_word && telling == 2;
+                            assert_eq!(tries, if more { 3 } else { 1 }, "{cell}");
+                            to_tell = !its_word;
+                            w.os.get().now += TELL_AGAIN_MS;
+                        }
+                        w.os.get().told = None;
+                        w.point();
+                        assert_eq!(w.reads(), reads + u32::from(to_tell), "{cell}");
+
+                        // Only what is on a link stays where there is no bus.
+                        let stays = bus == Bus::None && !fine;
+                        let s = w.snapshot();
+                        let over_tls = stays && links == Links::TakeAllOverTls;
+                        assert_eq!(w.filters(), !stays, "{cell}");
+                        assert_eq!(s.encrypted_dns, over_tls, "{cell}");
+                        let want = if stays && !over_tls {
+                            marker()
+                        } else {
+                            Some(lo())
+                        };
+                        assert_eq!(says(&s), want, "{cell}");
+                        assert_eq!(s.other_vpn, is_vpn, "{cell}");
+                        for _ in 0..3 {
+                            w.point();
+                        }
+                        assert_eq!(w.reads(), reads + u32::from(to_tell), "{cell}: once");
+                        // The VPN ends: nothing is remembered of it.
+                        w.os.get().resolved.links.retain(|l| !l.vpn);
+                        assert!(!w.snapshot().other_vpn, "{cell}");
+
+                        w.restore();
+                        w.gone();
+                        assert!(w.os.get().resolved.servers.is_empty(), "{cell}");
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(cells, 864);
+}
+
+/// It doesn't run: nobody is asked, and it reads the drop-in when it starts.
+#[test]
+fn the_table_while_it_does_not_run() {
+    for (gone, before) in [(false, Some(lo())), (true, marker())] {
+        let w = World::resolved();
+        w.point();
+        w.stops();
+        if gone {
+            w.os.get().files.remove(RESOLVED_DROPIN);
+        }
+        assert_eq!(w.servers(), before);
+        w.point();
+        assert_eq!((w.servers(), w.reads()), (Some(lo()), 1), "not started");
+        let mut c = w.os.get();
+        c.services.resolved = true;
+        c.off_the_bus = true;
+        c.resolved_starts();
+        drop(c);
+        assert!(w.filters());
+        assert_eq!(w.servers(), Some(lo()));
+    }
+}
+
+/// What the running one has read is told by more than one sign.
+#[test]
+fn whether_it_has_read_the_file_is_never_guessed() {
+    let deaf = || {
+        let w = World::resolved();
+        w.point();
+        w.unheard(true);
+        w.os.get().no_bus = true;
+        assert_eq!(w.servers(), Some(lo()));
+        w
+    };
+    // Written again word for word: this run may have read another in between.
+    let w = deaf();
+    let whole = w.at(RESOLVED_DROPIN).unwrap();
+    w.put(RESOLVED_DROPIN, file("[Resolve]\n"));
+    assert_eq!(w.servers(), marker());
+    w.put(RESOLVED_DROPIN, whole.clone());
+    assert_eq!(w.servers(), marker());
+    w.point();
+    assert_eq!((w.servers(), w.reads()), (Some(lo()), 2));
+
+    // A file of the member's after Faro's: read by this run, or gone since,
+    // or not read yet.
+    let w = deaf();
+    w.members_file("zzz.conf", "[Resolve]\nDNSOverTLS=yes\n");
+    assert!(!w.filters());
+    assert_eq!(w.servers(), marker());
+    w.os.get().files.remove(&format!("{FOLDER}/zzz.conf"));
+    assert_eq!(w.servers(), marker());
+    w.point();
+    assert!(w.filters());
+    assert_eq!(w.servers(), Some(lo()));
+    w.put(
+        &format!("{FOLDER}/zzz.conf"),
+        file("[Resolve]\nDNS=8.8.8.8\n"),
+    );
+    assert_eq!(w.servers(), marker());
+    let reads = w.reads();
+    for _ in 0..3 {
+        w.point();
+        assert_eq!(w.servers(), marker());
+    }
+    assert_eq!(w.reads(), reads + 1, "it can't be put right");
+
+    // The clock was put back since it began: its list still says the truth.
+    let w = deaf();
+    w.os.get().files.remove(RESOLVED_DROPIN);
+    w.os.get().resolved_starts();
+    w.put(RESOLVED_DROPIN, whole.clone());
+    let mut c = w.os.get();
+    c.notice();
+    let now = c.clock;
+    for t in c.changed_at.values_mut() {
+        *t = 1;
+    }
+    (c.since, c.list_at) = (now, now + 1);
+    drop(c);
+    assert!(!w.filters());
+    assert_eq!(w.servers(), marker());
+    w.point();
+    assert!(w.filters());
+    assert_eq!(w.servers(), Some(lo()));
+
+    // A clock that was behind when it began: what Faro told it counts.
+    let w = deaf();
+    let mut c = w.os.get();
+    c.since = 1;
+    c.runs += 1;
+    drop(c);
+    assert_eq!(w.servers(), marker(), "another run than was told");
+    w.os.get().runs -= 1;
+    assert_eq!(w.servers(), Some(lo()));
+    let w = w.another_process();
+    assert_eq!(w.servers(), Some(lo()), "it is written down");
+
+    // Looked for between two runs; and a run of which nothing is to be seen.
+    let w = deaf();
+    for (n, want) in [(1, Some(lo())), (2, marker())] {
+        w.os.get().between_runs = n;
+        assert_eq!(w.servers(), want, "{n}");
+        w.os.get().between_runs = 0;
+    }
+
+    // Told, and it still doesn't list Faro: an error, and not every time a
+    // restart.
+    let w = deaf();
+    w.os.get().lists = Some("nameserver 8.8.8.8\n".into());
+    w.os.get().resolved_starts();
+    assert_eq!(w.servers(), marker());
+    for (n, (after, reads)) in [(0, 2), (1, 2), (20_000, 3), (39_999, 3), (1, 4)]
+        .into_iter()
+        .enumerate()
+    {
+        w.os.get().now += after;
+        assert!(w.dns.set(&setting(Some(lo()))).is_err());
+        assert_eq!(w.reads(), reads, "{n}");
+        assert_eq!(w.servers(), marker());
+    }
+}
+
+/// On the bus, but it doesn't answer: judged by its files, not an error at
+/// every look, of which nobody would hear.
+#[test]
+fn it_is_on_the_bus_and_does_not_answer() {
     let w = World::resolved();
     w.point();
-    // Not "on again" because nobody can be asked: restarted, it can.
+    w.os.get().silent = true;
+    assert_eq!(w.servers(), Some(lo()));
     w.link(|l| l.domains = words("~."));
     assert_eq!(w.servers(), marker());
-    w.unheard(true);
-    assert_eq!(w.servers(), marker());
     w.point();
-    assert_eq!((w.reads(), w.links_domains()), (2, words("")));
-    // That was before it was put right.
+    assert_eq!((w.reads(), w.servers()), (2, Some(lo())));
+    w.restore();
+}
+
+#[test]
+fn the_networks_are_known_while_it_is_not_on_the_bus() {
+    for networkds in [false, true] {
+        let w = World::resolved();
+        w.os.get().networkds = networkds;
+        w.point();
+        w.os.get().resolved.links.push(Link {
+            vpn: true,
+            ..network(5, "10.8.0.1", "~.")
+        });
+        w.unheard(true);
+        assert!(w.snapshot().other_vpn);
+        assert_eq!(w.automatic(), ips("10.8.0.1 192.168.1.1"));
+        // It ends; then another network; then none, for which the last one
+        // is better than nothing.
+        w.os.get().resolved.links.pop();
+        assert!(!w.snapshot().other_vpn);
+        assert_eq!(w.automatic(), ips("192.168.1.1"));
+        w.link(|l| *l = network(2, "10.0.0.1", "cafe.example"));
+        assert_eq!(w.servers(), Some(lo()));
+        assert_eq!(w.automatic(), ips("10.0.0.1"));
+        w.os.get().resolved.links.clear();
+        assert_eq!(w.automatic(), ips("10.0.0.1"));
+        assert_eq!(w.reads(), 1);
+    }
+}
+
+/// A link that Faro changed gets its `~.` back also if the end finds
+/// systemd-resolved off the bus.
+#[test]
+fn a_link_is_changed_back_once_it_is_on_the_bus_again() {
+    let w = World::resolved();
+    w.link(|l| l.domains = words("home.example ~."));
+    w.point();
+    assert_eq!(w.links_domains(), words("home.example"));
     w.unheard(true);
-    assert_eq!(w.servers(), Some(lo()));
-    w.unheard(false);
-    w.os.get().resolved.links.push(Link {
-        vpn: true,
-        ..network(5, "10.8.0.1", "~.")
-    });
-    assert!(w.snapshot().other_vpn);
-    w.unheard(true);
-    assert!(w.snapshot().other_vpn);
-    assert_eq!(w.automatic(), ips("10.8.0.1 192.168.1.1"));
-    // It writes its file all the same when the network is another.
-    let its = |s: &str| {
-        file(&format!(
-            "# This is /run/systemd/resolve/resolv.conf managed by man:systemd-resolved(8).\n\
-             nameserver 127.0.0.1\nnameserver ::1\n{s}"
-        ))
-    };
-    w.put(UPLINKS, its("nameserver 10.0.0.1\n"));
-    assert_eq!(w.automatic(), ips("10.0.0.1"));
-    // (As it is for a moment at a start.)
-    w.put(UPLINKS, its(""));
-    assert_eq!(w.automatic(), ips("10.8.0.1 192.168.1.1"));
+    w.restore();
+    assert_eq!(w.links_domains(), words("home.example ~."));
+    w.gone();
+    // It can't be told to do without Faro: a script that removes the package
+    // goes on all the same.
+    w.point();
+    w.os.get().told = Some(Ok(Told::NoWay));
+    w.restore();
+    w.gone();
 }
 
 #[test]

@@ -1,17 +1,21 @@
 //! systemd-resolved over D-Bus: what it asks, told to read its files again,
 //! told to leave a link's `~.`, and its word when something changes.
 //!
-//! None of this starts it. It is on the bus by a name that systemd would
+//! None of this starts resolved. It is on the bus by a name that systemd would
 //! start it for, and a member who stopped it wants it stopped.
+//!
+//! Where systemd isn't on the bus, `systemctl` tells it ([`super::systemctl`]).
 
 use super::bus::{ask, ask_for, connect, NETWORK_MANAGER, RESOLVED};
 use super::resolved::{Domain, Link, OverTls, Server, State, Told};
+use super::systemctl::{self, START_LIMIT, UNIT};
 use crate::tamper;
 use faro_platform::dns::{DnsChanged, DnsWatch};
 use futures_util::StreamExt as _;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io;
 use std::net::IpAddr;
+use std::path::Path;
 use std::thread::JoinHandle;
 use std::time::Duration;
 use zbus::export::serde::Serialize;
@@ -25,12 +29,11 @@ const NETWORKD: &str = "org.freedesktop.network1";
 const SYSTEMD: &str = "org.freedesktop.systemd1";
 const SYSTEMDS_PATH: &str = "/org/freedesktop/systemd1";
 const SYSTEMDS_MANAGER: &str = "org.freedesktop.systemd1.Manager";
-const UNIT: &str = "systemd-resolved.service";
 
 /// resolved's restart, a second try, and its return to the bus.
 const RESTART_LIMIT: Duration = Duration::from_secs(25);
-/// One start of it. (systemd's own limit is a minute and a half.)
-const START_LIMIT: Duration = Duration::from_secs(10);
+/// Its return to the bus after that.
+const BUS_LIMIT: Duration = Duration::from_secs(5);
 const POLL: Duration = Duration::from_millis(30);
 
 type Dict = HashMap<String, OwnedValue>;
@@ -239,7 +242,7 @@ async fn read_state(conn: &zbus::Connection) -> zbus::Result<State> {
     state.servers = global.into_iter().map(|(_, s)| s).collect();
     state.links.extend(delegates(conn, state.over_tls).await?);
     if !state.links.is_empty() {
-        let vpns = vpns(conn, &state).await;
+        let vpns = vpns(conn, &state.links).await;
         for l in &mut state.links {
             l.vpn = vpns.contains(&l.index);
         }
@@ -289,7 +292,8 @@ async fn delegates(conn: &zbus::Connection, over_tls: OverTls) -> zbus::Result<V
     Ok(all)
 }
 
-fn name_of(index: u32) -> Option<String> {
+/// The link's name; `None` if there is no such link.
+pub fn name_of(index: u32) -> Option<String> {
     let mut name = [0u8; libc::IF_NAMESIZE];
     // SAFETY: a buffer of the length that the call wants.
     let found = unsafe { libc::if_indextoname(index, name.as_mut_ptr().cast()) };
@@ -299,23 +303,40 @@ fn name_of(index: u32) -> Option<String> {
     })
 }
 
-/// The links that are a VPN's. One that NetworkManager has without a tunnel
-/// (IPsec) puts its servers on the link that it goes over.
-async fn vpns(conn: &zbus::Connection, state: &State) -> BTreeSet<u32> {
-    let mut all: BTreeSet<u32> = match tamper::kernels_network() {
+/// The same for links that resolved didn't name itself. `bus`: `None` if none
+/// is to be asked.
+pub fn vpns_among(bus: Option<Option<&str>>, links: &[Link]) -> BTreeSet<u32> {
+    if let Some(bus) = bus {
+        let theirs = links.to_vec();
+        let all = ask(bus, |conn| async move { Ok(vpns(&conn, &theirs).await) });
+        if let Ok(Some(all)) = all {
+            return all;
+        }
+    }
+    tunnels()
+}
+
+fn tunnels() -> BTreeSet<u32> {
+    match tamper::kernels_network() {
         Ok(n) => tamper::tunnels(&n).collect(),
         Err(e) => {
             tracing::warn!(error = %e, "dns: can't tell which links are a VPN's");
             BTreeSet::new()
         }
-    };
+    }
+}
+
+/// The links that are a VPN's. One that NetworkManager has without a tunnel
+/// (IPsec) puts its servers on the link that it goes over.
+async fn vpns(conn: &zbus::Connection, links: &[Link]) -> BTreeSet<u32> {
+    let mut all = tunnels();
     // Asked only where it makes a difference: for a link that is no tunnel.
     let unknown = |l: &Link| l.takes_all() && !all.contains(&l.index);
-    if state.links.iter().any(unknown) {
+    if links.iter().any(unknown) {
         if let Ok(true) = has_owner(conn, NETWORK_MANAGER).await {
             let theirs = tamper::vpns_of_network_manager(conn).await;
             let theirs: Vec<String> = theirs.unwrap_or_default().concat();
-            let links = state.links.iter().filter(|l| theirs.contains(&l.name));
+            let links = links.iter().filter(|l| theirs.contains(&l.name));
             all.extend(links.map(|l| l.index));
         }
     }
@@ -330,60 +351,78 @@ async fn vpns(conn: &zbus::Connection, state: &State) -> BTreeSet<u32> {
 /// at that moment may take five seconds. systemd counts such restarts, and
 /// refuses the next one after too many in a short time, which leaves resolved
 /// dead: then the count is forgotten and it is started once more.
-pub fn read_again(bus: Option<&str>, anew: bool) -> io::Result<Told> {
-    let told = ask_for(RESTART_LIMIT, bus, move |conn| async move {
-        if !has_owner(&conn, SYSTEMD).await? {
-            return if has_owner(&conn, RESOLVED).await? {
-                Err(zbus::Error::Failure(
-                    "systemd-resolved runs without systemd, and can't be told".into(),
-                ))
-            } else {
-                Ok(Told::NotRunning)
-            };
-        }
-        let manager = properties(&conn, SYSTEMD, SYSTEMDS_PATH, SYSTEMDS_MANAGER);
-        if get::<String>(&mut manager.await?, "SystemState").as_deref() == Some("stopping") {
-            return Ok(Told::ShuttingDown);
-        }
-        let unit: OwnedObjectPath = match systemd(&conn, "GetUnit", &(UNIT,)).await {
-            Ok(path) => path,
-            Err(zbus::Error::MethodError(name, ..))
-                if name.as_str() == "org.freedesktop.systemd1.NoSuchUnit" =>
-            {
-                return Ok(Told::NotRunning)
+///
+/// `bus`: `None` if none is to be asked. Without one, or if systemd isn't on
+/// it, `systemctl` restarts it. `root`: `/`, or a test's folder.
+pub fn read_again(bus: Option<Option<&str>>, root: &Path, anew: bool) -> io::Result<Told> {
+    if let Some(bus) = bus {
+        let told = ask_for(RESTART_LIMIT, bus, move |conn| async move {
+            if !has_owner(&conn, SYSTEMD).await? {
+                return Ok(None);
             }
-            Err(e) => return Err(e),
-        };
-        // Somebody else may be starting or stopping it just now.
-        let (state, can_reload) = settled(&conn, &unit).await?;
-        match state.as_str() {
-            "active" => {
-                let how = if can_reload && !anew {
-                    "ReloadUnit"
-                } else {
-                    "RestartUnit"
+            let told = tell(&conn, anew).await?;
+            if told == Told::Yes {
+                // Its own word is better than its files. But if it doesn't come
+                // to the bus, it has read them all the same.
+                let on_the_bus = async {
+                    while !has_owner(&conn, RESOLVED).await? {
+                        tokio::time::sleep(POLL).await;
+                    }
+                    Ok::<_, zbus::Error>(())
                 };
-                let _job: OwnedObjectPath = systemd(&conn, how, &(UNIT, "replace")).await?;
+                if let Ok(r) = tokio::time::timeout(BUS_LIMIT, on_the_bus).await {
+                    r?;
+                }
             }
-            "failed" => start_again(&conn).await?,
-            _ => return Ok(Told::NotRunning),
+            Ok(Some(told))
+        })?;
+        if let Some(told) = told.flatten() {
+            return Ok(told);
         }
-        if settled(&conn, &unit).await?.0 != "active" {
-            tracing::warn!("dns: systemd-resolved didn't come back; starting it once more");
-            start_again(&conn).await?;
-            let state = settled(&conn, &unit).await?.0;
-            if state != "active" {
-                return Err(zbus::Error::Failure(format!(
-                    "systemd-resolved doesn't start (it is {state})"
-                )));
-            }
+    }
+    systemctl::restart(root)
+}
+
+async fn tell(conn: &zbus::Connection, anew: bool) -> zbus::Result<Told> {
+    let manager = properties(conn, SYSTEMD, SYSTEMDS_PATH, SYSTEMDS_MANAGER);
+    if get::<String>(&mut manager.await?, "SystemState").as_deref() == Some("stopping") {
+        return Ok(Told::ShuttingDown);
+    }
+    let unit: OwnedObjectPath = match systemd(conn, "GetUnit", &(UNIT,)).await {
+        Ok(path) => path,
+        Err(zbus::Error::MethodError(name, ..))
+            if name.as_str() == "org.freedesktop.systemd1.NoSuchUnit" =>
+        {
+            return Ok(Told::NotRunning)
         }
-        while !has_owner(&conn, RESOLVED).await? {
-            tokio::time::sleep(POLL).await;
+        Err(e) => return Err(e),
+    };
+    // Somebody else may be starting or stopping it just now.
+    let (state, can_reload) = settled(conn, &unit).await?;
+    match state.as_str() {
+        "active" => {
+            let how = if can_reload && !anew {
+                "ReloadUnit"
+            } else {
+                "RestartUnit"
+            };
+            let _job: OwnedObjectPath = systemd(conn, how, &(UNIT, "replace")).await?;
         }
-        Ok(Told::Yes)
-    })?;
-    Ok(told.unwrap_or(Told::NotRunning))
+        "failed" => start_again(conn).await?,
+        _ => return Ok(Told::NotRunning),
+    }
+    // (It is active only once it has read its files.)
+    if settled(conn, &unit).await?.0 != "active" {
+        tracing::warn!("dns: systemd-resolved didn't come back; starting it once more");
+        start_again(conn).await?;
+        let state = settled(conn, &unit).await?.0;
+        if state != "active" {
+            return Err(zbus::Error::Failure(format!(
+                "systemd-resolved doesn't start (it is {state})"
+            )));
+        }
+    }
+    Ok(Told::Yes)
 }
 
 async fn systemd<B, R>(conn: &zbus::Connection, method: &str, body: &B) -> zbus::Result<R>

@@ -3,11 +3,13 @@
 
 use super::listeners::{self, TABLES};
 use super::plan::Services;
-use super::resolved::{Domain, State, Told};
+use super::resolved::{Domain, Link, State, Told};
 use super::resolved_bus::{self, BusWatch};
+use super::unheard::Run;
 use super::watch::FileWatch;
 use super::{bus, nscd, DnsOs, Entry, LinuxSystemDns, What, WhatToWatch};
 use faro_platform::dns::{DnsChanged, DnsWatch};
+use std::collections::BTreeSet;
 use std::ffi::{CStr, CString};
 use std::io::{self, Read as _, Write as _};
 use std::net::IpAddr;
@@ -26,12 +28,17 @@ use std::time::Instant;
 /// owner's.)
 const MOST_BYTES: u64 = 32 * 1024 * 1024;
 
-/// systemd's own note of the unit, made when it starts and gone when it has
-/// stopped.
+/// systemd's own note of the unit: a link to the number of this run, made anew
+/// before each start of the program and gone when it has stopped.
 const RESOLVED_RUNS: &str = "/run/systemd/units/invocation:systemd-resolved.service";
 
 /// It runs as the user that this belongs to.
 const RESOLVEDS_FOLDER: &str = "/run/systemd/resolve";
+
+/// Where glibc asks it.
+const RESOLVEDS_SOCKET: &str = "/run/systemd/resolve/io.systemd.Resolve";
+/// There where systemd runs the computer.
+const SYSTEMD_RUNS: &str = "/run/systemd/system";
 
 /// Which bus is asked.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -85,6 +92,12 @@ impl RealOs {
             BusAt::System => Ok(None),
             BusAt::Address(a) => Ok(Some(a)),
         }
+    }
+
+    /// The bus' address as the questions want it; `None` if none is to be
+    /// asked.
+    fn maybe_bus(&self) -> Option<Option<&str>> {
+        self.bus().ok()
     }
 
     fn at(&self, path: &str) -> PathBuf {
@@ -298,6 +311,25 @@ impl DnsOs for RealOs {
         }
     }
 
+    fn changed_at(&self, path: &str) -> io::Result<Option<u64>> {
+        match std::fs::symlink_metadata(self.at(path)) {
+            Ok(m) => {
+                // Not the time of the content, which anybody can set.
+                let nanos = i128::from(m.ctime()) * 1_000_000_000 + i128::from(m.ctime_nsec());
+                Ok(Some(u64::try_from(nanos).unwrap_or(0)))
+            }
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                ) =>
+            {
+                Ok(None)
+            }
+            Err(e) => Err(e),
+        }
+    }
+
     fn services(&self) -> io::Result<Services> {
         let mut services = match &self.bus {
             BusAt::Nowhere => Services::default(),
@@ -305,13 +337,12 @@ impl DnsOs for RealOs {
             BusAt::Address(a) => bus::services(Some(a))?,
         };
         // Without a bus, or not on it yet.
-        services.resolved |= if self.at("/run/systemd/system").is_dir() {
+        services.resolved |= if self.at(SYSTEMD_RUNS).is_dir() {
             // Not by connecting to it: systemd 258 and later would start it
             // for that. This link is there while the unit runs.
             std::fs::symlink_metadata(self.at(RESOLVED_RUNS)).is_ok()
         } else {
-            // glibc asks it here.
-            UnixStream::connect(self.at("/run/systemd/resolve/io.systemd.Resolve")).is_ok()
+            UnixStream::connect(self.at(RESOLVEDS_SOCKET)).is_ok()
         };
         Ok(services)
     }
@@ -340,6 +371,33 @@ impl DnsOs for RealOs {
         // socket of its own made it (258 and later), it is root's until then.
         let folder = std::fs::symlink_metadata(self.at(RESOLVEDS_FOLDER)).ok()?;
         Some(folder.uid()).filter(|user| *user != 0)
+    }
+
+    fn resolveds_run(&self) -> io::Result<Option<Run>> {
+        // Without systemd: when it made its socket.
+        let by_systemd = self.at(SYSTEMD_RUNS).is_dir();
+        let note = if by_systemd {
+            RESOLVED_RUNS
+        } else {
+            RESOLVEDS_SOCKET
+        };
+        let Some(since) = self.changed_at(note)? else {
+            return Ok(None);
+        };
+        let id = match std::fs::read_link(self.at(note)) {
+            Ok(number) => number.to_string_lossy().into_owned(),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(_) => since.to_string(),
+        };
+        Ok(Some(Run { id, since }))
+    }
+
+    fn link_name(&self, index: u32) -> Option<String> {
+        resolved_bus::name_of(index)
+    }
+
+    fn vpns(&self, links: &[Link]) -> BTreeSet<u32> {
+        resolved_bus::vpns_among(self.maybe_bus(), links)
     }
 
     fn own_addresses(&self) -> io::Result<Vec<IpAddr>> {
@@ -400,9 +458,7 @@ impl DnsOs for RealOs {
     }
 
     fn resolved_reads_again(&self, anew: bool) -> io::Result<Told> {
-        self.bus().map_or(Ok(Told::NotRunning), |bus| {
-            resolved_bus::read_again(bus, anew)
-        })
+        resolved_bus::read_again(self.maybe_bus(), &self.root, anew)
     }
 
     fn set_link_domains(&self, link: u32, domains: &[Domain]) -> io::Result<()> {

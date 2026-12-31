@@ -35,6 +35,8 @@ struct Computer {
     /// from its folder at [`DnsOs::resolved_reads_again`].
     resolved: State,
     reads: u32,
+    /// How often it was told in vain.
+    tries: u32,
     /// What telling it comes to.
     told: Option<Result<Told, io::ErrorKind>>,
     /// Links that can't be changed.
@@ -44,15 +46,130 @@ struct Computer {
     answering: Vec<u32>,
     /// systemd-resolved runs, but isn't on the bus.
     off_the_bus: bool,
+    /// It is on the bus and doesn't answer.
+    silent: bool,
+    /// There is none: a restart doesn't bring it back.
+    no_bus: bool,
+    /// It can read its files without a restart (systemd 257).
+    reloads: bool,
+    /// systemd-networkd manages the links, not NetworkManager.
+    networkds: bool,
+    /// The computer's clock, which goes on by one at every change that is
+    /// noticed; what was there then; and when what changed.
+    clock: u64,
+    noticed: BTreeMap<String, Entry>,
+    changed_at: BTreeMap<String, u64>,
+    /// systemd-resolved's runs so far, when this one began, and when it wrote
+    /// its list.
+    runs: u64,
+    since: u64,
+    /// So many times more it can't be seen which run it is.
+    between_runs: u32,
+    list_at: u64,
+    /// It lists only this, whatever its files say: it reads others.
+    lists: Option<String>,
     /// Whose folder is systemd-resolved's.
     folders_user: Option<u32>,
     folders: Vec<(String, u32)>,
 }
 
 impl Computer {
+    /// Give the files that changed, by whatever hand, their time.
+    fn notice(&mut self) {
+        let paths: BTreeSet<&String> = self.files.keys().chain(self.noticed.keys()).collect();
+        for path in paths {
+            let (now, before) = (self.files.get(path), self.noticed.get(path));
+            if now == before {
+                continue;
+            }
+            self.clock += 1;
+            self.changed_at.insert(path.clone(), self.clock);
+            // Replaced or removed: that changes the folder, too.
+            self.changed_at
+                .insert(folder_of(path).to_owned(), self.clock);
+        }
+        self.noticed = self.files.clone();
+    }
+
+    /// Its list of its servers and the links'.
+    fn list(&self) -> String {
+        if let Some(list) = &self.lists {
+            return list.clone();
+        }
+        let mut text =
+            "# This is /run/systemd/resolve/resolv.conf managed by man:systemd-resolved(8).\n"
+                .to_owned();
+        let links = self.resolved.links.iter().filter(|l| !l.delegate);
+        for s in self
+            .resolved
+            .servers
+            .iter()
+            .chain(links.flat_map(|l| &l.servers))
+        {
+            text += &format!("nameserver {}\n", s.ip);
+        }
+        text
+    }
+
+    /// The notes of the links: `path` is a folder, or a file in it.
+    fn links_notes(&self, path: &str) -> Vec<(String, String)> {
+        let folder = [unheard::NETWORKDS_LINKS, unheard::RESOLVEDS_LINKS]
+            .into_iter()
+            .find(|f| path.starts_with(f));
+        let Some(folder) = folder else {
+            return Vec::new();
+        };
+        let links = self.resolved.links.iter().filter(|l| !l.delegate);
+        links
+            .filter_map(|l| {
+                let words = |only_route: Option<bool>| {
+                    let its = l.domains.iter();
+                    let its = its.filter(|d| only_route.is_none_or(|r| r == d.route_only));
+                    let mark = |d: &Domain| match only_route {
+                        None if d.route_only => format!("~{}", d.name),
+                        _ => d.name.clone(),
+                    };
+                    its.map(mark).collect::<Vec<_>>().join(" ")
+                };
+                let servers: Vec<String> = l.servers.iter().map(|s| s.ip.to_string()).collect();
+                let tls = match l.over_tls {
+                    resolved::OverTls::No => "no",
+                    resolved::OverTls::Opportunistic => "opportunistic",
+                    resolved::OverTls::Yes => "yes",
+                };
+                let servers = servers.join(" ");
+                let text = match (folder, self.networkds) {
+                    (unheard::NETWORKDS_LINKS, true) => format!(
+                        "ADMIN_STATE=configured\nDNS={servers}\nDOMAINS={}\nROUTE_DOMAINS={}\nDNS_OVER_TLS={tls}\n",
+                        words(Some(false)),
+                        words(Some(true))
+                    ),
+                    (unheard::NETWORKDS_LINKS, false) => "ADMIN_STATE=unmanaged\n".to_owned(),
+                    (_, false) => format!(
+                        "DNSOVERTLS={tls}\nDEFAULT_ROUTE={}\nSERVERS={servers}\nDOMAINS={}\n",
+                        if l.default_route { "yes" } else { "no" },
+                        words(None)
+                    ),
+                    _ => return None,
+                };
+                Some((format!("{folder}/{}", l.index), text))
+            })
+            .collect()
+    }
+
     /// As resolved does it: the files in the order of their names; an empty
     /// value empties the list.
     fn resolved_starts(&mut self) {
+        self.notice();
+        self.runs += 1;
+        self.clock += 1;
+        self.since = self.clock;
+        self.reads_its_files();
+    }
+
+    fn reads_its_files(&mut self) {
+        self.notice();
+        let before = self.list();
         let s = &mut self.resolved;
         (s.servers, s.domains, s.over_tls) = Default::default();
         for (path, entry) in &self.files {
@@ -79,6 +196,11 @@ impl Computer {
                 }
             }
         }
+        // (As systemd 259: one that says the same stays.)
+        if self.list_at == 0 || self.lists.is_some() || self.list() != before {
+            self.clock += 1;
+            self.list_at = self.clock;
+        }
     }
 }
 
@@ -102,11 +224,22 @@ impl Fake {
 
 impl DnsOs for Fake {
     fn entry(&self, path: &str) -> io::Result<Option<Entry>> {
-        Ok(self.get().files.get(path).cloned())
+        let c = self.get();
+        if let Some(e) = c.files.get(path) {
+            return Ok(Some(e.clone()));
+        }
+        if path == RESOLVEDS_FILES[1] && c.runs > 0 {
+            return Ok(Some(file(&c.list())));
+        }
+        let note = c.links_notes(path).into_iter().find(|(p, _)| p == path);
+        Ok(note.map(|(_, text)| file(&text)))
     }
     fn files_in(&self, folder: &str) -> io::Result<Vec<String>> {
         let inside = |p: &&String| p.rsplit_once('/').is_some_and(|(f, _)| f == folder);
-        Ok(self.get().files.keys().filter(inside).cloned().collect())
+        let c = self.get();
+        let mut all: Vec<String> = c.files.keys().filter(inside).cloned().collect();
+        all.extend(c.links_notes(folder).into_iter().map(|(p, _)| p));
+        Ok(all)
     }
     fn put(&self, path: &str, what: &What, mode: u32, owner: Option<(u32, u32)>) -> io::Result<()> {
         self.change(path)?;
@@ -146,6 +279,19 @@ impl DnsOs for Fake {
         }
         Ok(())
     }
+    fn changed_at(&self, path: &str) -> io::Result<Option<u64>> {
+        let mut c = self.get();
+        c.notice();
+        if path == RESOLVEDS_FILES[1] && !c.files.contains_key(path) {
+            return Ok((c.list_at > 0).then_some(c.list_at));
+        }
+        // (A folder is there for as long as anything ever was in it.)
+        let gone = c.changed_at.contains_key(path)
+            && !c.files.contains_key(path)
+            && path.rsplit('/').next().unwrap().contains(".conf")
+            && !path.ends_with(".d");
+        Ok(c.changed_at.get(path).copied().filter(|_| !gone))
+    }
     fn services(&self) -> io::Result<Services> {
         let c = self.get();
         if c.services_fail {
@@ -160,6 +306,28 @@ impl DnsOs for Fake {
     fn resolveds_user(&self) -> Option<u32> {
         self.get().folders_user
     }
+    fn resolveds_run(&self) -> io::Result<Option<Run>> {
+        let mut c = self.get();
+        if c.between_runs > 0 {
+            c.between_runs -= 1;
+            return Ok(None);
+        }
+        Ok(c.services.resolved.then(|| Run {
+            id: format!("run{}", c.runs),
+            since: c.since,
+        }))
+    }
+    fn link_name(&self, index: u32) -> Option<String> {
+        let c = self.get();
+        let link = c.resolved.links.iter().find(|l| l.index == index);
+        link.map(|l| l.name.clone())
+    }
+    fn vpns(&self, links: &[Link]) -> BTreeSet<u32> {
+        let c = self.get();
+        let vpns = c.resolved.links.iter().filter(|l| l.vpn).map(|l| l.index);
+        vpns.filter(|i| links.iter().any(|l| l.index == *i))
+            .collect()
+    }
     fn own_addresses(&self) -> io::Result<Vec<IpAddr>> {
         Ok(self.get().own.clone())
     }
@@ -173,6 +341,9 @@ impl DnsOs for Fake {
     fn resolved(&self) -> io::Result<Option<State>> {
         let c = self.get();
         let heard = c.services.resolved && !c.off_the_bus;
+        if heard && c.silent {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
         Ok(heard.then(|| c.resolved.clone()))
     }
     fn resolved_reads_again(&self, anew: bool) -> io::Result<Told> {
@@ -183,22 +354,30 @@ impl DnsOs for Fake {
         match c.told {
             None | Some(Ok(Told::Yes)) => {
                 assert!(anew || !c.off_the_bus, "it would never be heard");
-                c.off_the_bus = false;
+                c.off_the_bus = c.no_bus;
+                c.silent = false;
                 c.reads += 1;
                 // (As systemd 259, which can be told without a restart.)
                 let domains = c.resolved.domains.clone();
-                c.resolved_starts();
+                if c.reloads && !anew {
+                    c.reads_its_files();
+                } else {
+                    c.resolved_starts();
+                }
                 if !anew && c.resolved.domains.is_empty() {
                     c.resolved.domains = domains;
                 }
                 Ok(Told::Yes)
             }
-            Some(r) => Ok(r?),
+            Some(r) => {
+                c.tries += 1;
+                Ok(r?)
+            }
         }
     }
     fn set_link_domains(&self, link: u32, domains: &[Domain]) -> io::Result<()> {
         let mut c = self.get();
-        if c.fixed {
+        if c.fixed || c.off_the_bus {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
         let link = c.resolved.links.iter_mut().find(|l| l.index == link);
