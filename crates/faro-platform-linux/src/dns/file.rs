@@ -8,11 +8,15 @@
 //! | `about` | What `/etc/resolv.conf` was: `kind=file`, `kind=link` (with `target=`, its own words) or `kind=none`, and `mode=` (octal), `uid=`, `gid=` |
 //! | `resolv.conf` | Its content, byte for byte, if it was a file |
 //! | `pointed` | Faro's own note: `servers=`, the addresses this computer was pointed at, `network=`, the servers the network had, and `since=`, those that a rewrite nobody signed named since |
+//! | `resolved` | The same for systemd-resolved, there while Faro's drop-in is: [`Note`] |
+//!
+//! The first three are there only if `/etc/resolv.conf` itself was changed.
 //!
 //! `about` is written after `resolv.conf`, so an `about` that is there speaks
 //! of something whole.
 
 use super::conf;
+use super::resolved::Note;
 use super::{DnsOs, Entry, What};
 use std::io;
 use std::net::IpAddr;
@@ -54,6 +58,7 @@ pub struct Store {
     about: String,
     content: String,
     pointed: String,
+    resolved: String,
 }
 
 impl Store {
@@ -68,6 +73,7 @@ impl Store {
             about: format!("{folder}/about"),
             content: format!("{folder}/resolv.conf"),
             pointed: format!("{folder}/pointed"),
+            resolved: format!("{folder}/resolved"),
             folder,
         }
     }
@@ -113,7 +119,7 @@ impl Store {
     }
 
     pub fn keep_original(&self, os: &dyn DnsOs, entry: Option<&Entry>) -> io::Result<()> {
-        os.make_folder(&self.folder)?;
+        os.make_folder(&self.folder, 0o700)?;
         let mut about = String::from("# What /etc/resolv.conf was before Faro.\n");
         match entry {
             None => about += "kind=none\n",
@@ -154,7 +160,7 @@ impl Store {
     }
 
     pub fn keep_pointed(&self, os: &dyn DnsOs, pointed: &Pointed) -> io::Result<()> {
-        os.make_folder(&self.folder)?;
+        os.make_folder(&self.folder, 0o700)?;
         let text = format!(
             "servers={}\nnetwork={}\nsince={}\n",
             conf::words(&pointed.servers),
@@ -164,13 +170,35 @@ impl Store {
         os.put(&self.pointed, &What::File(text.into_bytes()), 0o600, None)
     }
 
-    /// Forget all of it, once it is put back. `about` goes first: what is left
-    /// after a crash is then no original.
+    pub fn resolved(&self, os: &dyn DnsOs) -> Kept<Note> {
+        match text(os, &self.resolved) {
+            Kept::There(t) => Note::read(&t).map_or(Kept::Broken, Kept::There),
+            Kept::Missing => Kept::Missing,
+            Kept::Broken => Kept::Broken,
+            Kept::Hidden => Kept::Hidden,
+        }
+    }
+
+    pub fn keep_resolved(&self, os: &dyn DnsOs, note: &Note) -> io::Result<()> {
+        os.make_folder(&self.folder, 0o700)?;
+        let text = note.text();
+        os.put(&self.resolved, &What::File(text.into_bytes()), 0o600, None)
+    }
+
+    /// Forget all of it, once it is put back.
     pub fn forget(&self, os: &dyn DnsOs) -> io::Result<()> {
+        self.forget_file(os)?;
+        os.remove(&self.resolved)?;
+        os.remove_folder(&self.folder)
+    }
+
+    /// Forget what is about `/etc/resolv.conf`. `about` goes first: what is
+    /// left after a crash is then no original.
+    pub fn forget_file(&self, os: &dyn DnsOs) -> io::Result<()> {
         for path in [&self.about, &self.content, &self.pointed] {
             os.remove(path)?;
         }
-        os.remove_folder(&self.folder)
+        Ok(())
     }
 }
 

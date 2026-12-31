@@ -240,9 +240,7 @@ pub fn usable(servers: &[IpAddr], faros: &[IpAddr]) -> Vec<IpAddr> {
 /// only for the comment.
 pub fn faros_version(original: &str, servers: &[IpAddr], network: &[IpAddr]) -> String {
     let mut text = header();
-    if !network.is_empty() {
-        text += &format!("{NETWORK}{}\n", words(network));
-    }
+    text += &network_comment(network);
     for line in parse(original).kept {
         text += &format!("{line}\n");
     }
@@ -250,6 +248,15 @@ pub fn faros_version(original: &str, servers: &[IpAddr], network: &[IpAddr]) -> 
         text += &format!("nameserver {ip}\n");
     }
     text
+}
+
+/// The comment that says which servers there were; nothing if there were none.
+pub fn network_comment(network: &[IpAddr]) -> String {
+    if network.is_empty() {
+        String::new()
+    } else {
+        format!("{NETWORK}{}\n", words(network))
+    }
 }
 
 /// The network's servers, from the comment in Faro's version.

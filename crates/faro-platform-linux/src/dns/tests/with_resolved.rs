@@ -1,0 +1,479 @@
+//! systemd-resolved among them. The real one is in `faro-service`
+//! (`runtime/dns/linux_rig.rs`); one on a bus of the test's own is in
+//! `tests/dns_resolved.rs`.
+
+use super::*;
+use resolved::OverTls;
+
+const FOLDER: &str = "/etc/systemd/resolved.conf.d";
+const NOTE: &str = "/var/lib/faro/dns-original/resolved";
+const STUB: &str = RESOLVEDS_FILES[0];
+const UPLINKS: &str = RESOLVEDS_FILES[1];
+
+fn words(s: &str) -> Vec<Domain> {
+    let word = |w: &str| Domain {
+        name: w.trim_start_matches('~').into(),
+        route_only: w.starts_with('~'),
+    };
+    s.split_whitespace().map(word).collect()
+}
+
+fn network(index: u32, servers: &str, domains: &str) -> Link {
+    Link {
+        index,
+        name: format!("link{index}"),
+        servers: ips(servers).into_iter().map(Server::from).collect(),
+        domains: words(domains),
+        default_route: true,
+        ..Link::default()
+    }
+}
+
+impl World {
+    /// Ubuntu's: `resolv.conf` is resolved's, and a home network.
+    fn resolved() -> World {
+        let w = World::empty();
+        w.put(RESOLV_CONF, link("../run/systemd/resolve/stub-resolv.conf"));
+        w.put(
+            STUB,
+            file("nameserver 127.0.0.53\noptions edns0 trust-ad\n"),
+        );
+        w.put(UPLINKS, file("nameserver 192.168.1.1\n"));
+        w.put(BOOT_ID, file("first\n"));
+        let mut c = w.os.get();
+        c.services.resolved = true;
+        c.resolved.links = vec![network(2, "192.168.1.1", "home.example")];
+        c.resolved.fallback = vec![ips("9.9.9.9")[0].into()];
+        c.resolved_starts();
+        drop(c);
+        w
+    }
+
+    fn dropin(&self) -> String {
+        entry_text(&self.at(RESOLVED_DROPIN).unwrap()).unwrap()
+    }
+
+    fn link(&self, change: impl FnOnce(&mut Link)) {
+        change(&mut self.os.get().resolved.links[0]);
+    }
+
+    fn links_domains(&self) -> Vec<Domain> {
+        self.os.get().resolved.links[0].domains.clone()
+    }
+
+    fn reads(&self) -> u32 {
+        self.os.get().reads
+    }
+
+    /// The member puts a file in resolved's folder and restarts it.
+    fn members_file(&self, name: &str, text: &str) {
+        self.put(&format!("{FOLDER}/{name}"), file(text));
+        self.os.get().resolved_starts();
+    }
+
+    fn gone(&self) {
+        assert!(self.at(RESOLVED_DROPIN).is_none());
+        self.nothing_kept();
+    }
+}
+
+#[test]
+fn told_once_and_put_back() {
+    let w = World::resolved();
+    let before = w.os.get().resolved.clone();
+    assert_eq!(w.servers(), None);
+    assert_eq!(w.automatic(), ips("192.168.1.1"));
+    assert!(w.os.get().changed.is_empty() && w.reads() == 0);
+
+    w.point();
+    assert_eq!(w.servers(), Some(lo()));
+    assert_eq!(w.automatic(), ips("192.168.1.1"), "also while pointed");
+    let e = w.at(RESOLVED_DROPIN).unwrap();
+    assert_eq!((e.mode, e.uid, e.gid), (0o644, 0, 0));
+    assert!(w.os.get().folders.contains(&(FOLDER.into(), 0o755)));
+    assert_eq!(
+        w.at(RESOLV_CONF),
+        Some(link("../run/systemd/resolve/stub-resolv.conf")),
+        "leads to resolved already"
+    );
+    assert_eq!(w.links_domains(), words("home.example"));
+    assert_eq!(w.reads(), 1);
+
+    // Again: nothing to do.
+    w.os.get().changed.clear();
+    w.point();
+    assert_eq!((w.reads(), w.os.get().changed.len()), (1, 0));
+    // Another process that takes over: neither.
+    let w = w.another_process();
+    w.point();
+    assert_eq!((w.reads(), w.os.get().changed.len()), (1, 0));
+    // IPv6 went away.
+    w.dns.set(&setting(Some(ips("127.0.0.1")))).unwrap();
+    assert_eq!(w.servers(), Some(ips("127.0.0.1")));
+    assert_eq!(w.reads(), 2);
+
+    // Another network: its server, and nothing to report.
+    w.link(|l| *l = network(2, "10.0.0.1 10.0.0.2", "cafe.example"));
+    assert_eq!(w.servers(), Some(ips("127.0.0.1")));
+    assert_eq!(w.automatic(), ips("10.0.0.1 10.0.0.2"));
+    w.link(|l| *l = network(2, "192.168.1.1", "home.example"));
+
+    w.dns.set(&setting(None)).unwrap();
+    w.gone();
+    assert!(w.os.get().folders.iter().all(|(p, _)| p != FOLDER));
+    assert!(w.os.get().resolved == before);
+    let reads = w.reads();
+    w.restore();
+    assert_eq!(w.reads(), reads, "nothing to put back");
+}
+
+#[test]
+fn the_members_own_servers_are_kept_and_come_back() {
+    let w = World::resolved();
+    w.members_file(
+        "dns_servers.conf",
+        "[Resolve]\nDNS=8.8.8.8\nDomains=~. corp.example\nDNSOverTLS=yes\n",
+    );
+    let before = w.os.get().resolved.clone();
+    assert_eq!(w.automatic(), ips("8.8.8.8 192.168.1.1"));
+    w.point();
+    // Theirs is read first, so Faro's lists win.
+    assert_eq!(w.servers(), Some(lo()));
+    assert_eq!(w.os.get().resolved.domains, words("~. corp.example"));
+    assert_eq!(w.automatic(), ips("8.8.8.8 192.168.1.1"));
+    assert!(w.dropin().contains("# Without Faro: 8.8.8.8\n"));
+    // The note is lost: what the drop-in says.
+    w.os.get().files.remove(NOTE);
+    let w = w.another_process();
+    assert_eq!(w.servers(), Some(lo()));
+    assert_eq!(w.automatic(), ips("192.168.1.1 8.8.8.8"));
+    w.point();
+    assert!(w.at(NOTE).is_some());
+    w.restore();
+    w.gone();
+    assert!(w.os.get().resolved == before);
+}
+
+#[test]
+fn a_network_that_takes_every_name_is_put_right_and_changed_back() {
+    let w = World::resolved();
+    w.link(|l| l.domains = words("home.example ~."));
+    w.point();
+    assert_eq!(w.servers(), Some(lo()));
+    assert_eq!(w.links_domains(), words("home.example"));
+    // Again while pointed: a change.
+    w.link(|l| l.domains = words("~."));
+    let s = w.snapshot();
+    assert_eq!(s.targets[0].servers, marker());
+    assert!(!s.encrypted_dns && !s.other_vpn);
+    let reads = w.reads();
+    w.point();
+    assert_eq!(w.servers(), Some(lo()));
+    assert_eq!(w.reads(), reads, "resolved reads nothing for that");
+    let w = w.another_process();
+    w.restore();
+    assert_eq!(w.links_domains(), words("~."), "as it was last");
+
+    // Somebody set it since, or the computer started again: left alone.
+    for (now, boot, end) in [
+        ("cafe.example", "first", "cafe.example"),
+        ("home.example", "second", "home.example"),
+        ("home.example", "first", "home.example ~."),
+    ] {
+        w.put(BOOT_ID, file("first\n"));
+        w.link(|l| l.domains = words("home.example ~."));
+        w.point();
+        w.link(|l| l.domains = words(now));
+        w.put(BOOT_ID, file(boot));
+        w.restore();
+        assert_eq!(w.links_domains(), words(end), "{now} {boot}");
+    }
+
+    // A file of the member's does so: it stays, and that is said.
+    w.os.get().resolved.links.push(Link {
+        delegate: true,
+        default_route: false,
+        ..network(0, "8.8.8.8", "~.")
+    });
+    w.point();
+    assert_eq!(w.servers(), marker());
+    assert_eq!(w.os.get().resolved.links[1].domains, words("~."));
+    w.os.get().resolved.links.pop();
+    w.restore();
+
+    // It can't be changed: that is seen, and said.
+    w.os.get().fixed = true;
+    w.point();
+    assert_eq!(w.servers(), marker());
+    w.restore();
+}
+
+#[test]
+fn encrypted_dns_is_said_only_if_it_comes_again() {
+    let w = World::resolved();
+    let encrypted = |w: &World| {
+        w.link(|l| {
+            l.domains = words("~.");
+            l.over_tls = OverTls::Yes;
+        });
+    };
+    w.point();
+    encrypted(&w);
+    assert_eq!(w.servers(), marker(), "the first time it is a change");
+    assert!(!w.snapshot().encrypted_dns);
+    w.point();
+    assert_eq!(w.servers(), Some(lo()));
+    assert!(!w.snapshot().encrypted_dns);
+    w.os.get().now = TLS_MEMORY_MS - 1;
+    encrypted(&w);
+    let s = w.snapshot();
+    assert!(s.encrypted_dns);
+    assert_eq!(s.targets[0].servers, Some(lo()), "in place, but gone round");
+    // As long as it stays, and that long after.
+    w.os.get().now = 3 * TLS_MEMORY_MS;
+    assert!(!w.snapshot().encrypted_dns, "nobody looked for longer");
+    w.point();
+    for n in 0..5 {
+        encrypted(&w);
+        w.os.get().now += TLS_MEMORY_MS / 2;
+        assert!(w.snapshot().encrypted_dns, "{n}");
+    }
+    w.link(|l| l.domains = words(""));
+    assert!(!w.snapshot().encrypted_dns);
+    w.os.get().now += TLS_MEMORY_MS;
+    encrypted(&w);
+    assert_eq!(w.servers(), marker(), "forgotten");
+    // Faro over TLS is only wrong.
+    w.link(|l| l.domains = words(""));
+    w.members_file("zzz.conf", "[Resolve]\nDNSOverTLS=yes\n");
+    w.point();
+    assert_eq!(w.servers(), marker());
+    assert!(!w.snapshot().encrypted_dns);
+}
+
+#[test]
+fn a_vpn_is_said_and_left_alone() {
+    let w = World::resolved();
+    w.point();
+    let vpn = |domains: &str| Link {
+        vpn: true,
+        ..network(5, "10.8.0.1", domains)
+    };
+    w.os.get().resolved.links.push(vpn("~corp.example"));
+    let s = w.snapshot();
+    assert_eq!((s.other_vpn, &s.targets[0].servers), (false, &Some(lo())));
+    w.os.get().resolved.links[1] = vpn("~.");
+    let s = w.snapshot();
+    assert_eq!((s.other_vpn, &s.targets[0].servers), (true, &Some(lo())));
+    assert_eq!(s.targets[0].automatic, ips("10.8.0.1 192.168.1.1"));
+    w.point();
+    assert_eq!(w.os.get().resolved.links[1].domains, words("~."));
+    w.os.get().resolved.links.pop();
+    assert!(!w.snapshot().other_vpn);
+    w.restore();
+}
+
+#[test]
+fn a_file_that_is_read_after_faros_is_a_change_and_not_restarted_for() {
+    let w = World::resolved();
+    w.members_file("zzz.conf", "[Resolve]\nDNS=8.8.8.8\n");
+    // Also at first: failing would restart it at every try.
+    w.point();
+    assert_eq!(w.servers(), marker());
+    let reads = w.reads();
+    for _ in 0..3 {
+        w.point();
+        assert_eq!(w.servers(), marker());
+    }
+    assert_eq!(w.reads(), reads);
+    // The member takes it away again.
+    w.os.get().files.remove(&format!("{FOLDER}/zzz.conf"));
+    w.os.get().resolved_starts();
+    assert_eq!(w.servers(), Some(lo()));
+    // Faro's is taken away, or changed.
+    let whole = w.dropin();
+    for text in [
+        None,
+        Some("[Resolve]\nDNS=8.8.8.8\n".to_owned()),
+        Some(whole.replace("DNSSEC=no\n", "")),
+    ] {
+        match text {
+            None => drop(w.os.get().files.remove(RESOLVED_DROPIN)),
+            Some(t) => w.put(RESOLVED_DROPIN, file(&t)),
+        }
+        assert_eq!(w.servers(), marker());
+        w.point();
+        assert_eq!(w.dropin(), whole);
+        assert_eq!(w.servers(), Some(lo()));
+    }
+    w.restore();
+    w.gone();
+}
+
+#[test]
+fn what_fails_at_first_is_undone_and_later_is_not() {
+    let w = World::resolved();
+    let before = w.os.get().resolved.clone();
+    w.os.get().told = Some(Err(io::ErrorKind::TimedOut));
+    assert!(w.dns.set(&setting(Some(lo()))).is_err());
+    w.os.get().told = None;
+    assert!(w.at(RESOLVED_DROPIN).is_none());
+    assert_eq!(w.servers(), None, "or the keeper would never restore it");
+    assert!(w.os.get().resolved == before);
+    for part in [NOTE, RESOLVED_DROPIN, FOLDER] {
+        w.os.get()
+            .failing
+            .insert(part.into(), io::ErrorKind::StorageFull);
+        assert!(w.dns.set(&setting(Some(lo()))).is_err(), "{part}");
+        w.os.get().failing.clear();
+        w.gone();
+        assert_eq!(w.reads(), 0, "{part}: not disturbed for nothing");
+    }
+    // Later: what is there stays.
+    w.point();
+    w.os.get().files.remove(RESOLVED_DROPIN);
+    w.os.get().resolved_starts();
+    w.os.get().told = Some(Err(io::ErrorKind::TimedOut));
+    assert!(w.dns.set(&setting(Some(lo()))).is_err());
+    assert!(w.at(RESOLVED_DROPIN).is_some());
+    // The end fails too: what is needed for the next try is kept.
+    assert!(w.dns.set(&setting(None)).is_err());
+    assert!(w.at(NOTE).is_some());
+    w.os.get().told = None;
+    w.restore();
+    w.gone();
+    assert!(w.os.get().resolved == before);
+}
+
+#[test]
+fn it_stops_starts_and_the_computer_shuts_down() {
+    let w = World::resolved();
+    w.point();
+    assert_eq!(w.automatic(), ips("192.168.1.1"));
+    w.os.get().services.resolved = false;
+    let look = w.dns.look().unwrap();
+    assert_eq!(look.in_place, InPlace::Whole, "nobody is asked at all");
+    assert_eq!(look.automatic, ips("192.168.1.1"), "as it was last");
+    w.point();
+    assert!(matches!(w.at(RESOLV_CONF).unwrap().what, What::Link(_)));
+    w.os.get().services.resolved = true;
+    w.os.get().resolved_starts();
+    assert_eq!(w.servers(), Some(lo()));
+
+    // At the end of the computer it can't be restarted.
+    w.os.get().told = Some(Ok(Told::ShuttingDown));
+    w.restore();
+    w.gone();
+    w.os.get().told = None;
+    // Without it.
+    w.os.get().resolved_starts();
+    w.point();
+    w.os.get().services.resolved = false;
+    w.restore();
+    w.gone();
+    // And where nobody can be asked: a script that removes the package.
+    w.os.get().services.resolved = true;
+    w.point();
+    w.os.get().services_fail = true;
+    w.dns.set(&setting(None)).unwrap();
+    w.gone();
+}
+
+#[test]
+fn a_resolv_conf_with_the_networks_servers_is_replaced_as_well() {
+    let w = World::resolved();
+    let original = link("/run/systemd/resolve/resolv.conf");
+    w.put(RESOLV_CONF, original.clone());
+    assert_eq!(w.automatic(), ips("192.168.1.1"));
+    w.point();
+    assert_eq!(conf::parse(&w.text()).servers, lo());
+    assert!(w.at(RESOLVED_DROPIN).is_some());
+    assert_eq!(w.servers(), Some(lo()));
+    // resolved now writes Faro's address there. Never an upstream.
+    w.put(
+        UPLINKS,
+        file("nameserver 127.0.0.1\nnameserver ::1\nnameserver 192.168.1.1\n"),
+    );
+    assert_eq!(w.automatic(), ips("192.168.1.1"));
+    // One of the two is taken away.
+    let dropin = w.at(RESOLVED_DROPIN).unwrap();
+    w.os.get().files.remove(RESOLVED_DROPIN);
+    assert_eq!(w.servers(), marker());
+    w.point();
+    assert_eq!(w.at(RESOLVED_DROPIN), Some(dropin));
+    assert_eq!(w.servers(), Some(lo()));
+    // The second part fails at first: both undone.
+    w.restore();
+    assert_eq!(w.at(RESOLV_CONF), Some(original.clone()));
+    w.gone();
+    w.os.get()
+        .failing
+        .insert(RESOLV_CONF.into(), io::ErrorKind::ReadOnlyFilesystem);
+    assert!(w.dns.set(&setting(Some(lo()))).is_err());
+    w.os.get().failing.clear();
+    w.gone();
+    assert_eq!(w.at(RESOLV_CONF), Some(original));
+}
+
+#[test]
+fn a_file_of_the_members_beside_resolved() {
+    // glibc asks resolved first, others the file.
+    let w = World::resolved();
+    w.write(HAND);
+    w.put(
+        NSSWITCH_CONF,
+        file("hosts: files resolve [!UNAVAIL=return] dns\n"),
+    );
+    // resolved has it from the file, too.
+    w.os.get().resolved.servers = vec![ips("8.8.8.8")[0].into()];
+    assert_eq!(w.automatic(), ips("192.168.1.1 8.8.8.8"));
+    w.point();
+    assert_eq!(w.servers(), Some(lo()));
+    assert_eq!(w.automatic(), ips("192.168.1.1 8.8.8.8"));
+    assert!(!w.dropin().contains("8.8.8.8"), "it is read from the file");
+    assert!(conf::is_faros(&w.text()));
+    w.restore();
+    assert_eq!(w.text(), HAND);
+}
+
+#[test]
+fn it_takes_over_while_the_file_is_pointed() {
+    let w = World::resolved();
+    w.write(DHCP);
+    w.os.get().services.resolved = false;
+    w.point();
+    assert!(w.at(RESOLVED_DROPIN).is_none());
+    // It is installed: resolv.conf becomes a link to it.
+    let new = link("../run/systemd/resolve/stub-resolv.conf");
+    w.put(RESOLV_CONF, new.clone());
+    w.os.get().services.resolved = true;
+    assert_eq!(w.servers(), marker());
+    w.point();
+    assert_eq!(w.servers(), Some(lo()));
+    assert_eq!(w.at(RESOLV_CONF), Some(new.clone()), "not replaced");
+    assert_eq!(w.automatic(), ips("192.168.1.1"));
+    w.restore();
+    w.gone();
+    assert_eq!(w.at(RESOLV_CONF), Some(new));
+    // The other way round: a file in the place of the link.
+    let w = World::resolved();
+    w.point();
+    w.write(HAND);
+    assert_eq!(w.servers(), marker());
+    w.point();
+    assert!(conf::is_faros(&w.text()));
+    assert_eq!(w.servers(), Some(lo()));
+    w.restore();
+    w.gone();
+    assert_eq!(w.text(), HAND);
+}
+
+#[test]
+fn offline_there_is_nobody_to_ask() {
+    let w = World::resolved();
+    w.os.get().resolved.links.clear();
+    w.os.get().offline = true;
+    assert_eq!(w.automatic(), ips(""), "so the keeper waits");
+    w.os.get().offline = false;
+    assert_eq!(w.automatic(), ips("9.9.9.9"));
+}

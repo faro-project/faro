@@ -10,10 +10,10 @@
 //! | [`DnsTarget`] | Always one, [`LINUX_TARGET`], whichever program answers lookups. Were each program a target of its own, a computer whose NetworkManager was removed meanwhile would never be given its DNS back: the keeper restores no target that it can't see |
 //! | [`DnsTarget::servers`] | `None` while nothing of Faro's is in place; the resolver's addresses while all of it is, and has effect; [`NOT_WHOLE_MARKER`] for everything between |
 //! | [`DnsTarget::automatic`] | The network's own servers, also while pointed at Faro, so a laptop that changes networks gets new upstreams |
-//! | [`DnsSnapshot::effective`] | `None`. What takes over is sorted here, into the marker (`dns_changed`) or [`DnsSnapshot::other_vpn`] |
-//! | [`SystemDns::set`] | Whatever [`plan`] says is needed. So far that is `/etc/resolv.conf`; systemd-resolved and NetworkManager are [`DnsError::Unsupported`] until they are built |
-//! | [`SystemDns::watch`] | `watch`: inotify on the folders of every file that matters |
-//! | [`SystemDns::flush_cache`] | `nscd`'s cache, where nscd runs |
+//! | [`DnsSnapshot::effective`] | `None`. What takes over is sorted here, into the marker (`dns_changed`), [`DnsSnapshot::other_vpn`] or [`DnsSnapshot::encrypted_dns`] |
+//! | [`SystemDns::set`] | Whatever [`plan`] says is needed: systemd-resolved ([`resolved`]), `/etc/resolv.conf`, or both. NetworkManager is [`DnsError::Unsupported`] until it is built |
+//! | [`SystemDns::watch`] | `watch`: inotify on the folders of every file that matters; `resolved_bus`: what systemd-resolved says over D-Bus |
+//! | [`SystemDns::flush_cache`] | systemd-resolved's cache and `nscd`'s, where they run |
 //!
 //! [`LinuxSystemDns`] is plain Rust over [`DnsOs`], tested with a fake on
 //! every OS; `real::RealOs` is the computer.
@@ -56,6 +56,36 @@
 //! They are known by their words in the file. Debian's `dhclient` leaves none;
 //! it is known by its lease, which names the same servers.
 //!
+//! ## systemd-resolved
+//!
+//! A drop-in makes Faro its only server for every name ([`resolved`]), and it
+//! is told to read it, which for most versions is a restart: only when the
+//! file changed, or resolved doesn't do what the file says and wasn't told by
+//! this process yet. `/etc/resolv.conf` is left alone where it leads to
+//! resolved's own address.
+//!
+//! What then still takes names away from Faro is sorted by who does it:
+//!
+//! * a VPN whose link takes every name is [`DnsSnapshot::other_vpn`], and left
+//!   alone;
+//! * any other link that does is a change. [`SystemDns::set`] takes that away
+//!   from the link, and gives it back when Faro ends;
+//! * one that does so over TLS is a change as well, the first time. If it is
+//!   there again within [`TLS_MEMORY_MS`] of that, it is
+//!   [`DnsSnapshot::encrypted_dns`]. (The keeper calls `set` for a change, and
+//!   never while DNS is encrypted, so said at once it would never be put
+//!   right.)
+//! * a file that is read after Faro's can't be put right: a change, over TLS
+//!   then encrypted DNS. Also at the first pointing: resolved then has Faro's
+//!   file and does something else, and failing would mean to restart it twice
+//!   a minute without a word to anybody.
+//!
+//! While resolved doesn't run and `resolv.conf` leads to it, nothing at all is
+//! looked up, so nothing goes past Faro: with the drop-in there that counts as
+//! in place. If somebody makes `resolv.conf` a link to resolved's while Faro's
+//! file is there (as installing resolved does), resolved has taken over: the
+//! link is the new original.
+//!
 //! ## Threads
 //!
 //! `watch`, `restore-dns` and the keeper's `Drop` may be on a Tokio runtime's
@@ -65,6 +95,7 @@
 pub mod conf;
 pub mod file;
 pub mod plan;
+pub mod resolved;
 
 #[cfg(target_os = "linux")]
 pub mod bus;
@@ -73,15 +104,18 @@ pub mod nscd;
 #[cfg(target_os = "linux")]
 pub mod real;
 #[cfg(target_os = "linux")]
+pub mod resolved_bus;
+#[cfg(target_os = "linux")]
 pub mod watch;
 
-use crate::layout::{NM_DROPIN, NSSWITCH_CONF, RESOLVED_DROPIN, RESOLV_CONF};
+use crate::layout::{NM_DROPIN, NSSWITCH_CONF, RESOLVEDS_FILES, RESOLVED_DROPIN, RESOLV_CONF};
 use conf::Writer;
 use faro_platform::dns::{
     DnsChanged, DnsError, DnsSetting, DnsSnapshot, DnsTarget, DnsWatch, SystemDns,
 };
 use file::{Kept, Pointed, Store};
 use plan::{Mechanism, Origin, Services};
+use resolved::{Changed, Domain, Effect, Note, State, Told};
 use std::collections::BTreeSet;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr};
@@ -101,11 +135,17 @@ pub const NOT_WHOLE_MARKER: IpAddr = IpAddr::V4(Ipv4Addr::new(127, 255, 255, 254
 pub const MOST_REWRITES: usize = 10;
 pub const REWRITE_WINDOW_MS: u64 = 600_000;
 
+/// How long a link's DNS over TLS that was put right is remembered. A little
+/// longer than the keeper remembers that it put something right (ten
+/// minutes): were this forgotten first, the next time would be the keeper's
+/// second change.
+pub const TLS_MEMORY_MS: u64 = 660_000;
+
 /// Where Tailscale keeps the `resolv.conf` it found.
 pub const TAILSCALE_BACKUP: &str = "/etc/resolv.pre-tailscale-backup.conf";
 /// The files that systemd-resolved and NetworkManager offer for a link.
 const RESOLVED_STUB: (&str, &str) = (
-    "/run/systemd/resolve/stub-resolv.conf",
+    RESOLVEDS_FILES[0],
     "../run/systemd/resolve/stub-resolv.conf",
 );
 const NM_FILE: (&str, &str) = (
@@ -115,6 +155,8 @@ const NM_FILE: (&str, &str) = (
 /// Where dhclient keeps its leases: Debian and Ubuntu, Fedora.
 const LEASE_FOLDERS: [&str; 2] = ["/var/lib/dhcp", "/var/lib/dhclient"];
 const HOSTS_FILE: &str = "/etc/hosts";
+/// Another one at each start of the computer.
+const BOOT_ID: &str = "/proc/sys/kernel/random/boot_id";
 /// As many links one after another are followed.
 const MOST_LINKS: usize = 16;
 
@@ -169,8 +211,8 @@ pub trait DnsOs: Send + Sync + 'static {
     fn put(&self, path: &str, what: &What, mode: u32, owner: Option<(u32, u32)>) -> io::Result<()>;
     /// Remove a file or a link; it needn't be there.
     fn remove(&self, path: &str) -> io::Result<()>;
-    /// Make a folder that only root may enter; it may be there.
-    fn make_folder(&self, path: &str) -> io::Result<()>;
+    /// Make a folder; it may be there. Whether it was made.
+    fn make_folder(&self, path: &str, mode: u32) -> io::Result<bool>;
     /// Remove a folder if it is empty; it needn't be there.
     fn remove_folder(&self, path: &str) -> io::Result<()>;
     /// Which programs answer now. An error if that can't be told, never a
@@ -178,8 +220,17 @@ pub trait DnsOs: Send + Sync + 'static {
     fn services(&self) -> io::Result<Services>;
     /// The addresses of this computer's own interfaces.
     fn own_addresses(&self) -> io::Result<Vec<IpAddr>>;
-    /// Empty nscd's cache of names, if nscd runs.
-    fn flush_nscd(&self) -> io::Result<()>;
+    /// Whether there is a route to everywhere.
+    fn has_way_out(&self) -> bool;
+    /// What systemd-resolved asks; `None` if it isn't there to say.
+    fn resolved(&self) -> io::Result<Option<State>>;
+    /// Have systemd-resolved read its files, and wait until it has. `anew`:
+    /// by a restart, so that nothing of what it had stays.
+    fn resolved_reads_again(&self, anew: bool) -> io::Result<Told>;
+    /// Give a link these domains in systemd-resolved, and no others.
+    fn set_link_domains(&self, link: u32, domains: &[Domain]) -> io::Result<()>;
+    /// Empty the caches of names, systemd-resolved's and nscd's, if they run.
+    fn flush_caches(&self) -> io::Result<()>;
     /// Call `changed` on every change, until the result is dropped.
     fn watch(&self, what: WhatToWatch, changed: DnsChanged) -> io::Result<Box<dyn DnsWatch>>;
     /// Time that never goes back.
@@ -227,7 +278,10 @@ pub struct Look {
     /// The modules of the `hosts:` line, and whether Faro can work with them.
     pub modules: Option<Vec<String>>,
     pub modules_acceptable: bool,
+    /// What systemd-resolved asks, if it matters here.
+    pub resolved: Option<State>,
     pub other_vpn: bool,
+    pub encrypted_dns: bool,
 }
 
 /// For a person, and for a report that others read: no address, and no name
@@ -274,7 +328,31 @@ impl std::fmt::Display for Look {
                 InPlace::NotWhole => "in part, or without effect",
             }
         )?;
-        writeln!(f, "a VPN has taken over: {}", yes(self.other_vpn))
+        if let Some(r) = &self.resolved {
+            let asked = r.links.iter().filter(|l| !l.servers.is_empty());
+            writeln!(
+                f,
+                "systemd-resolved asks: {} of its own, those of {} networks, of which {} take every name",
+                r.servers.len(),
+                asked.count(),
+                r.links.iter().filter(|l| l.takes_all()).count()
+            )?;
+            if self.in_place != InPlace::Nothing {
+                let who = match r.effect(&self.faros) {
+                    Effect::Faro => "Faro alone",
+                    Effect::Vpn => "a VPN, too",
+                    Effect::Encrypted => "others, too, over TLS",
+                    Effect::Others => "others, too, or not Faro",
+                };
+                writeln!(f, "systemd-resolved asks for any name: {who}")?;
+            }
+        }
+        writeln!(f, "a VPN has taken over: {}", yes(self.other_vpn))?;
+        writeln!(
+            f,
+            "encrypted DNS goes past Faro: {}",
+            yes(self.encrypted_dns)
+        )
     }
 }
 
@@ -319,7 +397,7 @@ impl Look {
                 active: true,
             }],
             effective: None,
-            encrypted_dns: false,
+            encrypted_dns: self.encrypted_dns,
             other_vpn: self.other_vpn,
         }
     }
@@ -337,6 +415,12 @@ struct Seen {
     backup: Option<Entry>,
     original: Kept<Option<Entry>>,
     pointed: Kept<Pointed>,
+    /// [`RESOLVED_DROPIN`], and the note that goes with it.
+    dropin: Option<Entry>,
+    note: Kept<Note>,
+    /// Faro's file was there, and now `/etc/resolv.conf` leads to
+    /// systemd-resolved, which runs.
+    resolved_took_over: bool,
     modules: Option<Vec<String>>,
     /// [`DnsOs::own_addresses`].
     own: Vec<IpAddr>,
@@ -355,8 +439,35 @@ impl Seen {
             .is_some_and(|t| conf::is_faros(&t))
     }
 
+    fn faros_dropin(&self) -> Option<String> {
+        let text = self.dropin.as_ref().and_then(entry_text)?;
+        conf::is_faros(&text).then_some(text)
+    }
+
+    /// What was noted of systemd-resolved, else what the drop-in says.
+    fn resolved_note(&self) -> Option<Note> {
+        self.note
+            .there()
+            .cloned()
+            .or_else(|| self.faros_dropin().map(|t| Note::from_dropin(&t)))
+    }
+
+    /// The drop-in is there as Faro writes it for these addresses.
+    fn dropin_is_whole(&self, faros: &[IpAddr]) -> bool {
+        self.resolved_note().is_some_and(|n| {
+            n.servers == faros && self.faros_dropin().is_some_and(|t| t == n.dropin())
+        })
+    }
+
     /// Something of Faro's is on this computer.
     fn engaged(&self) -> bool {
+        self.file_engaged()
+            || matches!(self.note, Kept::There(_) | Kept::Broken)
+            || self.faros_dropin().is_some()
+    }
+
+    /// `/etc/resolv.conf` itself is or was replaced.
+    fn file_engaged(&self) -> bool {
         self.faros_file()
             || self.faros_backup()
             || matches!(self.original, Kept::There(_) | Kept::Broken)
@@ -369,11 +480,14 @@ impl Seen {
         if let Some(p) = self.pointed.there() {
             return p.servers.clone();
         }
+        if let Some(n) = self.note.there() {
+            return n.servers.clone();
+        }
         let named = conf::parse(&self.text).servers;
         if self.faros_file() && named.iter().all(IpAddr::is_loopback) {
             named
         } else {
-            Vec::new()
+            self.resolved_note().unwrap_or_default().servers
         }
     }
 
@@ -384,7 +498,7 @@ impl Seen {
             self.writer,
             None | Some(Writer::NetworkManager | Writer::Resolved)
         );
-        if self.engaged() && unsigned {
+        if self.file_engaged() && unsigned {
             let named = self.elsewhere(&conf::parse(&self.text).servers, faros);
             if !named.is_empty() {
                 return named;
@@ -401,9 +515,10 @@ impl Seen {
         servers
     }
 
-    /// The servers for Faro to ask. See the module docs.
-    fn to_ask(&self, origin: &Origin, faros: &[IpAddr]) -> Vec<IpAddr> {
-        conf::usable(&[&origin.servers[..], &self.since(faros)].concat(), faros)
+    /// `/etc/resolv.conf` is needed as Faro's, by what is to be caught or
+    /// because something else is there in its place.
+    fn needs_file(&self, mechanisms: &[Mechanism]) -> bool {
+        mechanisms.contains(&Mechanism::File) || (self.file_engaged() && !self.resolved_took_over)
     }
 
     /// The network's servers as last noted, for a computer whose original is
@@ -468,6 +583,12 @@ struct Memory {
     pointed_here: bool,
     /// When network programs' rewrites were seen.
     rewrites: Vec<u64>,
+    /// This process had systemd-resolved read the drop-in that is there.
+    resolved_told: bool,
+    /// When DNS over TLS that took every name was last put right, or tried to.
+    tls: Option<u64>,
+    /// The servers that were last known while systemd-resolved ran.
+    asked: Vec<IpAddr>,
 }
 
 /// [`SystemDns`] on Linux, over a [`DnsOs`]. See the module docs.
@@ -501,7 +622,7 @@ impl<O: DnsOs> LinuxSystemDns<O> {
             .map_err(|e| os_err(&format!("reading {path}"), e))
     }
 
-    fn seen(&self) -> Result<Seen, DnsError> {
+    fn seen(&self, services: &Services) -> Result<Seen, DnsError> {
         let current = self.read(RESOLV_CONF)?;
         let text = current
             .as_ref()
@@ -515,11 +636,14 @@ impl<O: DnsOs> LinuxSystemDns<O> {
             tracing::warn!(error = %e, "dns: cannot list this computer's own addresses");
             Vec::new()
         });
-        Ok(Seen {
+        let mut seen = Seen {
             own,
             writer,
             text,
             current,
+            dropin: self.read(RESOLVED_DROPIN)?,
+            note: self.store.resolved(&*self.os),
+            resolved_took_over: false,
             backup: self.read(TAILSCALE_BACKUP)?,
             original: self.store.original(&*self.os),
             pointed: self.store.pointed(&*self.os),
@@ -527,7 +651,13 @@ impl<O: DnsOs> LinuxSystemDns<O> {
                 .read(NSSWITCH_CONF)?
                 .and_then(|e| follow(&*self.os, NSSWITCH_CONF, &e))
                 .and_then(|t| conf::lookup_modules(&t)),
-        })
+        };
+        let link = matches!(&seen.current, Some(e) if matches!(e.what, What::Link(_)));
+        seen.resolved_took_over = services.resolved
+            && link
+            && seen.writer == Some(Writer::Resolved)
+            && seen.file_engaged();
+        Ok(seen)
     }
 
     /// Debian's `dhclient-script` wrote this. One of its files that can't be
@@ -562,7 +692,7 @@ impl<O: DnsOs> LinuxSystemDns<O> {
             };
             (origin, in_faros_file())
         };
-        let entry = if seen.engaged() {
+        let entry = if seen.file_engaged() && !seen.resolved_took_over {
             match &seen.original {
                 Kept::There(entry) => entry.as_ref(),
                 _ => return lost(),
@@ -606,60 +736,144 @@ impl<O: DnsOs> LinuxSystemDns<O> {
 
     /// Read everything, change nothing.
     pub fn look(&self) -> Result<Look, DnsError> {
-        let services = self
-            .os
+        let services = self.services()?;
+        self.judge(&self.seen(&services)?, services)
+    }
+
+    fn services(&self) -> Result<Services, DnsError> {
+        self.os
             .services()
-            .map_err(|e| os_err("asking which programs do DNS here", e))?;
-        self.judge(&self.seen()?, services)
+            .map_err(|e| os_err("asking which programs do DNS here", e))
+    }
+
+    fn resolved(&self) -> Result<Option<State>, DnsError> {
+        self.os
+            .resolved()
+            .map_err(|e| os_err("asking systemd-resolved", e))
     }
 
     fn judge(&self, seen: &Seen, services: Services) -> Result<Look, DnsError> {
         let (origin, _) = self.origin(seen);
-        let mechanisms = plan::mechanisms(&services, &origin, seen.modules.as_deref());
+        let mut mechanisms = plan::mechanisms(&services, &origin, seen.modules.as_deref());
+        // While it doesn't run nobody is asked.
+        let may_sleep = origin.is_resolveds_stub() && !seen.file_engaged() && seen.engaged();
+        let mut asleep = may_sleep && !services.resolved;
+        if asleep {
+            mechanisms = vec![Mechanism::Resolved];
+        }
+        let needs_resolved = mechanisms.contains(&Mechanism::Resolved);
+        let mut resolved = None;
+        if needs_resolved && !asleep {
+            match self.resolved() {
+                Ok(Some(state)) => resolved = Some(state),
+                // It went since it was looked for.
+                Ok(None) if may_sleep => asleep = true,
+                Ok(None) => return Err(not_on_the_bus()),
+                Err(e) => return Err(e),
+            }
+        }
         let modules_acceptable = conf::modules_acceptable(seen.modules.as_deref());
-        let named = conf::parse(&seen.text).servers;
         let faros = seen.faros();
         let tailscales = seen.writer == Some(Writer::Tailscale);
+        let file_is_whole = tailscales
+            || !seen.needs_file(&mechanisms)
+            || (seen.faros_file() && conf::names_exactly(&seen.text, &faros));
+        // (An empty answer: not to be asked.)
+        let effect = resolved.as_ref().filter(|_| seen.engaged());
+        let effect = effect.map_or(Effect::Faro, |r| r.effect(&faros));
+        let encrypted_dns = effect == Effect::Encrypted && self.tls_again();
         let in_place = if !seen.engaged() {
             InPlace::Nothing
         } else if !faros.is_empty()
             && modules_acceptable
-            && mechanisms == [Mechanism::File]
-            && (tailscales || (seen.faros_file() && conf::names_exactly(&seen.text, &faros)))
+            && !mechanisms.contains(&Mechanism::NetworkManager)
+            && file_is_whole
+            && (!needs_resolved || seen.dropin_is_whole(&faros))
+            && (matches!(effect, Effect::Faro | Effect::Vpn) || encrypted_dns)
         {
             InPlace::Whole
         } else {
             InPlace::NotWhole
         };
         Ok(Look {
-            automatic: seen.to_ask(&origin, &faros),
+            automatic: self.to_ask(seen, &origin, &faros, resolved.as_ref(), asleep),
             writer: seen.writer,
-            other_vpn: tailscales,
+            other_vpn: tailscales || effect == Effect::Vpn,
+            encrypted_dns,
             modules: seen.modules.clone(),
             services,
             origin,
             mechanisms,
             in_place,
-            named,
+            named: conf::parse(&seen.text).servers,
             faros,
             modules_acceptable,
+            resolved,
         })
+    }
+
+    /// Whether DNS over TLS that is there now was put right lately. It is
+    /// remembered for as long as it stays.
+    fn tls_again(&self) -> bool {
+        let now = self.os.now_ms();
+        let mut memory = self.memory();
+        memory.tls = memory
+            .tls
+            .filter(|t| now.saturating_sub(*t) < TLS_MEMORY_MS)
+            .map(|_| now);
+        memory.tls.is_some()
+    }
+
+    /// The servers for Faro to ask. See the module docs, and
+    /// [`resolved::upstreams`].
+    fn to_ask(
+        &self,
+        seen: &Seen,
+        origin: &Origin,
+        faros: &[IpAddr],
+        resolved: Option<&State>,
+        asleep: bool,
+    ) -> Vec<IpAddr> {
+        let file = match resolved {
+            Some(_) => elsewhere(origin),
+            None => &origin.servers,
+        };
+        let mut all = match resolved {
+            Some(state) => resolved::upstreams(
+                state,
+                seen.resolved_note().as_ref(),
+                &resolved::Around {
+                    faros,
+                    file,
+                    own: &seen.own,
+                    online: self.os.has_way_out(),
+                },
+            ),
+            None => file.to_vec(),
+        };
+        if resolved.is_some() {
+            self.memory().asked.clone_from(&all);
+        } else if asleep {
+            all.clone_from(&self.memory().asked);
+        }
+        all.extend(seen.since(faros));
+        conf::usable(&all, faros)
     }
 
     /// In the process that pointed the computer: take in what a network
     /// program wrote over Faro's file, or behind the link that was there
     /// before. Whether something was written.
     fn take_in(&self) -> Result<bool, DnsError> {
-        let mut memory = self.memory();
-        if !memory.pointed_here {
+        if !self.memory().pointed_here {
             return Ok(false);
         }
-        let seen = self.seen()?;
+        let seen = self.seen(&self.services()?)?;
         let Some(pointed) = seen.pointed.there() else {
             return Ok(false);
         };
         if seen.writer.is_some_and(Writer::is_network_program) {
             let now = self.os.now_ms();
+            let mut memory = self.memory();
             memory
                 .rewrites
                 .retain(|t| now.saturating_sub(*t) < REWRITE_WINDOW_MS);
@@ -670,6 +884,7 @@ impl<O: DnsOs> LinuxSystemDns<O> {
                 );
                 return Ok(false);
             }
+            drop(memory);
             let addrs = pointed.servers.clone();
             self.write_file(&seen, &addrs, true)?;
             tracing::info!(
@@ -695,8 +910,8 @@ impl<O: DnsOs> LinuxSystemDns<O> {
             return Ok(false);
         }
         // Between the two writes lookups went past Faro.
-        if let Err(e) = self.os.flush_nscd() {
-            tracing::warn!(error = %e, "dns: cannot empty nscd's cache");
+        if let Err(e) = self.os.flush_caches() {
+            tracing::warn!(error = %e, "dns: cannot empty the caches of names");
         }
         Ok(true)
     }
@@ -715,19 +930,20 @@ impl<O: DnsOs> LinuxSystemDns<O> {
             }
         };
         let tailscales = seen.writer == Some(Writer::Tailscale);
-        let program = seen.writer.is_some_and(Writer::is_network_program);
+        let program =
+            seen.writer.is_some_and(Writer::is_network_program) || seen.resolved_took_over;
         // The original: what is there at the first pointing or by a network
         // program since; what can still be known of a lost one; else the one
         // that is kept.
         let lost;
-        let news: Option<Option<&Entry>> = if !seen.engaged() && tailscales {
+        let news: Option<Option<&Entry>> = if !seen.file_engaged() && tailscales {
             if seen.backup.is_none() {
                 return Err(DnsError::Os(
                     "a VPN wrote /etc/resolv.conf, and what was there before it isn't known".into(),
                 ));
             }
             Some(seen.backup.as_ref())
-        } else if !seen.engaged() || program {
+        } else if !seen.file_engaged() || program {
             Some(seen.current.as_ref())
         } else if seen.original.there().is_none() {
             lost = self.reconstructed(seen);
@@ -759,7 +975,7 @@ impl<O: DnsOs> LinuxSystemDns<O> {
                 .or_else(&mut failed)?;
         }
         // Tailscale's file stays, unless it was there before Faro.
-        if !(tailscales && seen.engaged()) {
+        if !(tailscales && seen.file_engaged()) {
             self.put_faros(&after, addrs, false).or_else(&mut failed)?;
         }
         first_error.map_or(Ok(()), Err)
@@ -795,41 +1011,38 @@ impl<O: DnsOs> LinuxSystemDns<O> {
     }
 
     fn point(&self, addrs: &[IpAddr]) -> Result<(), DnsError> {
-        let seen = self.seen()?;
+        let services = self.services()?;
+        let seen = self.seen(&services)?;
         let again = seen.engaged();
-        let services = self
-            .os
-            .services()
-            .map_err(|e| os_err("asking which programs do DNS here", e))?;
         let look = self.judge(&seen, services)?;
-        let unsupported = look
-            .mechanisms
-            .iter()
-            .find(|m| **m != Mechanism::File)
-            .map(|m| {
-                DnsError::Unsupported(format!(
-                    "{} answers lookups here, and Faro can't tell it yet to ask Faro",
-                    m.words()
-                ))
-            });
+        let nm = Mechanism::NetworkManager;
+        let unsupported = look.mechanisms.contains(&nm).then(|| {
+            DnsError::Unsupported(format!(
+                "{} answers lookups here, and Faro can't tell it yet to ask Faro",
+                nm.words()
+            ))
+        });
         let result = match unsupported {
             Some(e) if !again => return Err(e),
-            Some(e) => self.write_file(&seen, addrs, again).and(Err(e)),
-            None => self.write_file(&seen, addrs, again),
+            Some(e) => self.put_parts(&seen, &look, addrs, again).and(Err(e)),
+            None => self.put_parts(&seen, &look, addrs, again),
         };
         match &result {
             Ok(()) => self.memory().pointed_here = true,
             // The keeper believes the computer pointed only after a success,
             // and would never restore this half.
             Err(_) if !again => {
-                let undone = self.undo().and_then(|()| {
-                    // Also the half of a copy that doesn't count as one.
-                    self.store
-                        .forget(&*self.os)
-                        .map_err(|e| os_err("removing it", e))
-                });
-                if let Err(e) = undone {
+                if let Err(e) = self.undo().and_then(|()| self.forget()) {
                     tracing::error!(error = %e, "dns: cannot undo what was begun");
+                    // If only systemd-resolved can't be told, nothing more is
+                    // needed: Faro's settings are gone, and what is kept would
+                    // look like a computer that points at Faro.
+                    let gone = |seen: Seen| !seen.faros_file() && seen.faros_dropin().is_none();
+                    if self.seen(&Services::default()).is_ok_and(gone) {
+                        if let Err(e) = self.forget() {
+                            tracing::error!(error = %e, "dns: cannot remove what was kept");
+                        }
+                    }
                 }
             }
             Err(_) => {}
@@ -837,9 +1050,185 @@ impl<O: DnsOs> LinuxSystemDns<O> {
         result
     }
 
+    /// Everything that is needed. `again`: as in [`Self::write_file`].
+    fn put_parts(
+        &self,
+        seen: &Seen,
+        look: &Look,
+        addrs: &[IpAddr],
+        again: bool,
+    ) -> Result<(), DnsError> {
+        let mut done = Ok(());
+        if look.mechanisms.contains(&Mechanism::Resolved) {
+            done = self.put_resolved(seen, look, addrs, again);
+            if done.is_err() && !again {
+                return done;
+            }
+        }
+        let file = if seen.needs_file(&look.mechanisms) {
+            self.write_file(seen, addrs, again)
+        } else if seen.file_engaged() {
+            // systemd-resolved has taken over, and is enough.
+            self.store
+                .forget_file(&*self.os)
+                .map_err(|e| os_err("removing what was kept of /etc/resolv.conf", e))
+        } else {
+            Ok(())
+        };
+        done.and(file)
+    }
+
+    /// The drop-in, with effect, and no other link that takes every name.
+    fn put_resolved(
+        &self,
+        seen: &Seen,
+        look: &Look,
+        addrs: &[IpAddr],
+        again: bool,
+    ) -> Result<(), DnsError> {
+        let writing = |e| os_err(&format!("writing {RESOLVED_DROPIN}"), e);
+        let keep = |note: &Note| {
+            self.store
+                .keep_resolved(&*self.os, note)
+                .map_err(|e| os_err("noting what systemd-resolved was", e))
+        };
+        let mut note = match (seen.resolved_note(), &look.resolved) {
+            (Some(note), _) => note,
+            (None, Some(state)) => Note::of(state, addrs, elsewhere(&look.origin)),
+            (None, None) => Note::default(),
+        };
+        let boot = self.boot();
+        note.servers = addrs.to_vec();
+        note.links.retain(|l| l.boot == boot);
+        let folder = folder_of(RESOLVED_DROPIN);
+        let made = self.os.make_folder(folder, 0o755).map_err(writing)?;
+        note.made_folder |= made;
+        if seen.note.there() != Some(&note) {
+            keep(&note).inspect_err(|_| {
+                if made {
+                    let _ = self.os.remove_folder(folder);
+                }
+            })?;
+        }
+        let there = seen.dropin.as_ref();
+        let text = note.dropin();
+        // (It reads the file as a user of its own.)
+        let write =
+            !there.is_some_and(|e| entry_text(e).as_ref() == Some(&text) && e.mode & 0o004 != 0);
+        if write {
+            self.os
+                .put(RESOLVED_DROPIN, &What::File(text.into_bytes()), 0o644, None)
+                .map_err(writing)?;
+        }
+        let Some(before) = &look.resolved else {
+            return Ok(());
+        };
+        let told = self.memory().resolved_told;
+        let state = if before.is_faros(addrs) || (told && !write) {
+            before.clone()
+        } else {
+            let told = self
+                .os
+                .resolved_reads_again(false)
+                .map_err(|e| os_err("having systemd-resolved read its settings", e))?;
+            if told != Told::Yes {
+                return Ok(());
+            }
+            self.memory().resolved_told = true;
+            self.resolved()?.ok_or_else(not_on_the_bus)?
+        };
+        if !state.is_faros(addrs) {
+            tracing::warn!("dns: systemd-resolved doesn't do what Faro's file says; another file is read after it");
+        }
+        if again && state.effect(addrs) == Effect::Encrypted {
+            self.memory().tls = Some(self.os.now_ms());
+        }
+        for link in state.competing() {
+            if link.delegate {
+                // The next look sees it, and that is reported.
+                tracing::warn!(
+                    "dns: a file of systemd-resolved's gives every name to another server"
+                );
+                continue;
+            }
+            note.links.retain(|l| l.index != link.index);
+            note.links.push(Changed {
+                boot: boot.clone(),
+                index: link.index,
+                name: link.name.clone(),
+                before: link.domains.clone(),
+            });
+            keep(&note)?;
+            match self
+                .os
+                .set_link_domains(link.index, &link.without_everything())
+            {
+                Ok(()) => {
+                    tracing::info!("dns: a network took every name in systemd-resolved; no longer");
+                }
+                // The next look sees it, and that is reported.
+                Err(e) => {
+                    tracing::warn!(error = %e, "dns: a network goes on taking every name in systemd-resolved");
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn boot(&self) -> String {
+        let id = self.os.entry(BOOT_ID).ok().flatten();
+        let id = id.as_ref().and_then(entry_text).unwrap_or_default();
+        match id.trim() {
+            "" => "unknown".to_owned(),
+            id => id.to_owned(),
+        }
+    }
+
+    /// The drop-in away, its folder if Faro made it, and the links' `~.` back.
+    /// Works without a bus and without systemd-resolved.
+    fn undo_resolved(&self, seen: &Seen) -> Result<(), DnsError> {
+        let Some(note) = seen.resolved_note() else {
+            return Ok(());
+        };
+        let removing = |e| os_err(&format!("removing {RESOLVED_DROPIN}"), e);
+        let there = seen.faros_dropin().is_some();
+        if there {
+            self.os.remove(RESOLVED_DROPIN).map_err(removing)?;
+        }
+        if note.made_folder {
+            self.os
+                .remove_folder(folder_of(RESOLVED_DROPIN))
+                .map_err(removing)?;
+        }
+        let state = self.os.resolved().unwrap_or_else(|e| {
+            tracing::warn!(error = %e, "dns: cannot ask systemd-resolved what it does");
+            None
+        });
+        let boot = self.boot();
+        for link in state.iter().flat_map(|s| &s.links) {
+            let Some(was) = note.links.iter().find(|c| c.still_so(&boot, link)) else {
+                continue;
+            };
+            if let Err(e) = self.os.set_link_domains(link.index, &was.before) {
+                tracing::warn!(error = %e, "dns: cannot give a network its names back in systemd-resolved");
+            }
+        }
+        // (One that failed is started.)
+        let still_faros =
+            state.is_none_or(|s| s.servers.iter().any(|s| note.servers.contains(&s.ip)));
+        if there || still_faros {
+            self.os
+                .resolved_reads_again(true)
+                .map_err(|e| os_err("having systemd-resolved read its settings", e))?;
+        }
+        Ok(())
+    }
+
     /// Everything of Faro's away, and what was there before back.
     fn undo(&self) -> Result<(), DnsError> {
-        let seen = self.seen()?;
+        // Also where that can't be told: a script that removes the package.
+        let services = self.os.services().unwrap_or_default();
+        let seen = self.seen(&services)?;
         if !seen.engaged() {
             return Ok(());
         }
@@ -856,7 +1245,9 @@ impl<O: DnsOs> LinuxSystemDns<O> {
                 first_error.get_or_insert(e);
             }
         };
-        if seen.current.is_none() || seen.faros_file() || only_faros(&seen.text) {
+        if !seen.file_engaged() || seen.resolved_took_over {
+            // It wasn't changed, or is resolved's.
+        } else if seen.current.is_none() || seen.faros_file() || only_faros(&seen.text) {
             put_back(RESOLV_CONF);
         } else if !matches!(&seen.original, Kept::There(o) if *o == seen.current) {
             tracing::info!("dns: /etc/resolv.conf isn't Faro's any more; left as it is");
@@ -865,11 +1256,20 @@ impl<O: DnsOs> LinuxSystemDns<O> {
         if seen.faros_backup() || backup.is_some_and(|t| only_faros(&t)) {
             put_back(TAILSCALE_BACKUP);
         }
+        // After the file: resolved reads that, too, if it isn't its own.
+        if let Err(e) = self.undo_resolved(&seen) {
+            first_error.get_or_insert(e);
+        }
         if let Some(e) = first_error {
             // What was kept is still needed.
             return Err(e);
         }
         *self.memory() = Memory::default();
+        self.forget()
+    }
+
+    /// Also the half of a copy that doesn't count as one.
+    fn forget(&self) -> Result<(), DnsError> {
         self.store
             .forget(&*self.os)
             .map_err(|e| os_err("removing what was kept of the original DNS settings", e))
@@ -928,6 +1328,23 @@ impl<O: DnsOs> LinuxSystemDns<O> {
     }
 }
 
+fn not_on_the_bus() -> DnsError {
+    DnsError::Os("systemd-resolved runs, but isn't on the bus to be asked".into())
+}
+
+/// The servers of a `resolv.conf` that systemd-resolved has no part in.
+fn elsewhere(origin: &Origin) -> &[IpAddr] {
+    if origin.writer == Some(Writer::Resolved) || origin.is_resolveds_stub() {
+        &[]
+    } else {
+        &origin.servers
+    }
+}
+
+fn folder_of(path: &str) -> &str {
+    path.rsplit_once('/').map_or("/", |(folder, _)| folder)
+}
+
 /// The text at the end of the links that begin with `entry` at `path`; `None`
 /// if they lead nowhere.
 fn follow(os: &dyn DnsOs, path: &str, entry: &Entry) -> Option<String> {
@@ -969,8 +1386,10 @@ fn writer_of(entry: Option<&Entry>, path: &str, text: &str) -> Option<Writer> {
 /// Everything whose change may change the answer of [`LinuxSystemDns::look`].
 fn what_to_watch(os: &dyn DnsOs, store: &Store) -> Watched {
     let mut files: BTreeSet<String> = [RESOLV_CONF, NSSWITCH_CONF, HOSTS_FILE, TAILSCALE_BACKUP]
+        .into_iter()
+        .chain(RESOLVEDS_FILES)
         .map(str::to_owned)
-        .into();
+        .collect();
     let mut lead = |path: &str, entry: Option<&Entry>| {
         if let Some(e) = entry {
             files.extend(chain(os, path, e).0);
@@ -982,13 +1401,11 @@ fn what_to_watch(os: &dyn DnsOs, store: &Store) -> Watched {
     if let Kept::There(original) = store.original(os) {
         lead(RESOLV_CONF, original.as_ref());
     }
-    let folder = |file: &str| file.rsplit_once('/').map(|(f, _)| f.to_owned());
     Watched {
         files,
         folders: [NM_DROPIN, RESOLVED_DROPIN]
-            .into_iter()
-            .filter_map(folder)
-            .collect(),
+            .map(|file| folder_of(file).to_owned())
+            .into(),
     }
 }
 
@@ -1018,8 +1435,8 @@ impl<O: DnsOs> SystemDns for LinuxSystemDns<O> {
 
     fn flush_cache(&self) -> Result<(), DnsError> {
         self.os
-            .flush_nscd()
-            .map_err(|e| os_err("emptying nscd's cache", e))
+            .flush_caches()
+            .map_err(|e| os_err("emptying the caches of names", e))
     }
 
     fn watch(&self, changed: DnsChanged) -> Result<Box<dyn DnsWatch>, DnsError> {

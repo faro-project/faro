@@ -100,10 +100,17 @@ pub const AGENT_SOCKET: &str = "/run/faro/agent.sock";
 pub const RESOLV_CONF: &str = "/etc/resolv.conf";
 /// Which modules glibc asks for a name, before and beside `resolv.conf`.
 pub const NSSWITCH_CONF: &str = "/etc/nsswitch.conf";
-/// Faro's drop-in for NetworkManager. Neither of the two is written yet.
+/// Faro's drop-in for NetworkManager. Not written yet.
 pub const NM_DROPIN: &str = "/etc/NetworkManager/conf.d/90-faro.conf";
-/// Faro's drop-in for systemd-resolved.
-pub const RESOLVED_DROPIN: &str = "/etc/systemd/resolved.conf.d/90-faro.conf";
+/// Faro's drop-in for systemd-resolved. Read after a member's own
+/// (`dns_servers.conf`), or its servers would only be added to them.
+pub const RESOLVED_DROPIN: &str = "/etc/systemd/resolved.conf.d/zz-faro.conf";
+/// The `resolv.conf`s that systemd-resolved offers: its own address, and the
+/// servers it asks. It writes both again at each change of what it asks.
+pub const RESOLVEDS_FILES: [&str; 2] = [
+    "/run/systemd/resolve/stub-resolv.conf",
+    "/run/systemd/resolve/resolv.conf",
+];
 /// In [`STATE_DIR`]: what `/etc/resolv.conf` was before Faro, as plain files
 /// that a shell script can put back (`crate::dns::file`).
 pub const DNS_ORIGINAL_DIR: &str = "dns-original";

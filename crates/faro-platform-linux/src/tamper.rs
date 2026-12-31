@@ -144,16 +144,20 @@ pub fn carries_most(network: &Network, link: u32) -> bool {
         .any(|t| share(false, *t) >= 0.5 || share(true, *t) >= 0.125)
 }
 
+/// The interfaces of the kinds that VPNs have.
+pub fn tunnels(network: &Network) -> impl Iterator<Item = u32> + '_ {
+    let tunnel = |kind: &str| match kind {
+        "wireguard" | "tun" => true,
+        "ppp" => !network.pppoe,
+        _ => false,
+    };
+    let all = network.links.iter();
+    all.filter(move |(_, kind)| tunnel(kind)).map(|(n, _)| *n)
+}
+
 /// Whether a tunnel carries the traffic (see module docs).
 pub fn vpn_by_routes(network: &Network) -> bool {
-    network.links.iter().any(|(link, kind)| {
-        let tunnel = match kind.as_str() {
-            "wireguard" | "tun" => true,
-            "ppp" => !network.pppoe,
-            _ => false,
-        };
-        tunnel && carries_most(network, *link)
-    })
+    tunnels(network).any(|link| carries_most(network, link))
 }
 
 /// Read the kernel's answers about its links (`RTM_NEWLINK`), routes
@@ -247,7 +251,10 @@ impl Seen {
 }
 
 #[cfg(target_os = "linux")]
-pub use imp::{observe, programs, running_in_vm, vpn_active, vpn_by_network_manager};
+pub use imp::{
+    kernels_network, observe, programs, running_in_vm, vpn_active, vpn_by_network_manager,
+    vpns_of_network_manager,
+};
 
 #[cfg(target_os = "linux")]
 mod imp {
@@ -367,7 +374,8 @@ mod imp {
         }
     }
 
-    fn kernels_network() -> std::io::Result<Network> {
+    /// The interfaces that are up, and the routes.
+    pub fn kernels_network() -> std::io::Result<Network> {
         // `ifinfomsg` is the longest of the three headers; a zeroed one asks
         // for every family.
         let ask = |kind, header| {
@@ -388,43 +396,67 @@ mod imp {
     /// Whether NetworkManager has a VPN connected. It is asked for the kind
     /// and the state of each connection, not for its name.
     pub async fn vpn_by_network_manager(bus: zbus::connection::Builder<'_>) -> zbus::Result<bool> {
-        const NM: &str = "org.freedesktop.NetworkManager";
-        const ACTIVATED: u32 = 2;
         let ask = async {
-            let conn = bus.build().await?;
-            let property = async |path: &str, interface: &str, name: &str| {
-                let m = conn
-                    .call_method(
-                        Some(NM),
-                        path,
-                        Some("org.freedesktop.DBus.Properties"),
-                        "Get",
-                        &(interface, name),
-                    )
-                    .await?;
-                m.body().deserialize::<zbus::zvariant::OwnedValue>()
-            };
-            let active = property("/org/freedesktop/NetworkManager", NM, "ActiveConnections");
-            let active: Vec<zbus::zvariant::OwnedObjectPath> = active.await?.try_into()?;
-            const CONNECTION: &str = "org.freedesktop.NetworkManager.Connection.Active";
-            for path in active {
-                // One that has just ended is an error.
-                let Ok(kind) = property(&path, CONNECTION, "Type").await else {
-                    continue;
-                };
-                if !["vpn", "wireguard"].contains(&String::try_from(kind)?.as_str()) {
-                    continue;
-                }
-                let state = property(&path, CONNECTION, "State").await;
-                if state.is_ok_and(|s| u32::try_from(s).is_ok_and(|s| s == ACTIVATED)) {
-                    return Ok(true);
-                }
-            }
-            Ok(false)
+            Ok(!vpns_of_network_manager(&bus.build().await?)
+                .await?
+                .is_empty())
         };
         tokio::time::timeout(Duration::from_secs(5), ask)
             .await
             .unwrap_or_else(|_| Err(std::io::Error::from(std::io::ErrorKind::TimedOut).into()))
+    }
+
+    /// The VPNs that NetworkManager has connected, each as the names of the
+    /// interfaces it says they use. For one of its plugins (OpenVPN, IPsec)
+    /// that is the interface the VPN goes *over*, not its tunnel.
+    pub async fn vpns_of_network_manager(
+        conn: &zbus::Connection,
+    ) -> zbus::Result<Vec<Vec<String>>> {
+        const NM: &str = "org.freedesktop.NetworkManager";
+        const CONNECTION: &str = "org.freedesktop.NetworkManager.Connection.Active";
+        const DEVICE: &str = "org.freedesktop.NetworkManager.Device";
+        const ACTIVATED: u32 = 2;
+        type Paths = Vec<zbus::zvariant::OwnedObjectPath>;
+        let property = async |path: &str, interface: &str, name: &str| {
+            let m = conn
+                .call_method(
+                    Some(NM),
+                    path,
+                    Some("org.freedesktop.DBus.Properties"),
+                    "Get",
+                    &(interface, name),
+                )
+                .await?;
+            m.body().deserialize::<zbus::zvariant::OwnedValue>()
+        };
+        let active = property("/org/freedesktop/NetworkManager", NM, "ActiveConnections");
+        let active: Paths = active.await?.try_into()?;
+        let mut vpns = Vec::new();
+        for path in active {
+            // One that has just ended is an error.
+            let Ok(kind) = property(&path, CONNECTION, "Type").await else {
+                continue;
+            };
+            if !["vpn", "wireguard"].contains(&String::try_from(kind)?.as_str()) {
+                continue;
+            }
+            let state = property(&path, CONNECTION, "State").await;
+            if !state.is_ok_and(|s| u32::try_from(s).is_ok_and(|s| s == ACTIVATED)) {
+                continue;
+            }
+            let mut names = Vec::new();
+            let devices = property(&path, CONNECTION, "Devices").await;
+            for device in devices
+                .ok()
+                .and_then(|d| Paths::try_from(d).ok())
+                .unwrap_or_default()
+            {
+                let name = property(&device, DEVICE, "Interface").await;
+                names.extend(name.ok().and_then(|n| String::try_from(n).ok()));
+            }
+            vpns.push(names);
+        }
+        Ok(vpns)
     }
 }
 

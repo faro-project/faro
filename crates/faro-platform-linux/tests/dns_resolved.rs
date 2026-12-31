@@ -1,0 +1,268 @@
+//! What Faro says to systemd-resolved and systemd over D-Bus, and what it
+//! makes of the answers: a stand-in on a private bus, files in a folder of
+//! the test's own, as an ordinary user. The real ones: `rigs/dns.sh resolved`.
+#![cfg(target_os = "linux")]
+
+mod common;
+
+use std::net::IpAddr;
+use std::os::unix::fs::{symlink, PermissionsExt as _};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use common::dbus::Bus;
+use common::resolve1::{FakeResolved, Link};
+use faro_platform::dns::{DnsSetting, SystemDns as _};
+use faro_platform_linux::dns::real::{BusAt, RealOs};
+use faro_platform_linux::dns::{InPlace, LinuxSystemDns, LINUX_TARGET, NOT_WHOLE_MARKER};
+
+struct World {
+    /// (Before the bus, which it needs to end.)
+    resolved: FakeResolved,
+    dns: Arc<LinuxSystemDns<RealOs>>,
+    dir: tempfile::TempDir,
+    bus: Bus,
+}
+
+fn ips(s: &str) -> Vec<IpAddr> {
+    s.split_whitespace().map(|s| s.parse().unwrap()).collect()
+}
+
+fn home() -> Link {
+    Link {
+        index: 7001,
+        servers: vec![[192, 168, 1, 1]],
+        domains: vec!["home.example".into()],
+        default_route: true,
+        over_tls: "no",
+        managed: false,
+    }
+}
+
+impl World {
+    async fn new() -> Option<World> {
+        let bus = Bus::start()?;
+        let dir = tempfile::tempdir().unwrap();
+        let at = |p: &str| dir.path().join(p);
+        for d in ["etc/systemd", "run/systemd/resolve", "var/lib/faro"] {
+            std::fs::create_dir_all(at(d)).unwrap();
+        }
+        std::fs::write(at("etc/nsswitch.conf"), "hosts: files dns\n").unwrap();
+        std::fs::write(
+            at("run/systemd/resolve/stub-resolv.conf"),
+            "nameserver 127.0.0.53\n",
+        )
+        .unwrap();
+        symlink(
+            "../run/systemd/resolve/stub-resolv.conf",
+            at("etc/resolv.conf"),
+        )
+        .unwrap();
+        let folder = at("etc/systemd/resolved.conf.d");
+        let resolved = FakeResolved::start(&bus.address, folder, vec![home()]).await;
+        let os = RealOs::under(dir.path(), BusAt::Address(bus.lasting_address()));
+        Some(World {
+            resolved,
+            dns: LinuxSystemDns::over(os, "/var/lib/faro").into(),
+            dir,
+            bus,
+        })
+    }
+
+    async fn set(&self, servers: Option<&str>) -> Result<(), String> {
+        let dns = self.dns.clone();
+        let setting = DnsSetting {
+            id: LINUX_TARGET.into(),
+            servers: servers.map(ips),
+        };
+        let done = tokio::task::spawn_blocking(move || dns.set(&[setting]));
+        done.await.unwrap().map_err(|e| e.to_string())
+    }
+
+    fn servers(&self) -> Option<Vec<IpAddr>> {
+        self.dns.snapshot().unwrap().targets[0].servers.clone()
+    }
+
+    fn dropin(&self) -> Option<String> {
+        let path = "etc/systemd/resolved.conf.d/zz-faro.conf";
+        std::fs::read_to_string(self.dir.path().join(path)).ok()
+    }
+}
+
+const LO: &str = "127.0.0.1 ::1";
+
+#[tokio::test(flavor = "multi_thread")]
+async fn it_is_restarted_and_waited_for() {
+    let Some(w) = World::new().await else { return };
+    assert_eq!(w.servers(), None);
+    w.set(Some(LO)).await.unwrap();
+    // At once: `set` has waited.
+    assert_eq!(w.servers(), Some(ips(LO)));
+    assert_eq!(w.resolved.calls(), ["RestartUnit"]);
+    let folder = w.dir.path().join("etc/systemd/resolved.conf.d");
+    let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode(&folder), 0o755);
+    assert_eq!(mode(&folder.join("zz-faro.conf")), 0o644);
+    w.set(Some(LO)).await.unwrap();
+    assert_eq!(w.resolved.calls(), Vec::<String>::new());
+    w.dns.flush_cache().unwrap();
+    assert_eq!(w.resolved.calls(), ["FlushCaches"]);
+    assert_eq!(w.dns.look().unwrap().automatic, ips("192.168.1.1"));
+    w.set(None).await.unwrap();
+    assert_eq!(w.resolved.calls(), ["RestartUnit"]);
+    assert_eq!(w.servers(), None);
+    assert!(!folder.exists());
+    // One that can read its files again isn't restarted for that, but at the
+    // end.
+    w.resolved.state().reload = true;
+    w.set(Some(LO)).await.unwrap();
+    assert_eq!(w.servers(), Some(ips(LO)));
+    assert_eq!(w.resolved.calls(), ["ReloadUnit"]);
+    w.set(None).await.unwrap();
+    assert_eq!(w.resolved.calls(), ["RestartUnit"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn after_too_many_restarts_it_is_started_once_more() {
+    let Some(w) = World::new().await else { return };
+    w.resolved.state().failing = 1;
+    w.set(Some(LO)).await.unwrap();
+    assert_eq!(
+        w.resolved.calls(),
+        ["RestartUnit", "ResetFailedUnit", "StartUnit"]
+    );
+    assert_eq!(w.servers(), Some(ips(LO)));
+    w.set(None).await.unwrap();
+    // It stays dead: an error, and Faro's part is undone. The attempt to undo
+    // it starts it again.
+    w.resolved.calls();
+    w.resolved.state().failing = 2;
+    let e = w.set(Some(LO)).await.unwrap_err();
+    assert!(e.contains("doesn't start"), "{e}");
+    assert_eq!(w.dropin(), None);
+    assert_eq!(w.servers(), None);
+    assert_eq!(w.dns.look().unwrap().automatic, ips("192.168.1.1"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_link_of_networkds_is_changed_by_networkd() {
+    let Some(w) = World::new().await else { return };
+    let all = |managed| Link {
+        domains: vec!["~.".into(), "home.example".into()],
+        managed,
+        ..home()
+    };
+    for (managed, by) in [
+        (false, "org.freedesktop.resolve1.Manager SetLinkDomains"),
+        (true, "org.freedesktop.network1.Manager SetLinkDomains"),
+    ] {
+        w.resolved.state().links = vec![all(managed)];
+        w.resolved.calls();
+        w.set(Some(LO)).await.unwrap();
+        assert_eq!(w.servers(), Some(ips(LO)));
+        assert_eq!(w.resolved.calls(), ["RestartUnit", by]);
+        assert_eq!(w.resolved.state().links[0].domains, ["home.example"]);
+        w.set(None).await.unwrap();
+        assert_eq!(w.resolved.calls(), [by, "RestartUnit"]);
+        assert_eq!(w.resolved.state().links[0].domains, ["~.", "home.example"]);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn encrypted_dns_with_the_clock_that_faro_has() {
+    let Some(w) = World::new().await else { return };
+    w.set(Some(LO)).await.unwrap();
+    let encrypted = || {
+        w.resolved.state().links = vec![Link {
+            domains: vec!["~.".into()],
+            over_tls: "yes",
+            ..home()
+        }];
+    };
+    encrypted();
+    assert_eq!(w.servers(), Some(vec![NOT_WHOLE_MARKER]));
+    w.set(Some(LO)).await.unwrap();
+    assert_eq!(w.servers(), Some(ips(LO)));
+    encrypted();
+    let s = w.dns.snapshot().unwrap();
+    assert!(s.encrypted_dns);
+    assert_eq!(s.targets[0].servers, Some(ips(LO)));
+    w.dns.os().ahead().store(700_000, Ordering::Relaxed);
+    assert!(!w.dns.snapshot().unwrap().encrypted_dns);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn stopped_shut_down_and_without_a_bus() {
+    let Some(mut w) = World::new().await else {
+        return;
+    };
+    w.set(Some(LO)).await.unwrap();
+    w.resolved.stop().await;
+    w.resolved.calls();
+    assert_eq!(w.dns.look().unwrap().in_place, InPlace::Whole);
+    w.set(Some(LO)).await.unwrap();
+    w.dns.flush_cache().unwrap();
+    assert_eq!(w.resolved.calls(), Vec::<String>::new(), "not started");
+    w.resolved.begin().await;
+    assert_eq!(w.servers(), Some(ips(LO)));
+
+    w.resolved.state().stopping = true;
+    w.set(None).await.unwrap();
+    assert_eq!(w.resolved.calls(), Vec::<String>::new());
+    assert_eq!(w.dropin(), None);
+    w.resolved.state().stopping = false;
+    w.resolved.begin().await;
+    w.set(Some(LO)).await.unwrap();
+    w.bus.stop();
+    w.set(None).await.unwrap();
+    assert_eq!(w.dropin(), None);
+    assert!(!w.dir.path().join("var/lib/faro/dns-original").exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn its_signals_are_told_and_again_after_the_bus_came_back() {
+    let Some(mut w) = World::new().await else {
+        return;
+    };
+    let seen = Arc::new(AtomicU32::new(0));
+    let n = seen.clone();
+    let watch = w
+        .dns
+        .watch(Arc::new(move || {
+            n.fetch_add(1, Ordering::SeqCst);
+        }))
+        .unwrap();
+    let count = || seen.load(Ordering::SeqCst);
+    let more_than = |before: u32, what: &str| {
+        let end = Instant::now() + Duration::from_secs(20);
+        while count() <= before {
+            assert!(Instant::now() < end, "never: {what}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        std::thread::sleep(Duration::from_millis(300));
+    };
+    // Which of its servers it asks just now is no news.
+    w.resolved.says("CurrentDNSServer").await;
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(count(), 0);
+    w.resolved.says("DNS").await;
+    more_than(0, "a server");
+    let before = count();
+    w.resolved.stop().await;
+    more_than(before, "it stopped");
+    let before = count();
+    let stub = "run/systemd/resolve/stub-resolv.conf";
+    std::fs::write(w.dir.path().join(stub), "nameserver 127.0.0.53\nsearch x\n").unwrap();
+    more_than(before, "its file");
+    let before = count();
+    w.bus.stop();
+    w.bus.start_again();
+    more_than(before, "the bus is back");
+    let folder = w.dir.path().join("etc/systemd/resolved.conf.d");
+    let again = FakeResolved::start(&w.bus.address, folder, vec![]).await;
+    let before = count();
+    again.says("DNS").await;
+    more_than(before, "a server, on the new bus");
+    drop(watch);
+}

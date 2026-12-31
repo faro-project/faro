@@ -2,6 +2,8 @@
 //! programs that answer on its bus.
 
 use super::plan::Services;
+use super::resolved::{Domain, State, Told};
+use super::resolved_bus::{self, BusWatch};
 use super::watch::FileWatch;
 use super::{bus, nscd, DnsOs, Entry, LinuxSystemDns, What, WhatToWatch};
 use faro_platform::dns::{DnsChanged, DnsWatch};
@@ -15,6 +17,8 @@ use std::os::unix::fs::{
 };
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 use std::time::Instant;
 
 /// No file read here is longer. (A hosts file may be a long block list of its
@@ -38,16 +42,13 @@ pub struct RealOs {
     root: PathBuf,
     bus: BusAt,
     started: Instant,
+    ahead: Arc<AtomicU64>,
 }
 
 impl RealOs {
     /// This computer.
     pub fn new() -> RealOs {
-        RealOs {
-            root: "/".into(),
-            bus: BusAt::System,
-            started: Instant::now(),
-        }
+        RealOs::under("/", BusAt::System)
     }
 
     /// The files under `root`, and another bus: for tests, which never touch
@@ -57,6 +58,24 @@ impl RealOs {
             root: root.into(),
             bus,
             started: Instant::now(),
+            ahead: Arc::default(),
+        }
+    }
+
+    /// For tests: the clock goes ahead by as many milliseconds as are added
+    /// here.
+    #[doc(hidden)]
+    pub fn ahead(&self) -> Arc<AtomicU64> {
+        self.ahead.clone()
+    }
+
+    /// The bus' address, `None` for the system's; an error where there is
+    /// none.
+    fn bus(&self) -> io::Result<Option<&str>> {
+        match &self.bus {
+            BusAt::Nowhere => Err(io::ErrorKind::NotFound.into()),
+            BusAt::System => Ok(None),
+            BusAt::Address(a) => Ok(Some(a)),
         }
     }
 
@@ -252,11 +271,16 @@ impl DnsOs for RealOs {
         gone_is_fine(std::fs::remove_file(self.at(path)))
     }
 
-    fn make_folder(&self, path: &str) -> io::Result<()> {
+    fn make_folder(&self, path: &str, mode: u32) -> io::Result<bool> {
+        let at = self.at(path);
+        if at.is_dir() {
+            return Ok(false);
+        }
         std::fs::DirBuilder::new()
             .recursive(true)
-            .mode(0o700)
-            .create(self.at(path))
+            .mode(mode)
+            .create(at)?;
+        Ok(true)
     }
 
     fn remove_folder(&self, path: &str) -> io::Result<()> {
@@ -310,19 +334,59 @@ impl DnsOs for RealOs {
         Ok(all)
     }
 
-    fn flush_nscd(&self) -> io::Result<()> {
-        nscd::flush_names(&self.at(nscd::SOCKET))
+    fn flush_caches(&self) -> io::Result<()> {
+        let resolveds = self.bus().map_or(Ok(()), resolved_bus::flush);
+        nscd::flush_names(&self.at(nscd::SOCKET)).and(resolveds)
+    }
+
+    fn has_way_out(&self) -> bool {
+        // Of this thread's network. The routes to everywhere: a line with
+        // nothing but zeros in the destination and its mask, and not the one
+        // that only says "unreachable" (on the loopback interface).
+        let read = |f: &str| std::fs::read_to_string(format!("/proc/thread-self/net/{f}"));
+        let fields = |l: &str| l.split_whitespace().map(str::to_owned).collect::<Vec<_>>();
+        let v4 = read("route").unwrap_or_default().lines().any(|l| {
+            let f = fields(l);
+            f.len() > 7 && f[1] == "00000000" && f[7] == "00000000"
+        });
+        v4 || read("ipv6_route").unwrap_or_default().lines().any(|l| {
+            let f = fields(l);
+            f.len() == 10 && f[0] == "0".repeat(32) && f[1] == "00" && f[9] != "lo"
+        })
+    }
+
+    fn resolved(&self) -> io::Result<Option<State>> {
+        self.bus().map_or(Ok(None), resolved_bus::state)
+    }
+
+    fn resolved_reads_again(&self, anew: bool) -> io::Result<Told> {
+        self.bus().map_or(Ok(Told::NotRunning), |bus| {
+            resolved_bus::read_again(bus, anew)
+        })
+    }
+
+    fn set_link_domains(&self, link: u32, domains: &[Domain]) -> io::Result<()> {
+        resolved_bus::set_link_domains(self.bus()?, link, domains)
     }
 
     fn watch(&self, what: WhatToWatch, changed: DnsChanged) -> io::Result<Box<dyn DnsWatch>> {
-        Ok(Box::new(FileWatch::start(
-            self.root.clone(),
-            what,
-            changed,
-        )?))
+        struct Both {
+            _files: FileWatch,
+            _signals: Option<BusWatch>,
+        }
+        impl DnsWatch for Both {}
+        let signals = match &self.bus {
+            BusAt::Nowhere => None,
+            BusAt::System => Some(BusWatch::start(None, changed.clone())?),
+            BusAt::Address(a) => Some(BusWatch::start(Some(a.clone()), changed.clone())?),
+        };
+        Ok(Box::new(Both {
+            _files: FileWatch::start(self.root.clone(), what, changed)?,
+            _signals: signals,
+        }))
     }
 
     fn now_ms(&self) -> u64 {
-        self.started.elapsed().as_millis() as u64
+        self.started.elapsed().as_millis() as u64 + self.ahead.load(Ordering::Relaxed)
     }
 }

@@ -15,8 +15,22 @@ pub const RESOLVED: &str = "org.freedesktop.resolve1";
 pub const NETWORK_MANAGER: &str = "org.freedesktop.NetworkManager";
 
 /// Connect to the bus at `address` (`None`: the system's) and let `question`
-/// ask on it. `Ok(None)` if there is no bus.
+/// ask on it, for [`LIMIT`]. `Ok(None)` if there is no bus.
 pub fn ask<T, F, Fut>(address: Option<&str>, question: F) -> io::Result<Option<T>>
+where
+    T: Send + 'static,
+    F: FnOnce(zbus::Connection) -> Fut + Send + 'static,
+    Fut: Future<Output = zbus::Result<T>>,
+{
+    ask_for(LIMIT, address, question)
+}
+
+/// The same, for as long as `limit`.
+pub fn ask_for<T, F, Fut>(
+    limit: Duration,
+    address: Option<&str>,
+    question: F,
+) -> io::Result<Option<T>>
 where
     T: Send + 'static,
     F: FnOnce(zbus::Connection) -> Fut + Send + 'static,
@@ -39,7 +53,7 @@ where
                                 Err(e) => Err(e),
                             }
                         };
-                        match tokio::time::timeout(LIMIT, all).await {
+                        match tokio::time::timeout(limit, all).await {
                             Ok(r) => r.map_err(io::Error::other),
                             Err(_) => Err(io::ErrorKind::TimedOut.into()),
                         }
@@ -47,11 +61,11 @@ where
                 });
             let _ = tx.send(answer);
         })?;
-    rx.recv_timeout(LIMIT + Duration::from_secs(1))
+    rx.recv_timeout(limit + Duration::from_secs(1))
         .unwrap_or_else(|_| Err(io::ErrorKind::TimedOut.into()))
 }
 
-async fn connect(address: Option<&str>) -> zbus::Result<zbus::Connection> {
+pub(super) async fn connect(address: Option<&str>) -> zbus::Result<zbus::Connection> {
     match address {
         None => zbus::connection::Builder::system()?,
         Some(a) => zbus::connection::Builder::address(a)?,
@@ -60,7 +74,7 @@ async fn connect(address: Option<&str>) -> zbus::Result<zbus::Connection> {
     .await
 }
 
-fn no_bus(e: &zbus::Error) -> bool {
+pub(super) fn no_bus(e: &zbus::Error) -> bool {
     matches!(e, zbus::Error::InputOutput(e) | zbus::Error::Connection(e, _)
         if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused))
 }

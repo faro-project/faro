@@ -84,7 +84,10 @@ pub fn mechanisms(
     let stub = origin.is_resolveds_stub();
     let module = modules.is_some_and(|m| m.iter().any(|m| m == "resolve"));
     let mut all = Vec::new();
-    if services.resolved && (stub || module) {
+    // Where the file has the servers that resolved asks, those who ask resolved
+    // itself (by its address or over D-Bus) would go past Faro without it.
+    let uplinks = origin.writer == Some(Writer::Resolved);
+    if services.resolved && (stub || module || uplinks) {
         all.push(Mechanism::Resolved);
         if stub {
             return all;
@@ -183,7 +186,7 @@ mod tests {
                 UPLINKS,
                 "192.168.1.1",
                 "files dns",
-                &[File],
+                &[Resolved, File],
             ),
             (
                 "the stub's address in a plain file",

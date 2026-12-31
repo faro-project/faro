@@ -6,7 +6,10 @@
 use super::*;
 use crate::layout::DNS_ORIGINAL_DIR;
 use plan::NetworkManager;
+use resolved::{Link, Server};
 use std::collections::BTreeMap;
+
+mod with_resolved;
 
 const STATE: &str = "/var/lib/faro";
 const DHCP: &str =
@@ -28,6 +31,49 @@ struct Computer {
     /// What was changed, in order.
     changed: Vec<String>,
     flushes: u32,
+    /// systemd-resolved, if `services` has it. What it has of its own is read
+    /// from its folder at [`DnsOs::resolved_reads_again`].
+    resolved: State,
+    reads: u32,
+    /// What telling it comes to.
+    told: Option<Result<Told, io::ErrorKind>>,
+    /// Links that can't be changed.
+    fixed: bool,
+    offline: bool,
+    folders: Vec<(String, u32)>,
+}
+
+impl Computer {
+    /// As resolved does it: the files in the order of their names; an empty
+    /// value empties the list.
+    fn resolved_starts(&mut self) {
+        let s = &mut self.resolved;
+        (s.servers, s.domains, s.over_tls) = Default::default();
+        for (path, entry) in &self.files {
+            if !path.starts_with("/etc/systemd/resolved.conf.d/") {
+                continue;
+            }
+            for (key, value) in entry_text(entry)
+                .unwrap()
+                .lines()
+                .filter_map(|l| l.split_once('='))
+            {
+                match (key, value) {
+                    ("DNS", "") => s.servers.clear(),
+                    ("DNS", v) => s
+                        .servers
+                        .extend(conf::addresses(v).into_iter().map(Server::from)),
+                    ("Domains", "") => s.domains.clear(),
+                    ("Domains", v) => s.domains.extend(v.split_whitespace().map(|w| Domain {
+                        name: w.trim_start_matches('~').into(),
+                        route_only: w.starts_with('~'),
+                    })),
+                    ("DNSOverTLS", v) => s.over_tls = resolved::OverTls::of(v),
+                    _ => {}
+                }
+            }
+        }
+    }
 }
 
 #[derive(Clone, Default)]
@@ -78,10 +124,20 @@ impl DnsOs for Fake {
         self.get().files.remove(path);
         Ok(())
     }
-    fn make_folder(&self, _: &str) -> io::Result<()> {
-        Ok(())
+    fn make_folder(&self, path: &str, mode: u32) -> io::Result<bool> {
+        if !self.files_in(path)?.is_empty() || self.get().folders.iter().any(|(p, _)| p == path) {
+            return Ok(false);
+        }
+        if let Some(kind) = self.get().failing.get(path) {
+            return Err((*kind).into());
+        }
+        self.get().folders.push((path.to_owned(), mode));
+        Ok(true)
     }
-    fn remove_folder(&self, _: &str) -> io::Result<()> {
+    fn remove_folder(&self, path: &str) -> io::Result<()> {
+        if self.files_in(path)?.is_empty() {
+            self.get().folders.retain(|(p, _)| p != path);
+        }
         Ok(())
     }
     fn services(&self) -> io::Result<Services> {
@@ -94,8 +150,43 @@ impl DnsOs for Fake {
     fn own_addresses(&self) -> io::Result<Vec<IpAddr>> {
         Ok(self.get().own.clone())
     }
-    fn flush_nscd(&self) -> io::Result<()> {
+    fn flush_caches(&self) -> io::Result<()> {
         self.get().flushes += 1;
+        Ok(())
+    }
+    fn has_way_out(&self) -> bool {
+        !self.get().offline
+    }
+    fn resolved(&self) -> io::Result<Option<State>> {
+        let c = self.get();
+        Ok(c.services.resolved.then(|| c.resolved.clone()))
+    }
+    fn resolved_reads_again(&self, anew: bool) -> io::Result<Told> {
+        let mut c = self.get();
+        if !c.services.resolved {
+            return Ok(Told::NotRunning);
+        }
+        match c.told {
+            None | Some(Ok(Told::Yes)) => {
+                c.reads += 1;
+                // (As systemd 259, which can be told without a restart.)
+                let domains = c.resolved.domains.clone();
+                c.resolved_starts();
+                if !anew && c.resolved.domains.is_empty() {
+                    c.resolved.domains = domains;
+                }
+                Ok(Told::Yes)
+            }
+            Some(r) => Ok(r?),
+        }
+    }
+    fn set_link_domains(&self, link: u32, domains: &[Domain]) -> io::Result<()> {
+        let mut c = self.get();
+        if c.fixed {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        let link = c.resolved.links.iter_mut().find(|l| l.index == link);
+        link.unwrap().domains = domains.to_vec();
         Ok(())
     }
     fn watch(&self, _: WhatToWatch, _: DnsChanged) -> io::Result<Box<dyn DnsWatch>> {
@@ -940,28 +1031,23 @@ fn a_lost_folder_is_made_up_for_at_the_next_pointing() {
 
 #[test]
 fn programs_that_faro_cant_tell_yet_are_said_and_nothing_is_changed() {
-    let resolved = World::empty();
-    resolved.put(RESOLV_CONF, link("../run/systemd/resolve/stub-resolv.conf"));
-    resolved.put(
-        "/run/systemd/resolve/stub-resolv.conf",
-        file("nameserver 127.0.0.53\noptions edns0 trust-ad\n"),
-    );
-    resolved.os.get().services.resolved = true;
-    let nm = World::new("# Generated by NetworkManager\nnameserver 192.168.1.1\n");
-    nm.os.get().services.network_manager = Some(NetworkManager {
+    let w = World::new("# Generated by NetworkManager\nnameserver 192.168.1.1\n");
+    w.os.get().services.network_manager = Some(NetworkManager {
         mode: "default".into(),
         rc_manager: "symlink".into(),
     });
-    for (w, name) in [(resolved, "systemd-resolved"), (nm, "NetworkManager")] {
-        assert_eq!(w.servers(), None);
-        let e = w.dns.set(&setting(Some(lo()))).unwrap_err();
-        assert!(
-            matches!(&e, DnsError::Unsupported(t) if t.contains(name)),
-            "{e}"
-        );
-        assert!(w.os.get().changed.is_empty());
-        assert!(!w.automatic().iter().any(IpAddr::is_loopback));
-    }
+    assert_eq!(w.servers(), None);
+    let e = w.dns.set(&setting(Some(lo()))).unwrap_err();
+    assert!(
+        matches!(&e, DnsError::Unsupported(t) if t.contains("NetworkManager")),
+        "{e}"
+    );
+    assert!(w.os.get().changed.is_empty());
+    assert_eq!(w.automatic(), ips("192.168.1.1"));
+}
+
+#[test]
+fn resolved_starts_while_the_file_is_pointed() {
     // One that starts while the file is pointed: lookups may go past Faro.
     let w = World::new(DHCP);
     w.put(NSSWITCH_CONF, file("hosts: resolve files dns\n"));
@@ -969,8 +1055,9 @@ fn programs_that_faro_cant_tell_yet_are_said_and_nothing_is_changed() {
     assert_eq!(w.servers(), Some(lo()));
     w.os.get().services.resolved = true;
     assert_eq!(w.servers(), marker());
-    assert!(w.dns.set(&setting(Some(lo()))).is_err());
+    w.point();
     assert!(conf::is_faros(&w.text()), "what is in place stays");
+    assert_eq!(w.servers(), Some(lo()));
     w.restore();
     assert_eq!(w.text(), DHCP);
 }

@@ -8,9 +8,8 @@
 //!   watched, *before* the call, so nothing that happens after is missed.
 //! * One that can't be watched is left out, and the others go on.
 //!
-//! Signals over D-Bus, for the programs that keep their settings themselves,
-//! will come beside this ([`super::DnsOs::watch`] gives back one value for
-//! all).
+//! Signals over D-Bus come beside this (`resolved_bus::BusWatch`;
+//! [`super::DnsOs::watch`] gives back one value for both).
 
 use super::{Watched, WhatToWatch};
 use faro_platform::dns::{DnsChanged, DnsWatch};
