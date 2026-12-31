@@ -11,6 +11,8 @@ use super::*;
 const FOLDER: &str = "/etc/systemd/resolved.conf.d";
 const DROPIN: &str = "/etc/systemd/resolved.conf.d/zz-faro.conf";
 const STUB: &str = "../run/systemd/resolve/stub-resolv.conf";
+/// A link to the number of its run.
+const RUN: &str = "/run/systemd/units/invocation:systemd-resolved.service";
 const NETWORK: &str = "/etc/systemd/network/10-eth0.network";
 const NM_CONNECTION: &str = "/etc/NetworkManager/system-connections/home.nmconnection";
 
@@ -624,6 +626,145 @@ fn it_runs_and_is_not_on_the_bus() {
     r.unfiltered(FIRST);
 }
 
+/// The number of its run. (For a moment at each start there is none.)
+fn its_run() -> std::path::PathBuf {
+    let mut run = None;
+    until("running", || {
+        run = std::fs::read_link(RUN).ok();
+        run.is_some()
+    });
+    run.unwrap()
+}
+
+/// Without a bus nobody can ask systemd-resolved, and only systemd's own socket
+/// is left to have it read a file.
+fn without_a_bus(r: &Rig) {
+    let before = status();
+    let bus = |what| ok("systemctl", &[what, "dbus.socket", "dbus.service"]);
+    let f = r.pointed_with_resolved();
+    r.filtered(FIRST);
+    let whole_file = std::fs::read(DROPIN).unwrap();
+    bus("stop");
+    f.quiet();
+    r.filtered(FIRST);
+    // Faro's file goes, and it is started again without it: a real way past
+    // Faro. Quietly put right, then reported.
+    for again in [false, true] {
+        std::fs::remove_file(DROPIN).unwrap();
+        let faros_run = its_run();
+        restart_resolved();
+        let members_run = its_run();
+        until("told", || {
+            whole() && ![&faros_run, &members_run].contains(&&its_run())
+        });
+        assert_eq!(std::fs::read(DROPIN).unwrap(), whole_file);
+        r.filtered(FIRST);
+        if again {
+            until("reported", || !f.said().is_empty());
+            assert_eq!((f.said().len(), dns_changed(&f)), (1, 1), "{:?}", f.said());
+        } else {
+            f.quiet();
+        }
+    }
+    let this = its_run();
+    // The file is back, word for word, and systemd-resolved began without it.
+    std::fs::remove_file(DROPIN).unwrap();
+    restart_resolved();
+    std::fs::write(DROPIN, &whole_file).unwrap();
+    let members_run = its_run();
+    until("told", || whole() && its_run() != members_run);
+    r.filtered(FIRST);
+    assert_ne!(this, its_run());
+    let this = its_run();
+    f.later(60_000);
+    std::thread::sleep(Duration::from_secs(4));
+    assert_eq!(this, its_run(), "not again for nothing");
+    bus("start");
+    std::thread::sleep(Duration::from_secs(4));
+    assert!(whole());
+    r.filtered(FIRST);
+    assert_eq!(this, its_run());
+    r.end_with_resolved(f, &before);
+    r.unfiltered(FIRST);
+
+    // The first pointing, and the end, without one.
+    bus("stop");
+    let f = r.pointed_with_resolved();
+    r.filtered(FIRST);
+    assert_eq!(f.asks(), [ip(FIRST)]);
+    f.quiet();
+    r.end(f);
+    assert!(!Path::new(DROPIN).exists());
+    r.unfiltered(FIRST);
+    bus("start");
+    // (Also of what it has kept in its cache.)
+    restart_resolved();
+    until("as before", || status() == before);
+    r.unfiltered(FIRST);
+}
+
+#[test]
+#[ignore = "run by rigs/dns.sh"]
+fn its_file_goes_while_there_is_no_bus() {
+    without_a_bus(&networkd(FIRST));
+}
+
+#[test]
+#[ignore = "run by rigs/dns.sh"]
+fn nm_its_file_goes_while_there_is_no_bus() {
+    without_a_bus(&network_manager(FIRST));
+}
+
+/// What systemd-resolved did last is over, and it can't be asked.
+#[test]
+#[ignore = "run by rigs/dns.sh"]
+fn a_vpn_ends_while_it_is_not_on_the_bus() {
+    let r = networkd(FIRST);
+    let before = status();
+    let f = r.pointed_with_resolved();
+    let _held = tunnel();
+    ok("resolvectl", &["domain", "tun0", "~."]);
+    // Longer than the keeper needs to have seen it.
+    std::thread::sleep(Duration::from_secs(4));
+    systemctl("restart", "dbus.service");
+    until("reported", || {
+        f.later(1_000);
+        !f.said().is_empty()
+    });
+    assert!(
+        f.said()[0].contains("Vpn"),
+        "it is still there: {:?}",
+        f.said()
+    );
+    let this = its_run();
+    ok("ip", &["link", "del", "tun0"]);
+    until("on again", || {
+        f.later(1_000);
+        f.running() && f.said().iter().any(|s| s.starts_with("restored"))
+    });
+    assert_eq!(f.said().len(), 2, "{:?}", f.said());
+    assert_eq!(f.asks(), [ip(FIRST)]);
+    r.filtered(FIRST);
+    assert_eq!(this, its_run(), "not restarted for it");
+    // The network takes every name meanwhile: that needs a restart, and is
+    // put right then.
+    let network = std::fs::read_to_string(NETWORK).unwrap();
+    write(NETWORK, &network.replace("home.example", "home.example ~."));
+    systemctl("restart", "systemd-networkd");
+    until("put right", || {
+        this != its_run() && !run("resolvectl", &["domain", "eth0"]).contains("~.") && whole()
+    });
+    r.filtered(FIRST);
+    assert_eq!(f.said().len(), 2, "{:?}", f.said());
+    // It gets it back, and then the member changes it.
+    r.end(f);
+    assert!(ok("resolvectl", &["domain", "eth0"]).contains("~."));
+    write(NETWORK, &network);
+    systemctl("restart", "systemd-networkd");
+    until("as before", || status() == before);
+    r.unfiltered(FIRST);
+}
+
 /// Started by the next one, in a process of its own.
 #[test]
 #[ignore = "started by the_service_is_killed"]
@@ -702,15 +843,8 @@ fn a_resolv_conf_with_the_networks_servers() {
 fn a_vpn_that_takes_every_name() {
     let r = networkd(FIRST);
     let f = r.pointed_with_resolved();
-    std::fs::create_dir_all("/dev/net").unwrap();
-    ok("mknod", &["-m", "666", "/dev/net/tun", "c", "10", "200"]);
-    ok("ip", &["tuntap", "add", "dev", "tun0", "mode", "tun"]);
-    // It has a carrier only while somebody holds it.
-    let _held = hold_tun("tun0");
-    ok("ip", &["addr", "add", "10.8.0.2/24", "dev", "tun0"]);
-    ok("ip", &["link", "set", "tun0", "up"]);
+    let _held = tunnel();
     // Its own names only: nothing to say.
-    ok("resolvectl", &["dns", "tun0", "10.8.0.1"]);
     ok("resolvectl", &["domain", "tun0", "~corp.example"]);
     r.filtered(FIRST);
     f.quiet();
@@ -734,6 +868,19 @@ fn a_vpn_that_takes_every_name() {
     r.filtered(FIRST);
     r.end(f);
     r.unfiltered(FIRST);
+}
+
+/// `tun0`, with a server and no names yet. It has a carrier only while
+/// somebody holds it.
+fn tunnel() -> std::fs::File {
+    std::fs::create_dir_all("/dev/net").unwrap();
+    ok("mknod", &["-m", "666", "/dev/net/tun", "c", "10", "200"]);
+    ok("ip", &["tuntap", "add", "dev", "tun0", "mode", "tun"]);
+    let held = hold_tun("tun0");
+    ok("ip", &["addr", "add", "10.8.0.2/24", "dev", "tun0"]);
+    ok("ip", &["link", "set", "tun0", "up"]);
+    ok("resolvectl", &["dns", "tun0", "10.8.0.1"]);
+    held
 }
 
 fn hold_tun(name: &str) -> std::fs::File {
