@@ -9,7 +9,11 @@ Website blocking on Linux is being built. Nothing is blocked there yet.
 ### Added
 
 - **Linux: the firewall that stops browsers from going around the web filter with DNS of their own** ([BLOCKING.md §10a](docs/BLOCKING.md)). An nftables table that belongs to the service, that ufw and firewalld leave alone, and that is gone when the service is. The service doesn't switch it on before it can also point the computer's DNS at its filter. Tested on Linux 6.18 and on Ubuntu 22.04's and 24.04's kernels; not yet beside Docker, nor on Fedora or Arch.
-- **Linux: the web filter on computers with a plain `/etc/resolv.conf`** ([BLOCKING.md §10a](docs/BLOCKING.md)). The computer's name lookups are pointed at Faro's filter and put back exactly as they were. A new network, or a VPN that sets its DNS through `resolvconf`, keeps working with the filter on. The service doesn't use it yet, and most desktops need the next two parts, for systemd-resolved and NetworkManager. Tested in a sandbox with stand-ins for the VPN programs, not on a desktop.
+- **Linux: the web filter on computers with a plain `/etc/resolv.conf`** ([BLOCKING.md §10a](docs/BLOCKING.md)). The computer's name lookups are pointed at Faro's filter and put back exactly as they were. A new network, or a VPN that sets its DNS through `resolvconf`, keeps working with the filter on, also when the first server it names can't be reached. The service doesn't use it yet, and most desktops need the next two parts, for systemd-resolved and NetworkManager. Tested in a sandbox with stand-ins for the VPN programs, not on a desktop.
+
+### Fixed
+
+- **The web filter moves on from a DNS server it can't reach,** on every system. It took the network's next server only when one stayed silent for four seconds. A server that nothing could be sent to at all, such as an IPv6 one on a computer without IPv6, stayed the first choice, and every lookup failed. The lookup now goes to the next server at once.
 
 ## 0.9.0-beta.1 (in preparation)
 

@@ -1450,8 +1450,8 @@ A name counts as blocked only if it opened its page before Faro, 40 lookups of i
 
 | What | Where | Result |
 |---|---|---|
-| The rules over a fake computer, the watcher, nscd's protocol (45 tests); `tests/dns_files.rs` (6) | As `nobody`, on temporary folders and a private D-Bus, ten times | All passed each time |
-| `rigs/dns.sh`: twelve tests, each in a sandbox (ten at first; `dhclient` and the servers written as numbers were added after a review the same day) | Kernel 6.18, IPv4 alone | All passed; 28 times blocked by the rule above |
+| The rules over a fake computer, the watcher, nscd's protocol (46 tests); `tests/dns_files.rs` (7) | As `nobody`, on temporary folders and a private D-Bus, eight times | All passed each time |
+| `rigs/dns.sh`: fifteen tests, each in a sandbox (ten at first; five were added after two reviews the same day) | Kernel 6.18, IPv4 alone | All passed; 33 times blocked by the rule above |
 | `rigs/dns.sh vm`: `[::1]:53` | Ubuntu's 6.8.0-163 in a virtual machine | Both addresses in `resolv.conf`, IPv4 first; each answered over UDP and TCP; `getent` over `[::1]` alone was refused the blocked name and given the other |
 | The same tests started outside the sandbox, as `nobody` | This computer | Each refused before it did anything |
 | `examples/dns_probe.rs` | This computer as root and as `nobody`, and the sandbox | It said who answers, without an address |
@@ -1463,13 +1463,16 @@ What they show:
 - Five rewrites in dhcpcd's words within a few seconds, and two leases of the real dhcpcd 10.0.6 with another DNS server: taken in within about a second each, the new server asked, no signal.
 - Three leases of the real `dhclient` 4.4.3 (Ubuntu's package, whose file says nothing of who wrote it), each with another DNS server: taken in the same way, no signal, and the last network's file is what is put back. Before the repair the new server was never asked.
 - `nameserver 3232255235`, `192.168.19715` and `0xC0A84D03` above Faro's line: `getent` and `curl` asked that server, and each is now put right within about a second, and a second one is reported. Before the repair Faro called the file its own and left it.
-- A hand edit is put right quietly; another 11 minutes later too; one more a minute after that is `dns_changed`, once. The server it named is asked from then on, by the resolver.
+- A hand edit is put right quietly; another 11 minutes later too; one more a minute after that is `dns_changed`, once. The server it named is known from then on, behind the network's own.
+- At another network, where the old server is silent and an unsigned rewrite names the new one: the first name took 5 seconds, each after that less than one.
+- An old server without a route, and a new list that begins with an IPv6 server on this kernel without IPv6: found at once, with the service's clock standing still. Before the repair a rewrite that began with such a server left every lookup failing for as long as Faro ran.
+- A forwarder on this computer that passes everything back to Faro, named by an unsigned rewrite: on an address of an interface it was never asked (before the repair it was the first to be, and no name was found). On an address that no interface has, it wasn't asked while the network's server answered; with that server silent the circle ended after 512 rounds, and names were found again as soon as the server was back (a lookup within the next seconds may take 5 once more).
 - An unknown module in the `hosts:` line before the first list: pointed all the same, then `dns_changed`.
 - A pointing that fails leaves the computer as it was: no room for the first, second or third file, or for their content, something mounted on `resolv.conf`, `chattr +i`.
 - A VPN's rewrite in openresolv's words, with a cable of its own: its server is asked, the filter stays on, and the network's server is back afterwards. Tailscale's own file is reported as another VPN and left alone, and Faro's is back when it ends; when Faro ends first, the original is.
 - The real nscd 2.39 forgets the blocked name when the computer is pointed, and another when it is added to the list. With that call taken out it went on answering.
 
-Stand-ins: the test wrote what openresolv, `resolvconf` and Tailscale write; the DHCP server was the test's own. Not run: those programs, netctl, Fedora's `dhclient`, one for IPv6, Wi-Fi, SELinux, Fedora, Arch and Debian, a browser, and the installed service, which doesn't use this yet.
+Stand-ins: the test wrote what openresolv, `resolvconf` and Tailscale write; the DHCP server and the forwarder were the test's own. Not run: those programs, netctl, Fedora's `dhclient`, one for IPv6, Wi-Fi, SELinux, Fedora, Arch and Debian, a browser, and the installed service, which doesn't use this yet.
 
 ---
 
