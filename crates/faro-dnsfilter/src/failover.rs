@@ -5,42 +5,43 @@
 //! last may be a stranger's:
 //!
 //! 1. A lookup goes to the first resolver in the list that isn't passed over.
-//!    One is passed over once it left a lookup unanswered. If all are, nobody
-//!    is known to be well: it goes to the one that left the fewest unanswered,
-//!    of those with as many to the one that answered last, and the others are
-//!    asked too (2). So where the first is dead, a name that the one in its
-//!    place doesn't answer either sends nobody back to the dead one.
-//! 2. Whether one that is passed over is back is seen by copies of lookups that
-//!    go to a later one in its place: of every lookup until it left a second
-//!    one unanswered, sent after the first was given up, so for the first
-//!    seconds; then of one every [`RETRY_MS`]; and of every one while the
-//!    later one's last answer was an error. A proper answer (also "no such
-//!    name") puts it back in its place, and goes to the client if the later one
-//!    hasn't answered yet. Where all are passed over, the ones behind the one
-//!    that is asked get a copy of one lookup every [`RETRY_MS`] as well.
-//! 3. An error (`SERVFAIL`, `REFUSED`, or any other code but "no such name")
-//!    isn't the client's answer yet: the same lookup is asked of the next
-//!    resolver in the list that hasn't had it. One that left two unanswered
-//!    is waited for only if it has a copy of this very lookup. The client gets
-//!    the error if nobody has anything better.
-//! 4. "No such name" from a later one isn't believed in those first seconds
-//!    either, nor when it answers the copy of a lookup that an earlier one has:
-//!    that one may know the name, and is waited for.
-//!    (An error or a "no such name" is held back like this for
-//!    [`PATIENCE_MS`]. Then the client gets it, and if it was a resolver that is
-//!    passed over that let it wait, that is the second one it left unanswered,
-//!    so that no other lookup waits for it.)
+//!    One is passed over once it left a lookup unanswered, until it answers one
+//!    properly. Those before the one that is asked get a copy: of every lookup
+//!    until they left a second one unanswered, sent after the first was given
+//!    up, so for the first seconds; then of one every [`RETRY_MS`]; and of every
+//!    one if the one that is asked isn't known to be well, having answered
+//!    nothing properly in the last minute ([`FORGET_MS`]).
+//! 2. If all are passed over, every one of them gets every lookup. The first
+//!    proper answer ends that.
+//! 3. A proper answer is an address, or "no such name". It puts its resolver
+//!    back in its place, and goes to the client, whether it came to the lookup
+//!    or to a copy. "No such name" is held back for [`PATIENCE_MS`] while an
+//!    earlier resolver has the same lookup and may know better: one that left
+//!    only one unanswered, or any if the one that says so wasn't known to be
+//!    well.
+//! 4. An error (`SERVFAIL`, `REFUSED`, or any other code but "no such name")
+//!    isn't the client's answer yet. The lookup goes on as rules 1 and 2 say
+//!    for a new one, among the resolvers that haven't had it, so also to those
+//!    that are passed over once no other is left. It goes on too if the next
+//!    says nothing for [`PATIENCE_MS`] after another's error. The client gets
+//!    the error once every one has had the lookup and either failed it too or
+//!    had its time: [`PATIENCE_MS`], but
+//!    [`UDP_TIMEOUT_MS`](crate::session::UDP_TIMEOUT_MS) for one that is likely
+//!    to be there (`InOrder::is_likely_there`), since a name that nobody looked
+//!    up lately can take a second.
 //! 5. A circle ends. A resolver that leads back here makes each lookup come
 //!    again, as a new one, while it is still in flight. So a question isn't
-//!    asked of a resolver any more, not even in a copy, until none like it is
-//!    in flight there (nor one whose client was answered meanwhile), when [`MAX_ALIKE`] are and it isn't the first in the list; when
-//!    [`ALIKE_AND_FAILED`] are and one more has just failed; and when
-//!    [`MAX_PENDING`](crate::session::MAX_PENDING) lookups are in flight in
-//!    all and this question is among them. With nobody else to ask the client
-//!    gets `SERVFAIL`, and that goes back the way the lookups came. (Two resolvers
-//!    that both lead back here, one of which refuses when a few wait and also
-//!    asks again itself, can keep a failing name going round for a minute and
-//!    more, some 500 times a second. Other names are answered all the while.)
+//!    asked of a resolver any more, not even in a copy, when [`MAX_ALIKE`] are in
+//!    flight there and it isn't the first in the list; when
+//!    [`ALIKE_AND_FAILED`] are and one more has just failed; when
+//!    [`MAX_FAILED`] have failed there one after another; and when
+//!    [`MAX_PENDING`](crate::session::MAX_PENDING) lookups are in flight in all
+//!    and this question is among them. That lasts until none like it is in
+//!    flight there (nor one whose client was answered meanwhile) and
+//!    [`SHUT_MS`] have passed, or until it answers that question properly. With
+//!    nobody else to ask the client gets `SERVFAIL`, and that goes back the way
+//!    the lookups came. (A name that simply fails, and is asked again and again,
+//!    is treated the same: it isn't asked for some seconds now and then.)
 //!
 //! This is the order alone, without sockets or messages.
 //!
@@ -71,7 +72,8 @@ pub const RETRY_MS: i64 = 1_000;
 pub const PATIENCE_MS: i64 = 500;
 /// How long the silence of a resolver behind the one that answers is held
 /// against it. It gets no copies while the other answers, so nothing else would
-/// end that.
+/// end that. And how long after its last proper answer one that is passed over
+/// still counts as likely to be there.
 pub const FORGET_MS: i64 = 60_000;
 /// This many lookups with one question at a resolver behind the first are a
 /// circle.
@@ -79,6 +81,14 @@ pub const MAX_ALIKE: usize = 32;
 /// So are this many at any resolver that failed one: its own limit may be
 /// lower.
 pub const ALIKE_AND_FAILED: usize = 8;
+/// So is one question that a resolver failed so often, with no longer than
+/// [`SHUT_MS`] in between and no proper answer, however few were in flight at a
+/// time.
+pub const MAX_FAILED: usize = 16;
+/// How long at least a question that went in a circle isn't asked there. A
+/// resolver on the way asks again itself after an error, each time for as long as
+/// another lets it wait, which begins the circle anew if it is open by then.
+pub const SHUT_MS: i64 = 15_000;
 
 /// How one resolver stands.
 #[derive(Debug, Clone, Copy, Default)]
@@ -91,6 +101,7 @@ struct Standing {
     missed_ms: i64,
     /// Which of all proper answers its last was; 0 for none.
     good_at: u64,
+    good_ms: i64,
 }
 
 /// The state of [`Failover::InOrder`]. Resolvers are told by their place in
@@ -101,8 +112,11 @@ pub(crate) struct InOrder {
     retried_ms: Option<i64>,
     /// Proper answers.
     goods: u64,
-    /// The last answer from one in another's place was an error.
-    failing: bool,
+}
+
+/// A clock that jumped back counts as time passing.
+fn within(since_ms: i64, now_ms: i64, limit: i64) -> bool {
+    now_ms.saturating_sub(since_ms).unsigned_abs() <= limit.unsigned_abs()
 }
 
 impl InOrder {
@@ -115,76 +129,75 @@ impl InOrder {
     }
 
     /// Whom to ask, of those for which `open` holds: the first that isn't
-    /// passed over, else the one that is the likeliest to be there.
+    /// passed over. If all are, each gets the lookup ([`Self::copies`]), and
+    /// this is the one that answered last, else the first.
     pub fn first(&self, open: impl Fn(usize) -> bool) -> Option<usize> {
-        let open: Vec<usize> = (0..self.all.len()).filter(|i| open(*i)).collect();
-        let fine = open.iter().copied().find(|i| self.all[*i].missed == 0);
-        // (With nothing else to tell them apart they take turns.)
-        let doubt = |i: &usize| {
-            let s = &self.all[*i];
-            (s.missed, Reverse(s.good_at), s.missed_at)
-        };
-        fine.or_else(|| open.into_iter().min_by_key(doubt))
+        let open = || (0..self.all.len()).filter(|i| open(*i));
+        let fine = open().find(|i| !self.is_passed_over(*i));
+        fine.or_else(|| open().min_by_key(|i| Reverse(self.all[*i].good_at)))
     }
 
-    /// Whom to ask after another one's error.
-    pub fn after_error(
-        &self,
-        open: impl Fn(usize) -> bool,
-        being_asked: impl Fn(usize) -> bool,
-    ) -> Option<usize> {
-        (0..self.all.len()).find(|i| open(*i) && (self.all[*i].missed < 2 || being_asked(*i)))
-    }
-
-    /// The first before `at` of which it is open whether it is back.
-    pub fn in_doubt(&self, at: usize, open: impl Fn(usize) -> bool) -> Option<usize> {
-        (0..at.min(self.all.len())).find(|i| self.all[*i].missed == 1 && open(*i))
+    /// Whether it can be relied on: it isn't passed over, and has answered
+    /// properly in the last minute.
+    pub fn is_well(&self, at: usize, now_ms: i64) -> bool {
+        self.all
+            .get(at)
+            .is_some_and(|s| s.missed == 0 && s.good_at > 0 && within(s.good_ms, now_ms, FORGET_MS))
     }
 
     pub fn is_passed_over(&self, at: usize) -> bool {
         self.all.get(at).is_some_and(|s| s.missed > 0)
     }
 
-    /// Those that get a copy of the lookup that goes to `at`: of those before
-    /// it, and, if it is passed over itself, of those behind it.
-    pub fn retry(&mut self, at: usize, now_ms: i64) -> Vec<usize> {
-        // A clock that jumped back counts as time passing.
+    /// Whether it has a proper answer soon, if it is asked at all: it is passed
+    /// over for one name at most.
+    pub fn may_be_back(&self, at: usize) -> bool {
+        self.all.get(at).is_some_and(|s| s.missed < 2)
+    }
+
+    /// Whether to give it all the time there is: it isn't passed over and has
+    /// answered properly before (or nobody has yet), or it did in the last
+    /// minute.
+    pub fn is_likely_there(&self, at: usize, now_ms: i64) -> bool {
+        self.all.get(at).is_some_and(|s| {
+            s.missed == 0 && (s.good_at > 0 || self.goods == 0)
+                || s.good_at > 0 && within(s.good_ms, now_ms, FORGET_MS)
+        })
+    }
+
+    /// Those, of the ones for which `open` holds, that get a copy of the lookup
+    /// that goes to `at`.
+    pub fn copies(&mut self, at: usize, open: impl Fn(usize) -> bool, now_ms: i64) -> Vec<usize> {
         let due = self
             .retried_ms
-            .is_none_or(|t| now_ms.saturating_sub(t).unsigned_abs() >= RETRY_MS.unsigned_abs());
-        let in_doubt = self.is_passed_over(at);
-        let copies: Vec<usize> = (0..self.all.len())
-            .filter(|i| match self.all[*i].missed {
-                0 => false,
-                // (No more than that: one of them may lead back here.)
-                _ if *i >= at => *i > at && in_doubt && due,
-                1 => true,
-                _ => due || self.failing,
-            })
-            .collect();
-        if due && !copies.is_empty() {
+            .is_none_or(|t| !within(t, now_ms, RETRY_MS - 1));
+        let (nobody_is, is_well) = (self.is_passed_over(at), self.is_well(at, now_ms));
+        let (mut copies, mut retried) = (Vec::new(), false);
+        for (i, s) in self.all.iter().enumerate() {
+            if i == at || s.missed == 0 || !open(i) {
+                continue;
+            }
+            if nobody_is || i < at && (!is_well || s.missed == 1 || due) {
+                copies.push(i);
+                retried |= i < at;
+            }
+        }
+        if due && retried {
             self.retried_ms = Some(now_ms);
         }
         copies
     }
 
-    fn in_anothers_place(&self, at: usize) -> bool {
-        self.all.iter().take(at).any(|s| s.missed > 0)
-    }
-
     /// A proper answer.
     pub fn good(&mut self, at: usize, now_ms: i64) {
         self.goods += 1;
-        if let Some(s) = self.all.get_mut(at) {
-            s.good_at = self.goods;
-        }
         for (i, s) in self.all.iter_mut().enumerate().skip(at) {
-            let ago = now_ms.saturating_sub(s.missed_ms).unsigned_abs();
-            if i == at || ago > FORGET_MS.unsigned_abs() {
+            if i == at {
+                (s.missed, s.good_at, s.good_ms) = (0, self.goods, now_ms);
+            } else if !within(s.missed_ms, now_ms, FORGET_MS) {
                 s.missed = 0;
             }
         }
-        self.failing = false;
     }
 
     /// An error for an answer. It doesn't put back one that is passed over, and
@@ -195,7 +208,6 @@ impl InOrder {
                 s.missed = 2;
             }
         }
-        self.failing |= self.in_anothers_place(at);
     }
 
     /// The lookup that was the `number`th sent was left unanswered; `sent` have

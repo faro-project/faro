@@ -560,10 +560,9 @@ impl Resolver {
         let now = self.clock.wall_ms();
         let step = self.session.query(client, msg, now, true);
         self.act(step, Some(msg), listening, upstream, ev).await;
-        self.next_steps(listening, upstream, ev).await;
     }
 
-    /// What the session wants besides.
+    /// What the session wants besides: after each event, and when it says.
     async fn next_steps(
         &mut self,
         listening: Option<&Listening>,
@@ -755,8 +754,15 @@ pub(crate) async fn run(
     let mut last_listen = tokio::time::Instant::now();
     let mut flight: Option<(usize, oneshot::Receiver<usize>)> = None;
     loop {
+        // (Never on another system than Linux: `FAILOVER`.)
+        let now = r.clock.wall_ms();
+        let due = r.session.next_step_ms(now);
+        let due = due.map(|at| Duration::from_millis(at.saturating_sub(now).max(1) as u64));
         tokio::select! {
             _ = &mut stopping => break,
+            _ = tokio::time::sleep(due.unwrap_or_default()), if due.is_some() => {
+                r.next_steps(listening.as_ref(), &upstream, &ev_tx).await;
+            }
             Some(ev) = ev_rx.recv() => {
                 let now = r.clock.wall_ms();
                 match ev {
@@ -786,6 +792,7 @@ pub(crate) async fn run(
                         r.act(step, None, listening.as_ref(), &upstream, &ev_tx).await;
                     }
                 }
+                r.next_steps(listening.as_ref(), &upstream, &ev_tx).await;
             }
             _ = changed(&mut filter) => {
                 let eff = current(&mut filter);
