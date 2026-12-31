@@ -541,14 +541,18 @@ mod imp {
                 return Ok(());
             }
             if is(&error, libc::EPERM) {
-                let left = table(&mut socket).map_err(refused)?;
-                if left.is_some_and(|t| t.flags & OWNER_FLAG != 0) {
-                    tracing::warn!(
-                        "the nftables table inet faro belongs to another running program"
-                    );
-                    return Ok(());
-                }
-                return Err(refused(error));
+                // Another program's, or it was: that one may have ended since,
+                // and its table with it.
+                return match table(&mut socket).map_err(refused)? {
+                    None => Ok(()),
+                    Some(t) if t.flags & OWNER_FLAG != 0 => {
+                        tracing::warn!(
+                            "the nftables table inet faro belongs to another running program"
+                        );
+                        Ok(())
+                    }
+                    Some(_) => Err(refused(error)),
+                };
             }
             Err(DnsError::Os(format!(
                 "the nftables table inet faro is still there: {error}"

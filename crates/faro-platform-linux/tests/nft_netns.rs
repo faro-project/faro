@@ -763,40 +763,75 @@ fn a_replacement_that_fails_leaves_the_table() {
     });
 }
 
+/// One message of a played kernel: its kind, its number counted from the
+/// question's, and what it says.
+type Said = (u16, u32, Vec<u8>);
+
+/// To "is there a table?": yes, with these flags.
+fn a_table(flags: u32) -> Said {
+    let flags = attribute_bytes(2, &flags.to_be_bytes());
+    (10 << 8, 0, [vec![1, 0, 0, 0], flags].concat())
+}
+
+/// A refusal of the message that comes `after` the question's first.
+fn refusal(after: u32, code: i32) -> Said {
+    let kind = libc::NLMSG_ERROR as u16;
+    (kind, after, (-code).to_ne_bytes().to_vec())
+}
+
+/// `remove(None)` where the kernel answers one question after another with
+/// `answers`. The table was installed on the real one before.
+fn removed_when_told(answers: Vec<Said>) -> Result<(), DnsError> {
+    let firewall = NftFirewall::new();
+    install(&firewall);
+    let (ours, kernel) = UnixDatagram::pair().unwrap();
+    let limit = Some(Duration::from_secs(5));
+    ours.set_read_timeout(limit).unwrap();
+    kernel.set_read_timeout(limit).unwrap();
+    // SAFETY: both are open. (The table goes with its socket here.)
+    assert!(unsafe { libc::dup2(ours.as_raw_fd(), firewall_socket()) } >= 0);
+    let played = std::thread::spawn(move || {
+        let mut question = [0; 1024];
+        for (kind, after, body) in answers {
+            kernel.recv(&mut question).unwrap();
+            let number = u32_at(&question, 8).unwrap() + after;
+            kernel.send(&message_bytes(kind, 0, number, &body)).unwrap();
+        }
+    });
+    let removed = firewall.remove(None);
+    played.join().unwrap();
+    removed
+}
+
 /// The kernel has the table and refuses to delete it, with the word that a
 /// kernel without nf_tables has for everything. `restore-dns` must not say
 /// that all is well. No kernel is known to do this, so one is played here.
 #[test]
 fn a_table_that_stays_is_no_success() {
     in_its_own_network("a_table_that_stays_is_no_success", || {
-        let firewall = NftFirewall::new();
-        install(&firewall);
-        let (ours, kernel) = UnixDatagram::pair().unwrap();
-        let limit = Some(Duration::from_secs(5));
-        ours.set_read_timeout(limit).unwrap();
-        kernel.set_read_timeout(limit).unwrap();
-        // SAFETY: both are open. (The table goes with its socket here.)
-        assert!(unsafe { libc::dup2(ours.as_raw_fd(), firewall_socket()) } >= 0);
-        let played = std::thread::spawn(move || {
-            let mut question = [0; 1024];
-            let mut answer = |kind: u16, after: u32, body: &[u8]| {
-                kernel.recv(&mut question).unwrap();
-                let number = u32_at(&question, 8).unwrap() + after;
-                kernel.send(&message_bytes(kind, 0, number, body)).unwrap();
-            };
-            // "Is there a table?" Yes, with no flags.
-            let table = [vec![1, 0, 0, 0], attribute_bytes(2, &[0; 4])].concat();
-            answer(10 << 8, 0, &table);
-            // A batch that deletes it: its first order is refused.
-            let refusal = (-libc::EINVAL).to_ne_bytes();
-            answer(libc::NLMSG_ERROR as u16, 1, &refusal);
-        });
-        let removed = firewall.remove(None);
-        played.join().unwrap();
+        // The batch's first order is the one that deletes it.
+        let removed = removed_when_told(vec![a_table(0), refusal(1, libc::EINVAL)]);
         assert!(
             matches!(&removed, Err(DnsError::Os(why)) if why.contains("still there")),
             "{removed:?}"
         );
+    });
+}
+
+/// "Not permitted" says that another program owns the table. What counts is
+/// what is there after that: the program may have ended in between, as the
+/// service does when `restore-dns` is run, and its table with it. The kernel
+/// is played, since the real one does this only now and then.
+#[test]
+fn a_table_that_goes_with_its_owner_is_removed() {
+    in_its_own_network("a_table_that_goes_with_its_owner_is_removed", || {
+        const OWNER: u32 = 2;
+        let removed = |then| removed_when_told(vec![a_table(OWNER), refusal(1, libc::EPERM), then]);
+        assert_eq!(removed(refusal(0, libc::ENOENT)), Ok(()), "gone");
+        assert_eq!(removed(a_table(OWNER)), Ok(()), "still its owner's");
+        // Nobody's, and still there.
+        let left = removed(a_table(0));
+        assert!(matches!(left, Err(DnsError::NotPermitted(_))), "{left:?}");
     });
 }
 
