@@ -44,7 +44,13 @@
 //!   apps fail fast rather than wait. Faro never falls back to a resolver of
 //!   its own choosing.
 //! * **Failover.** When a query sent to the preferred resolver times out,
-//!   the next one becomes preferred. The client retries on its own.
+//!   the next one becomes preferred. The client retries on its own. A query
+//!   that can't even be sent there ([`FramedSession::failed`]: no route, no
+//!   IPv6) goes to the next one at once, and to each at most once.
+//! * **A resolver that leads back here** (a VPN's forwarder that asks
+//!   whoever the computer asks, so the filter) makes copies of a query
+//!   faster than any of them times out. So one that is given up because
+//!   [`MAX_PENDING`] are in flight counts against its resolver as well.
 //! * **Upstreams that would loop** are refused ([`Framer::upstream_addr`]):
 //!   loopback (where a computer's resolver itself listens) and the
 //!   tunnel's own addresses, among others.
@@ -62,7 +68,8 @@ use std::collections::HashMap;
 use std::fmt;
 use std::net::SocketAddr;
 
-/// Most queries in flight. When full, the oldest is given up.
+/// Most queries in flight. When full, the oldest is given up, as if it were
+/// overdue.
 pub const MAX_PENDING: usize = 512;
 /// Largest query forwarded. Real ones are a few hundred bytes, EDNS
 /// padding included; a larger one gets `SERVFAIL`.
@@ -173,6 +180,8 @@ struct Pending<R> {
     server: SocketAddr,
     sent_ms: i64,
     tcp: bool,
+    /// The resolvers it was sent to, or tried to be.
+    tries: usize,
 }
 
 impl<R> Pending<R> {
@@ -210,6 +219,7 @@ impl<R: fmt::Debug> fmt::Debug for Pending<R> {
             .field("server", &self.server)
             .field("sent_ms", &self.sent_ms)
             .field("tcp", &self.tcp)
+            .field("tries", &self.tries)
             .finish()
     }
 }
@@ -390,34 +400,56 @@ impl<F: Framer> FramedSession<F> {
         reply_to: F::ReplyTo,
         now_ms: i64,
     ) -> FramedStep<F::Reply> {
-        let server = match self.preferred_upstream() {
-            Some(s) if payload.len() <= MAX_QUERY => s,
-            _ => return self.error_reply(&reply_to, payload, Rcode::ServFail),
-        };
-        let pending = Pending {
-            reply_to,
-            query: payload.to_vec(),
-            server,
-            sent_ms: now_ms,
-            tcp: false,
-        };
+        if self.upstreams.is_empty() || payload.len() > MAX_QUERY {
+            return self.error_reply(&reply_to, payload, Rcode::ServFail);
+        }
         if self.pending.len() >= MAX_PENDING {
             let oldest = self
                 .pending
                 .iter()
                 .min_by_key(|(_, p)| p.sent_ms)
                 .map(|(id, _)| *id);
-            if let Some(id) = oldest {
-                self.pending.remove(&id);
+            if let Some(p) = oldest.and_then(|id| self.pending.remove(&id)) {
+                self.move_on_from(p.server);
             }
         }
+        self.send(reply_to, payload.to_vec(), 1, now_ms)
+    }
+
+    /// To the preferred resolver, under a new id.
+    fn send(
+        &mut self,
+        reply_to: F::ReplyTo,
+        query: Vec<u8>,
+        tries: usize,
+        now_ms: i64,
+    ) -> FramedStep<F::Reply> {
+        let Some(server) = self.preferred_upstream() else {
+            return self.error_reply(&reply_to, &query, Rcode::ServFail);
+        };
+        let pending = Pending {
+            reply_to,
+            query,
+            server,
+            sent_ms: now_ms,
+            tcp: false,
+            tries,
+        };
         let id = self.free_id();
         let step = FramedStep::Send {
-            server: pending.server,
+            server,
             payload: pending.upstream(id),
         };
         self.pending.insert(id, pending);
         step
+    }
+
+    /// `server` failed a query: if it is the preferred resolver, the next one
+    /// is from now on.
+    fn move_on_from(&mut self, server: SocketAddr) {
+        if self.preferred_upstream() == Some(server) {
+            self.preferred = (self.preferred + 1) % self.upstreams.len();
+        }
     }
 
     /// An answer from `server` over UDP, or over TCP (`tcp`, without the
@@ -489,14 +521,22 @@ impl<F: Framer> FramedSession<F> {
         }
     }
 
-    /// Sending the query with `id` failed (the TCP fetch, or the socket):
-    /// the client gets `SERVFAIL` now rather than waiting.
+    /// Sending the query with `id` failed. Over UDP it goes to the next
+    /// resolver now (another [`FramedStep::Send`], with another id), and that
+    /// one is preferred from then on. If each has had it, or the fetch over
+    /// TCP failed, the client gets `SERVFAIL` rather than waiting.
     pub fn failed(&mut self, id: u16, now_ms: i64) -> FramedStep<F::Reply> {
         self.expire(now_ms);
-        match self.pending.remove(&id) {
-            Some(p) => self.error_reply(&p.reply_to, &p.query, Rcode::ServFail),
-            None => FramedStep::Nothing(Skipped::NotPending),
+        let Some(p) = self.pending.remove(&id) else {
+            return FramedStep::Nothing(Skipped::NotPending);
+        };
+        if !p.tcp {
+            self.move_on_from(p.server);
+            if p.tries < self.upstreams.len() {
+                return self.send(p.reply_to, p.query, p.tries + 1, now_ms);
+            }
         }
+        self.error_reply(&p.reply_to, &p.query, Rcode::ServFail)
     }
 
     /// Give up on queries whose answer is overdue, and move on from the
@@ -506,14 +546,16 @@ impl<F: Framer> FramedSession<F> {
     pub fn expire(&mut self, now_ms: i64) -> usize {
         let before = self.pending.len();
         let preferred = self.preferred_upstream();
-        let mut rotate = false;
+        let mut overdue = None;
         self.pending.retain(|_, p| {
             let keep = !p.expired(now_ms);
-            rotate |= !keep && Some(p.server) == preferred;
+            if !keep && Some(p.server) == preferred {
+                overdue = preferred;
+            }
             keep
         });
-        if rotate && self.upstreams.len() > 1 {
-            self.preferred = (self.preferred + 1) % self.upstreams.len();
+        if let Some(server) = overdue {
+            self.move_on_from(server);
         }
         before - self.pending.len()
     }

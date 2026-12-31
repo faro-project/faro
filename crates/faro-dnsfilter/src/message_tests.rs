@@ -10,7 +10,9 @@
 use crate::dns::{self, qtype, DnsError};
 use crate::framer::{message_upstream_addr, MAX_MESSAGE_REPLY};
 use crate::packet::parse_udp;
-use crate::session::{Skipped, MAX_QUERY, MAX_UPSTREAMS, TCP_TIMEOUT_MS, UDP_TIMEOUT_MS};
+use crate::session::{
+    Skipped, MAX_PENDING, MAX_QUERY, MAX_UPSTREAMS, TCP_TIMEOUT_MS, UDP_TIMEOUT_MS,
+};
 use crate::tests::{addr, ask, engine_for as engine, response, rr, v4_packet, wire, PTR_Q};
 use crate::*;
 use faro_detect::Category;
@@ -435,6 +437,83 @@ fn a_failed_send_gets_servfail() {
         s.failed(id, T0 + 2),
         FramedStep::Nothing(Skipped::NotPending)
     );
+}
+
+#[test]
+fn a_query_that_cant_be_sent_goes_to_the_next_resolver_at_once() {
+    let mut s = session();
+    let all = ["[2001:db8::53]:53", "10.77.0.1:53", UPSTREAM].map(addr);
+    s.set_upstreams(all);
+    let id_of = |p: &[u8]| u16::from_be_bytes([p[0], p[1]]);
+    let (mut id, first) = forward(&mut s, udp_client(), "a.test");
+    let (other, _) = forward(&mut s, Client::Tcp(3), "b.test");
+    for next in &all[1..] {
+        let FramedStep::Send { server, payload } = s.failed(id, T0) else {
+            panic!("given up");
+        };
+        assert_eq!(server, *next);
+        assert_eq!(payload[2..], first[2..], "the same question");
+        assert_ne!(id_of(&payload), id, "a late failure means nothing");
+        assert_eq!(s.failed(id, T0), FramedStep::Nothing(Skipped::NotPending));
+        id = id_of(&payload);
+    }
+    // The other one, sent before that was known, doesn't push on from the one
+    // that works; new ones go there.
+    let FramedStep::Send { server, .. } = s.failed(other, T0) else {
+        panic!("given up");
+    };
+    assert_eq!(server, all[2]);
+    forward(&mut s, udp_client(), "c.test");
+    assert_eq!(s.preferred_upstream(), Some(all[2]));
+    assert_eq!(s.pending(), 3);
+    // None can be reached: each has it once, and the client hears.
+    let mut s = session();
+    s.set_upstreams(all);
+    let (mut id, _) = forward(&mut s, udp_client(), "a.test");
+    let mut sent = 1;
+    let r = loop {
+        match s.failed(id, T0) {
+            FramedStep::Send { payload, .. } => {
+                sent += 1;
+                id = id_of(&payload);
+            }
+            step => break reply(step),
+        }
+    };
+    assert_eq!((sent, r.message[3] & 0x0f), (3, 2));
+    assert_eq!(&r.message[..2], &[0x77, 0x77]);
+    assert_eq!(s.pending(), 0);
+}
+
+/// Each query sent there comes back as a new one, so fast that none is ever
+/// overdue.
+#[test]
+fn a_resolver_that_leads_back_here_is_left() {
+    let next = addr(UPSTREAM);
+    let mut s = session();
+    s.set_upstreams([addr("100.100.100.100:53"), next]);
+    let mut rounds = 0;
+    // Four a millisecond, so all within a fraction of the time limit.
+    let mut round = |s: &mut MessageSession<Client>| {
+        let step = s.query(udp_client(), &ask("a.test"), T0 + rounds / 4, true);
+        rounds += 1;
+        assert!(matches!(step, FramedStep::Send { .. }), "{step:?}");
+    };
+    for _ in 0..MAX_PENDING {
+        round(&mut s);
+        assert_ne!(s.preferred_upstream(), Some(next));
+    }
+    // The rest of the circle doesn't push on from the one that works.
+    for _ in 0..MAX_PENDING - 1 {
+        round(&mut s);
+        assert_eq!(s.preferred_upstream(), Some(next));
+    }
+    // With only one there is nowhere to go.
+    let mut s = session();
+    for _ in 0..MAX_PENDING + 10 {
+        round(&mut s);
+        assert_eq!(s.preferred_upstream(), Some(next));
+    }
 }
 
 #[test]

@@ -417,7 +417,9 @@ impl DnsFilter {
             .into()
     }
 
-    /// Sending the query `id` upstream failed: the client gets `SERVFAIL`.
+    /// Sending the query `id` upstream failed: it goes to the next resolver
+    /// (`Send`), or, if each has had it or it was over TCP, the client gets
+    /// `SERVFAIL`.
     pub fn upstream_failed(&self, id: u16, now_ms: i64) -> DnsStep {
         lock(&self.inner).session.failed(id, now_ms).into()
     }
