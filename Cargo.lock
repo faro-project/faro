@@ -1590,6 +1590,7 @@ dependencies = [
  "blake3",
  "ed25519-dalek",
  "faro-agent",
+ "faro-dnsfilter",
  "faro-ipc",
  "faro-platform",
  "faro-proto",

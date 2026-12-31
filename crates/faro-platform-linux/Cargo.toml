@@ -88,5 +88,7 @@ wayland-server = "0.31.14"
 wayland-protocols = { version = "0.32.13", features = ["server", "staging", "unstable"] }
 wayland-protocols-wlr = { version = "0.3.12", features = ["server"] }
 faro-agent = { path = "../faro-agent" }
+# The addresses the firewall gets (tests/nft_netns.rs).
+faro-dnsfilter.workspace = true
 faro-ipc.workspace = true
 faro-proto.workspace = true
