@@ -16,6 +16,8 @@ workspace = true
 [dependencies]
 faro-platform.workspace = true
 thiserror.workspace = true
+# Said by the DNS rules (`dns`), which are the same code on every OS.
+tracing.workspace = true
 # Reading and checking an update package (`pkgfile`): its envelope's
 # signature, and the version inside a .deb, .rpm or pacman package.
 ed25519-dalek.workspace = true
@@ -31,7 +33,6 @@ url = "2.5"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2"
-tracing.workspace = true
 # The system and session buses (logind, systemd, polkit, the portals).
 zbus.workspace = true
 # The version in the GNOME Shell extension's metadata.json.

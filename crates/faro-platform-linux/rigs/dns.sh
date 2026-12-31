@@ -7,7 +7,7 @@
 #
 #   sudo rigs/dns.sh fetch               once: nscd's and dhcpcd's packages
 #   sudo rigs/dns.sh [plain [NAME...]]   all, or those with NAME in their name:
-#                                        about four minutes
+#                                        about a minute and a half
 #   sudo rigs/dns.sh vm [noble]          [::1]:53, in the virtual machine of
 #                                        vm.sh (`vm.sh fetch noble` first)
 #
