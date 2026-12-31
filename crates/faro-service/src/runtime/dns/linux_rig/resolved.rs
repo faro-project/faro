@@ -1,0 +1,740 @@
+//! The same with the real systemd-resolved and a real systemd, and with
+//! systemd-networkd or (`nm_…`) NetworkManager for the network
+//! (`rigs/dns.sh resolved`, `nm-resolved`). What a member does is done with
+//! their tools: `resolvectl`, `networkctl`, `nmcli`, `systemctl`.
+//!
+//! Stand-ins: a VPN is an empty tunnel, a server that speaks DNS over TLS
+//! isn't there at all (none is asked).
+
+use super::*;
+
+const FOLDER: &str = "/etc/systemd/resolved.conf.d";
+const DROPIN: &str = "/etc/systemd/resolved.conf.d/zz-faro.conf";
+const STUB: &str = "../run/systemd/resolve/stub-resolv.conf";
+const NETWORK: &str = "/etc/systemd/network/10-eth0.network";
+const NM_CONNECTION: &str = "/etc/NetworkManager/system-connections/home.nmconnection";
+
+/// A command that must succeed.
+fn ok(program: &str, args: &[&str]) -> String {
+    let out = Command::new(program).args(args).output().unwrap();
+    let said = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        out.status.success(),
+        "{program} {args:?}: {said}\n{}",
+        now()
+    );
+    said
+}
+
+fn systemctl(what: &str, unit: &str) {
+    ok("systemctl", &[what, unit]);
+}
+
+/// The member restarts it. systemd doesn't count it among those of Faro's,
+/// which with these many would be too many.
+fn restart_resolved() {
+    systemctl("reset-failed", "systemd-resolved");
+    systemctl("restart", "systemd-resolved");
+}
+
+/// Without what changes with every lookup and restart.
+fn status() -> String {
+    let all = ok("resolvectl", &["--no-pager", "status"]);
+    let lines = all.lines().filter(|l| !l.contains("Current DNS Server"));
+    lines.collect::<Vec<_>>().join("\n")
+}
+
+fn whole() -> bool {
+    LinuxSystemDns::of_this_computer(Path::new(STATE))
+        .look()
+        .is_ok_and(|l| l.in_place == InPlace::Whole)
+}
+
+/// The network's cable, and an address and `server` from networkd.
+fn networkd(server: &str) -> Rig {
+    let r = cable();
+    networkd_says(server);
+    systemctl("restart", "systemd-networkd");
+    connected(r, server)
+}
+
+fn networkd_says(server: &str) {
+    write(
+        NETWORK,
+        &format!(
+            "[Match]\nName=eth0\n[Network]\nAddress={HERE}/24\nGateway={FIRST}\nDNS={server}\n\
+             Domains=home.example\nLinkLocalAddressing=no\n"
+        ),
+    );
+}
+
+/// The same from NetworkManager.
+fn network_manager(server: &str) -> Rig {
+    let r = cable();
+    write(
+        "/etc/NetworkManager/conf.d/11-rig.conf",
+        "[device-rig]\nmatch-device=interface-name:eth*\nmanaged=1\n",
+    );
+    nm_says(server, "home.example;");
+    systemctl("restart", "NetworkManager");
+    until("NetworkManager", || {
+        run("nmcli", &["connection", "up", "home"]).contains("successfully")
+    });
+    connected(r, server)
+}
+
+/// (Not by `nmcli connection modify`: Ubuntu's would call netplan, which isn't
+/// here.)
+fn nm_says(server: &str, domains: &str) {
+    write(
+        NM_CONNECTION,
+        &format!(
+            "[connection]\nid=home\nuuid=11111111-2222-3333-4444-555555555555\ntype=ethernet\n\
+             interface-name=eth0\n[ipv4]\nmethod=manual\naddress1={HERE}/24,{FIRST}\ndns={server};\n\
+             dns-search={domains}\n[ipv6]\nmethod=disabled\n"
+        ),
+    );
+    let only_roots = std::os::unix::fs::PermissionsExt::from_mode(0o600);
+    std::fs::set_permissions(NM_CONNECTION, only_roots).unwrap();
+}
+
+fn cable() -> Rig {
+    only_in_the_sandbox();
+    std::fs::create_dir_all("/etc/systemd/network").unwrap();
+    let mut r = Rig::unplugged();
+    r.suffix_is_the_networks = true;
+    network("eth0", &[FIRST, SECOND], PAGE, &r.log, || {});
+    // Ubuntu's own, whatever the packages made of it.
+    write(
+        "/etc/nsswitch.conf",
+        "passwd: files\ngroup: files\nhosts: files mdns4_minimal [NOTFOUND=return] dns\n",
+    );
+    restart_resolved();
+    assert_eq!(std::fs::read_link(RESOLV).unwrap(), Path::new(STUB));
+    r
+}
+
+fn connected(r: Rig, server: &str) -> Rig {
+    until("connected", || {
+        ok("resolvectl", &["dns", "eth0"]).contains(server)
+            && user(&format!("getent hosts first.{ALLOWED}")).contains(PAGE)
+    });
+    println!("{}", status());
+    r
+}
+
+impl Rig {
+    fn pointed_with_resolved(&self) -> Faro {
+        let f = self.faro();
+        f.filter.send(list(&[BLOCKED])).unwrap();
+        until("pointed", || f.running() && whole());
+        f
+    }
+
+    /// Everything as it was, which `before` says.
+    fn end_with_resolved(&self, f: Faro, before: &str) {
+        self.end(f);
+        assert!(!Path::new(DROPIN).exists());
+        assert_eq!(status(), before);
+        assert_eq!(std::fs::read_link(RESOLV).unwrap(), Path::new(STUB));
+    }
+
+    /// The other ways to ask that people have.
+    fn filtered_for_all(&self, server: &str) {
+        self.filtered(server);
+        self.log.lock().unwrap().clear();
+        let query = |name: &str| user(&format!("resolvectl --no-pager query {name}"));
+        assert!(query(BLOCKED).contains("not found"), "{}", query(BLOCKED));
+        assert!(query(ALLOWED).contains(PAGE), "{}", query(ALLOWED));
+        let dig = |name: &str| user(&format!("dig +time=3 {name}"));
+        assert!(dig(BLOCKED).contains("NXDOMAIN"), "{}", dig(BLOCKED));
+        assert!(dig(ALLOWED).contains(PAGE), "{}", dig(ALLOWED));
+        // The member's own program that asks over D-Bus, through glibc.
+        assert!(!self.asked().iter().any(|a| a.name.ends_with(BLOCKED)));
+    }
+}
+
+/// What the page says in the real Chrome, as it is installed: secure DNS on
+/// automatic.
+fn chrome(name: &str) -> String {
+    user(&format!(
+        "d=$(mktemp -d) && HOME=$d timeout 60 google-chrome --headless=new --no-proxy-server \
+         --no-first-run --user-data-dir=$d/profile --dump-dom http://{name}/ 2>&1; echo \"ended: $?\"; rm -rf $d"
+    ))
+}
+
+fn in_chrome(r: &Rig) {
+    r.log.lock().unwrap().clear();
+    let page = chrome(BLOCKED);
+    assert!(!page.contains("the page of"), "{page}");
+    let why = page.lines().find(|l| l.contains("ERR_NAME_NOT_RESOLVED"));
+    let why = why.unwrap_or_else(|| panic!("{page}")).to_owned();
+    let name = format!("chrome.{ALLOWED}");
+    let page = chrome(&name);
+    assert!(page.contains(&format!("the page of {name}")), "{page}");
+    assert!(!r.asked().iter().any(|a| a.name.ends_with(BLOCKED)));
+    println!("Chrome: refused ({why}), and opened");
+}
+
+fn dns_changed(f: &Faro) -> usize {
+    let said = f.said();
+    let reported = said.iter().filter(|s| !s.starts_with("restored"));
+    reported.filter(|s| s.contains("DnsChanged")).count()
+}
+
+#[test]
+#[ignore = "run by rigs/dns.sh"]
+fn pointed_and_put_back() {
+    let r = networkd(FIRST);
+    let before = status();
+    let folder = Path::new(FOLDER).exists();
+    r.unfiltered(FIRST);
+    assert!(chrome(BLOCKED).contains("the page of"), "{}", now());
+    let f = r.pointed_with_resolved();
+    r.filtered_for_all(FIRST);
+    in_chrome(&r);
+    // Beside resolved's own address (BLOCKING.md, K9).
+    let listening = std::fs::read_to_string("/proc/self/net/udp").unwrap();
+    for at in ["0100007F:0035", "3500007F:0035"] {
+        assert!(listening.contains(at), "{at}: {listening}");
+    }
+    assert_eq!(std::fs::read_link(RESOLV).unwrap(), Path::new(STUB));
+    f.quiet();
+    // The rest of the network's names go to its own server.
+    r.log.lock().unwrap().clear();
+    user("getent hosts printer.home.example");
+    let asked = r.asked();
+    assert!(
+        !asked.is_empty() && asked.iter().all(|a| !a.by_faro),
+        "{asked:?}"
+    );
+    println!("{}", now());
+    r.end_with_resolved(f, &before);
+    assert_eq!(Path::new(FOLDER).exists(), folder);
+    r.unfiltered(FIRST);
+}
+
+/// As Fedora has it: glibc asks resolved itself, not by its address.
+#[test]
+#[ignore = "run by rigs/dns.sh"]
+fn through_glibcs_own_module() {
+    let r = networkd(FIRST);
+    write(
+        "/etc/nsswitch.conf",
+        "passwd: files\ngroup: files\nhosts: files myhostname resolve [!UNAVAIL=return] dns\n",
+    );
+    let before = status();
+    r.unfiltered(FIRST);
+    let f = r.pointed_with_resolved();
+    r.filtered_for_all(FIRST);
+    f.quiet();
+    r.end_with_resolved(f, &before);
+    r.unfiltered(FIRST);
+}
+
+#[test]
+#[ignore = "run by rigs/dns.sh"]
+fn it_forgets_what_it_had() {
+    let r = networkd(FIRST);
+    let before = status();
+    let times = |name: &str| r.asked().iter().filter(|a| a.name == name).count();
+    let found = |name: &str| !user(&format!("getent ahostsv4 {name}")).is_empty();
+    let later = format!("later.{ALLOWED}");
+    let cached = |name: &str| {
+        assert!(found(name));
+        let once = times(name);
+        assert!(once > 0 && found(name));
+        assert_eq!(times(name), once, "resolved has it");
+    };
+    // Told to forget.
+    cached(&later);
+    let once = times(&later);
+    LinuxSystemDns::of_this_computer(Path::new(STATE))
+        .flush_cache()
+        .unwrap();
+    assert!(found(&later));
+    assert_eq!(times(&later), once + 1);
+    cached(BLOCKED);
+    let f = r.pointed_with_resolved();
+    assert!(!found(BLOCKED));
+    // It keeps no answers of a server on this computer
+    // (`CacheFromLocalhost=`), so none is older than the list.
+    assert!(found(&later));
+    f.filter.send(list(&[BLOCKED, &later])).unwrap();
+    until("refused, too", || !found(&later));
+    r.end_with_resolved(f, &before);
+    assert!(found(BLOCKED));
+}
+
+#[test]
+#[ignore = "run by rigs/dns.sh"]
+fn another_network() {
+    let r = networkd(FIRST);
+    let f = r.pointed_with_resolved();
+    r.filtered(FIRST);
+    networkd_says(SECOND);
+    ok("networkctl", &["reload"]);
+    ok("networkctl", &["reconfigure", "eth0"]);
+    until("known", || f.asks() == [ip(SECOND)]);
+    until("asked", || {
+        user(&format!("getent hosts wait.{ALLOWED}"));
+        r.asked()
+            .last()
+            .is_some_and(|a| a.server == ip(SECOND) && a.by_faro)
+    });
+    r.filtered(SECOND);
+    f.quiet();
+    r.end(f);
+    r.unfiltered(SECOND);
+}
+
+/// A member has the network take every name, with their own tool.
+fn a_network_takes_every_name(r: &Rig) {
+    let before = status();
+    let f = r.pointed_with_resolved();
+    let take = || {
+        ok("resolvectl", &["domain", "eth0", "home.example", "~."]);
+        until("put right", || {
+            !ok("resolvectl", &["domain", "eth0"]).contains("~.") && whole()
+        });
+        r.filtered(FIRST);
+    };
+    take();
+    f.quiet();
+    f.later(660_000);
+    take();
+    f.quiet();
+    f.later(60_000);
+    take();
+    until("reported", || !f.said().is_empty());
+    std::thread::sleep(Duration::from_secs(3));
+    assert_eq!((f.said().len(), dns_changed(&f)), (1, 1), "{:?}", f.said());
+    r.end(f);
+    // As the member had it last. (NetworkManager gives resolved its own
+    // settings again whenever that starts, whoever starts it.)
+    if !Path::new(NM_CONNECTION).exists() {
+        assert!(ok("resolvectl", &["domain", "eth0"]).contains("~."));
+    }
+    ok("resolvectl", &["domain", "eth0", "home.example"]);
+    until("as before", || status() == before);
+    r.unfiltered(FIRST);
+}
+
+#[test]
+#[ignore = "run by rigs/dns.sh"]
+fn a_network_of_networkds_that_takes_every_name() {
+    a_network_takes_every_name(&networkd(FIRST));
+}
+
+/// And over TLS, as those do who switch encrypted DNS on for the whole
+/// computer.
+fn encrypted_dns(r: &Rig) {
+    let f = r.pointed_with_resolved();
+    let switch_on = || {
+        ok("resolvectl", &["dnsovertls", "eth0", "yes"]);
+        ok("resolvectl", &["domain", "eth0", "~."]);
+    };
+    switch_on();
+    until("put right", whole);
+    r.filtered(FIRST);
+    f.quiet();
+    f.later(120_000);
+    switch_on();
+    until("reported", || {
+        f.later(1_000);
+        !f.said().is_empty()
+    });
+    std::thread::sleep(Duration::from_secs(3));
+    let said = f.said();
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(said[0].contains("Encrypted"), "{said:?}");
+    // Switched off again.
+    ok("resolvectl", &["domain", "eth0", "home.example"]);
+    ok("resolvectl", &["dnsovertls", "eth0", "no"]);
+    until("restored", || {
+        f.later(60_000);
+        f.running() && f.said().iter().any(|s| s.starts_with("restored"))
+    });
+    println!("{:?}", f.said());
+    assert_eq!(dns_changed(&f), 0, "{:?}", f.said());
+    r.filtered(FIRST);
+    r.end(f);
+    r.unfiltered(FIRST);
+}
+
+#[test]
+#[ignore = "run by rigs/dns.sh"]
+fn encrypted_dns_once_and_again() {
+    encrypted_dns(&networkd(FIRST));
+}
+
+#[test]
+#[ignore = "run by rigs/dns.sh"]
+fn a_file_of_the_members_after_faros() {
+    let r = networkd(FIRST);
+    let theirs = format!("{FOLDER}/zzz-mine.conf");
+    // One that is read before Faro's makes no difference.
+    std::fs::create_dir_all(FOLDER).unwrap();
+    write(
+        &format!("{FOLDER}/dns_servers.conf"),
+        &format!("[Resolve]\nDNS={SECOND}\n"),
+    );
+    restart_resolved();
+    let before = status();
+    let f = r.pointed_with_resolved();
+    assert_eq!(f.asks(), [ip(FIRST), ip(SECOND)]);
+    r.filtered(FIRST);
+    f.quiet();
+    write(&theirs, &format!("[Resolve]\nDNS={SECOND}\n"));
+    restart_resolved();
+    until("reported", || !f.said().is_empty());
+    assert_eq!(dns_changed(&f), 1, "{:?}", f.said());
+    // Faro doesn't restart it again and again.
+    let since = || {
+        ok(
+            "systemctl",
+            &["show", "-P", "InvocationID", "systemd-resolved"],
+        )
+    };
+    let this = since();
+    for _ in 0..5 {
+        f.later(60_000);
+        std::thread::sleep(Duration::from_secs(1));
+    }
+    assert_eq!(since(), this);
+    std::fs::remove_file(&theirs).unwrap();
+    restart_resolved();
+    until("on again", || {
+        f.later(60_000);
+        f.running() && whole()
+    });
+    r.filtered(FIRST);
+    r.end_with_resolved(f, &before);
+}
+
+#[test]
+#[ignore = "run by rigs/dns.sh"]
+fn others_restart_stop_and_start_it() {
+    let r = networkd(FIRST);
+    let before = status();
+    let f = r.pointed_with_resolved();
+    systemctl("restart", "systemd-resolved");
+    r.filtered(FIRST);
+    f.quiet();
+    systemctl("stop", "systemd-resolved");
+    f.quiet();
+    r.log.lock().unwrap().clear();
+    for name in [BLOCKED, ALLOWED] {
+        assert_eq!(user(&format!("timeout 3 getent hosts {name}")), "");
+    }
+    assert!(r.asked().is_empty(), "nobody is asked at all");
+    assert_eq!(
+        run("systemctl", &["is-active", "systemd-resolved"]),
+        "inactive\n"
+    );
+    systemctl("start", "systemd-resolved");
+    r.filtered(FIRST);
+    f.quiet();
+    // Restarted until systemd has had enough, just when Faro ends.
+    for _ in 0..4 {
+        systemctl("restart", "systemd-resolved");
+    }
+    r.end_with_resolved(f, &before);
+    r.unfiltered(FIRST);
+}
+
+/// Started by the next one, in a process of its own.
+#[test]
+#[ignore = "started by the_service_is_killed"]
+fn to_be_killed() {
+    only_in_the_sandbox();
+    let r = Rig::unplugged();
+    let _f = r.pointed_with_resolved();
+    write("/run/faro-rig-pointed", "");
+    loop {
+        std::thread::park();
+    }
+}
+
+#[test]
+#[ignore = "run by rigs/dns.sh"]
+fn the_service_is_killed() {
+    let r = networkd(FIRST);
+    let before = status();
+    let mut first = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "runtime::dns::linux_rig::resolved::to_be_killed"])
+        .args(["--ignored", "--nocapture"])
+        .spawn()
+        .unwrap();
+    until("pointed", || Path::new("/run/faro-rig-pointed").exists());
+    first.kill().unwrap();
+    first.wait().unwrap();
+    // DNS stays pointed, at nobody: no lookup goes past Faro.
+    r.log.lock().unwrap().clear();
+    for name in [BLOCKED, ALLOWED] {
+        assert_eq!(user(&format!("timeout 3 getent hosts {name}")), "");
+    }
+    let asked = r.asked();
+    let theirs = |a: &Asked| a.name.ends_with(".home.example");
+    assert!(asked.iter().all(theirs), "{asked:?}");
+    let since = || {
+        ok(
+            "systemctl",
+            &["show", "-P", "InvocationID", "systemd-resolved"],
+        )
+    };
+    let this = since();
+    let f = r.pointed_with_resolved();
+    r.filtered(FIRST);
+    assert_eq!(since(), this, "it knew already");
+    f.quiet();
+    r.end_with_resolved(f, &before);
+    r.unfiltered(FIRST);
+}
+
+/// Where `resolv.conf` has the network's servers and not resolved's address.
+#[test]
+#[ignore = "run by rigs/dns.sh"]
+fn a_resolv_conf_with_the_networks_servers() {
+    let r = networkd(FIRST);
+    let original = "/run/systemd/resolve/resolv.conf";
+    std::fs::remove_file(RESOLV).unwrap();
+    std::os::unix::fs::symlink(original, RESOLV).unwrap();
+    let before = status();
+    r.unfiltered(FIRST);
+    let f = r.pointed_with_resolved();
+    assert!(faros_file() && Path::new(DROPIN).exists());
+    r.filtered_for_all(FIRST);
+    let stub = user(&format!("dig +time=3 @127.0.0.53 {BLOCKED}"));
+    assert!(stub.contains("NXDOMAIN"), "{stub}");
+    f.quiet();
+    assert_eq!(f.asks(), [ip(FIRST)]);
+    r.end(f);
+    assert_eq!(std::fs::read_link(RESOLV).unwrap(), Path::new(original));
+    assert_eq!(status(), before);
+    r.unfiltered(FIRST);
+}
+
+/// A tunnel that takes every name. (Nobody is at its other end.)
+#[test]
+#[ignore = "run by rigs/dns.sh"]
+fn a_vpn_that_takes_every_name() {
+    let r = networkd(FIRST);
+    let f = r.pointed_with_resolved();
+    std::fs::create_dir_all("/dev/net").unwrap();
+    ok("mknod", &["-m", "666", "/dev/net/tun", "c", "10", "200"]);
+    ok("ip", &["tuntap", "add", "dev", "tun0", "mode", "tun"]);
+    // It has a carrier only while somebody holds it.
+    let _held = hold_tun("tun0");
+    ok("ip", &["addr", "add", "10.8.0.2/24", "dev", "tun0"]);
+    ok("ip", &["link", "set", "tun0", "up"]);
+    // Its own names only: nothing to say.
+    ok("resolvectl", &["dns", "tun0", "10.8.0.1"]);
+    ok("resolvectl", &["domain", "tun0", "~corp.example"]);
+    r.filtered(FIRST);
+    f.quiet();
+    ok("resolvectl", &["domain", "tun0", "~."]);
+    until("reported", || {
+        f.later(1_000);
+        !f.said().is_empty()
+    });
+    assert!(f.said()[0].contains("Vpn"), "{:?}", f.said());
+    assert!(
+        ok("resolvectl", &["domain", "tun0"]).contains("~."),
+        "left alone"
+    );
+    assert_eq!(f.asks(), [ip("10.8.0.1"), ip(FIRST)]);
+    ok("ip", &["link", "del", "tun0"]);
+    until("on again", || {
+        f.later(60_000);
+        f.running() && f.said().iter().any(|s| s.starts_with("restored"))
+    });
+    assert_eq!(dns_changed(&f), 0, "{:?}", f.said());
+    r.filtered(FIRST);
+    r.end(f);
+    r.unfiltered(FIRST);
+}
+
+fn hold_tun(name: &str) -> std::fs::File {
+    use std::os::fd::AsRawFd as _;
+    let f = std::fs::File::options()
+        .read(true)
+        .write(true)
+        .open("/dev/net/tun")
+        .unwrap();
+    let mut wanted = [0u8; 40];
+    wanted[..name.len()].copy_from_slice(name.as_bytes());
+    // IFF_TUN | IFF_NO_PI
+    wanted[16..18].copy_from_slice(&0x1001u16.to_ne_bytes());
+    // SAFETY: TUNSETIFF, which reads and writes a `struct ifreq`.
+    let set = unsafe { libc::ioctl(f.as_raw_fd(), 0x4004_54ca, wanted.as_mut_ptr()) };
+    assert_eq!(set, 0, "{}", std::io::Error::last_os_error());
+    f
+}
+
+/// systemd 258 and later: a file that gives every name to other servers. With
+/// an older one the file does nothing.
+#[test]
+#[ignore = "run by rigs/dns.sh"]
+fn a_delegate_that_takes_every_name() {
+    let r = networkd(FIRST);
+    let f = r.pointed_with_resolved();
+    let folder = "/etc/systemd/dns-delegate.d";
+    std::fs::create_dir_all(folder).unwrap();
+    let theirs = format!("{folder}/mine.dns-delegate");
+    write(
+        &theirs,
+        &format!("[Delegate]\nDNS={SECOND}\nDomains=~corp.example\n"),
+    );
+    restart_resolved();
+    r.filtered(FIRST);
+    f.quiet();
+    write(&theirs, &format!("[Delegate]\nDNS={SECOND}\nDomains=~.\n"));
+    restart_resolved();
+    let knows = std::process::Command::new("busctl")
+        .args([
+            "call",
+            "org.freedesktop.resolve1",
+            "/org/freedesktop/resolve1",
+        ])
+        .args(["org.freedesktop.resolve1.Manager", "ListDelegates"])
+        .output()
+        .unwrap()
+        .status
+        .success();
+    if !knows {
+        r.filtered(FIRST);
+        f.quiet();
+        println!("this systemd-resolved knows no delegates");
+    } else {
+        until("reported", || !f.said().is_empty());
+        assert_eq!(dns_changed(&f), 1, "{:?}", f.said());
+    }
+    std::fs::remove_file(&theirs).unwrap();
+    restart_resolved();
+    until("on again", || {
+        f.later(60_000);
+        f.running() && whole()
+    });
+    r.filtered(FIRST);
+    r.end(f);
+    r.unfiltered(FIRST);
+}
+
+/// Why the drop-in says what it says of DNSSEC and TLS: tried with a file
+/// that is read after it.
+#[test]
+#[ignore = "run by rigs/dns.sh"]
+fn why_dnssec_and_tls_are_off() {
+    let r = networkd(FIRST);
+    let f = r.pointed_with_resolved();
+    let theirs = format!("{FOLDER}/zzz-mine.conf");
+    let query = |name: &str| user(&format!("resolvectl --no-pager query {name}"));
+    write(&theirs, "[Resolve]\nDNSSEC=yes\n");
+    restart_resolved();
+    println!("DNSSEC=yes, blocked: {}", query(BLOCKED));
+    println!("DNSSEC=yes, allowed: {}", query(ALLOWED));
+    assert!(!query(BLOCKED).contains("not found"), "{}", query(BLOCKED));
+    // Tried over TLS first, and then without: filtered all the same, and
+    // nothing to report.
+    write(&theirs, "[Resolve]\nDNSOverTLS=opportunistic\n");
+    restart_resolved();
+    r.filtered(FIRST);
+    assert_eq!(dns_changed(&f), 0, "{:?}", f.said());
+    // Over TLS alone nothing is found: a change.
+    write(&theirs, "[Resolve]\nDNSOverTLS=yes\n");
+    restart_resolved();
+    assert_eq!(
+        user(&format!("timeout 9 getent hosts strict.{ALLOWED}")),
+        ""
+    );
+    until("reported", || !f.said().is_empty());
+    assert_eq!(dns_changed(&f), 1, "{:?}", f.said());
+    std::fs::remove_file(&theirs).unwrap();
+    restart_resolved();
+    r.end(f);
+    r.unfiltered(FIRST);
+}
+
+#[test]
+#[ignore = "run by rigs/dns.sh"]
+fn nm_pointed_and_put_back() {
+    let r = network_manager(FIRST);
+    let before = status();
+    r.unfiltered(FIRST);
+    let f = r.pointed_with_resolved();
+    r.filtered_for_all(FIRST);
+    in_chrome(&r);
+    // The connection comes up again.
+    ok("nmcli", &["connection", "up", "home"]);
+    r.filtered(FIRST);
+    f.quiet();
+    r.end_with_resolved(f, &before);
+    r.unfiltered(FIRST);
+}
+
+#[test]
+#[ignore = "run by rigs/dns.sh"]
+fn nm_another_network() {
+    let r = network_manager(FIRST);
+    let f = r.pointed_with_resolved();
+    nm_says(SECOND, "home.example;");
+    ok("nmcli", &["connection", "reload"]);
+    ok("nmcli", &["connection", "up", "home"]);
+    until("known", || f.asks() == [ip(SECOND)]);
+    until("asked", || {
+        user(&format!("getent hosts wait.{ALLOWED}"));
+        r.asked()
+            .last()
+            .is_some_and(|a| a.server == ip(SECOND) && a.by_faro)
+    });
+    r.filtered(SECOND);
+    // Unplugged for a while.
+    ok("nmcli", &["connection", "down", "home"]);
+    f.quiet();
+    ok("nmcli", &["connection", "up", "home"]);
+    until("back", || {
+        !user(&format!("getent hosts back.{ALLOWED}")).is_empty()
+    });
+    r.filtered(SECOND);
+    f.quiet();
+    systemctl("restart", "NetworkManager");
+    r.filtered(SECOND);
+    f.quiet();
+    r.end(f);
+    r.unfiltered(SECOND);
+}
+
+#[test]
+#[ignore = "run by rigs/dns.sh"]
+fn nm_a_network_that_takes_every_name() {
+    a_network_takes_every_name(&network_manager(FIRST));
+}
+
+#[test]
+#[ignore = "run by rigs/dns.sh"]
+fn nm_encrypted_dns_once_and_again() {
+    encrypted_dns(&network_manager(FIRST));
+}
+
+/// The member's connection says it itself, so it is there again each time
+/// the network comes up.
+#[test]
+#[ignore = "run by rigs/dns.sh"]
+fn nm_a_connection_that_takes_every_name() {
+    let r = network_manager(FIRST);
+    nm_says(FIRST, "home.example;~.;");
+    ok("nmcli", &["connection", "reload"]);
+    ok("nmcli", &["connection", "up", "home"]);
+    assert!(ok("resolvectl", &["domain", "eth0"]).contains("~."));
+    let before = status();
+    let f = r.pointed_with_resolved();
+    r.filtered(FIRST);
+    f.quiet();
+    r.end_with_resolved(f, &before);
+    r.unfiltered(FIRST);
+}

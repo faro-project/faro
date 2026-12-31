@@ -31,6 +31,8 @@ use std::process::Command;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Instant;
 
+mod resolved;
+
 #[path = "../../../../faro-platform-linux/tests/common/guard.rs"]
 mod guard;
 #[path = "../../../../faro-platform-linux/tests/common/net.rs"]
@@ -67,10 +69,13 @@ fn until(what: &str, mut is: impl FnMut() -> bool) {
 
 /// How it stands, for a failure.
 fn now() -> String {
-    format!(
-        "resolv.conf:\n{}",
-        std::fs::read_to_string(RESOLV).unwrap_or_else(|e| e.to_string())
-    )
+    let file = std::fs::read_to_string(RESOLV).unwrap_or_else(|e| e.to_string());
+    let resolved = if Path::new("/run/systemd/resolve").exists() {
+        run("resolvectl", &["--no-pager", "status"])
+    } else {
+        String::new()
+    };
+    format!("resolv.conf:\n{file}\n{resolved}")
 }
 
 fn run(program: &str, args: &[&str]) -> String {
@@ -242,6 +247,8 @@ struct Faro {
     filter: watch::Sender<EffectiveFilter>,
     said: Arc<Mutex<Vec<String>>>,
     clock: ManualClock,
+    /// The backend's own clock goes ahead by this.
+    ahead: Arc<std::sync::atomic::AtomicU64>,
     status: watch::Receiver<crate::runtime::status::ServiceStatus>,
 }
 
@@ -259,6 +266,9 @@ struct Rig {
     log: Log,
     rt: tokio::runtime::Runtime,
     asked: std::cell::Cell<u32>,
+    /// Names under the network's own suffix go to its server, past Faro, as
+    /// systemd-resolved has it.
+    suffix_is_the_networks: bool,
 }
 
 impl Rig {
@@ -287,6 +297,7 @@ impl Rig {
                 .build()
                 .unwrap(),
             asked: 0.into(),
+            suffix_is_the_networks: false,
         }
     }
 
@@ -294,6 +305,7 @@ impl Rig {
     fn faro(&self) -> Faro {
         let _in = self.rt.enter();
         let system = LinuxSystemDns::of_this_computer(Path::new(STATE));
+        let ahead = system.os().ahead();
         let (stop, stop_rx) = watch::channel(false);
         let (filter, filter_rx) = watch::channel(EffectiveFilter::default());
         let (control, mut control_rx) = mpsc::channel(64);
@@ -342,6 +354,7 @@ impl Rig {
             filter,
             said,
             clock,
+            ahead,
             status,
         }
     }
@@ -412,7 +425,8 @@ impl Rig {
         assert!(page.contains("Could not resolve host"), "{page}");
         for a in self.asked() {
             assert!(!a.name.ends_with(BLOCKED), "{a:?}");
-            assert!(a.by_faro, "{a:?}");
+            let theirs = self.suffix_is_the_networks && a.name.ends_with(".home.example");
+            assert!(a.by_faro || theirs, "{a:?}");
         }
         self.log.lock().unwrap().clear();
         // A name of its own each time, which nothing can have cached.
@@ -437,6 +451,12 @@ impl Rig {
 }
 
 impl Faro {
+    /// So many milliseconds later, for the keeper and for the backend.
+    fn later(&self, ms: u64) {
+        self.clock.advance(ms);
+        self.ahead.fetch_add(ms, Ordering::Relaxed);
+    }
+
     /// From now on the service's clock runs like any other. Without this it
     /// stands still, and no server is ever given up for its silence.
     fn time_passes(&self) {
