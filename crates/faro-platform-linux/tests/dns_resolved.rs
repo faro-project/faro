@@ -220,6 +220,77 @@ async fn stopped_shut_down_and_without_a_bus() {
     assert!(!w.dir.path().join("var/lib/faro/dns-original").exists());
 }
 
+/// systemd's own note of the unit says whether it runs, not its socket:
+/// systemd 258 starts it for whoever connects.
+#[tokio::test(flavor = "multi_thread")]
+async fn looking_starts_nothing() {
+    let Some(w) = World::new().await else { return };
+    let at = |p: &str| w.dir.path().join(p);
+    let socket = at("run/systemd/resolve/io.systemd.Resolve");
+    let socket = std::os::unix::net::UnixListener::bind(socket).unwrap();
+    socket.set_nonblocking(true).unwrap();
+    let units = at("run/systemd/units");
+    for d in [&units, &at("run/systemd/system")] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    let note = units.join("invocation:systemd-resolved.service");
+    symlink("0123", &note).unwrap();
+    w.set(Some(LO)).await.unwrap();
+    std::fs::remove_file(&note).unwrap();
+    w.resolved.stop().await;
+    let look = w.dns.look().unwrap();
+    assert!(!look.services.resolved);
+    assert_eq!(look.in_place, InPlace::Whole);
+    // It starts, and isn't on the bus yet.
+    symlink("4567", &note).unwrap();
+    let look = w.dns.look().unwrap();
+    assert!(look.services.resolved);
+    assert_eq!(look.in_place, InPlace::Whole);
+    let e = socket.accept().unwrap_err();
+    assert_eq!(e.kind(), std::io::ErrorKind::WouldBlock, "nobody connected");
+    // Where there is no systemd nothing is started by it.
+    std::fs::remove_dir(at("run/systemd/system")).unwrap();
+    std::fs::remove_file(&note).unwrap();
+    assert!(w.dns.look().unwrap().services.resolved);
+    assert!(socket.accept().is_ok());
+}
+
+/// The kernel's table says whose the socket at `127.0.0.53` is.
+#[cfg(target_endian = "little")]
+#[tokio::test(flavor = "multi_thread")]
+async fn another_program_has_its_address() {
+    let Some(w) = World::new().await else { return };
+    let net = w.dir.path().join("proc/thread-self/net");
+    std::fs::create_dir_all(&net).unwrap();
+    let answers = |user: u32| {
+        let line = format!("1: 3500007F:0035 00000000:0000 07 0:0 0:0 0 {user} 0 1 2 0 0\n");
+        std::fs::write(net.join("udp"), line).unwrap();
+    };
+    // SAFETY: always works.
+    let me = unsafe { libc::getuid() };
+    answers(me);
+    w.set(Some(LO)).await.unwrap();
+    assert_eq!(w.servers(), Some(ips(LO)));
+    answers(me + 1);
+    assert_eq!(w.servers(), Some(vec![NOT_WHOLE_MARKER]));
+    answers(me);
+    w.resolved.stop().await;
+    assert_eq!(
+        w.servers(),
+        Some(vec![NOT_WHOLE_MARKER]),
+        "not its any more"
+    );
+    w.set(Some(LO)).await.unwrap();
+    assert_eq!(w.servers(), Some(ips(LO)));
+    let file = w.dir.path().join("etc/resolv.conf");
+    assert!(std::fs::read_to_string(&file)
+        .unwrap()
+        .contains("nameserver 127.0.0.1\n"));
+    assert_eq!(w.dns.look().unwrap().automatic, ips("192.168.1.1"));
+    w.set(None).await.unwrap();
+    assert!(std::fs::symlink_metadata(&file).unwrap().is_symlink());
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn its_signals_are_told_and_again_after_the_bus_came_back() {
     let Some(mut w) = World::new().await else {

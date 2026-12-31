@@ -61,17 +61,26 @@ pub struct Origin {
     pub servers: Vec<IpAddr>,
 }
 
+/// The addresses at which systemd-resolved answers.
+pub const STUBS: [IpAddr; 2] = [
+    IpAddr::V4(Ipv4Addr::new(127, 0, 0, 53)),
+    IpAddr::V4(Ipv4Addr::new(127, 0, 0, 54)),
+];
+
 impl Origin {
-    /// It names systemd-resolved's own address, whoever wrote it.
+    /// It names systemd-resolved's own address and nobody else's, whoever
+    /// wrote it. A link to resolved's file isn't enough: who writes to
+    /// `/etc/resolv.conf` by hand writes into that file.
     pub fn is_resolveds_stub(&self) -> bool {
-        const STUBS: [IpAddr; 2] = [
-            IpAddr::V4(Ipv4Addr::new(127, 0, 0, 53)),
-            IpAddr::V4(Ipv4Addr::new(127, 0, 0, 54)),
-        ];
         let target = self.target.as_deref().unwrap_or_default();
-        target.ends_with("/systemd/resolve/stub-resolv.conf")
-            || target.ends_with("/lib/systemd/resolv.conf")
-            || (!self.servers.is_empty() && self.servers.iter().all(|s| STUBS.contains(s)))
+        let its_file = target.ends_with("/systemd/resolve/stub-resolv.conf")
+            || target.ends_with("/lib/systemd/resolv.conf");
+        self.servers.iter().all(|s| STUBS.contains(s)) && (its_file || !self.servers.is_empty())
+    }
+
+    /// systemd-resolved's part: its address, or a file that it writes.
+    pub fn is_resolveds(&self) -> bool {
+        self.writer == Some(Writer::Resolved) || self.is_resolveds_stub()
     }
 }
 
@@ -93,8 +102,14 @@ pub fn mechanisms(
             return all;
         }
     }
-    // It writes the file only in this mode, and leaves a link of somebody
-    // else's alone in this way of writing.
+    all.push(for_the_file(services, origin));
+    all
+}
+
+/// The mechanism that changes what `/etc/resolv.conf` names.
+pub fn for_the_file(services: &Services, origin: &Origin) -> Mechanism {
+    // NetworkManager writes the file only in this mode, and leaves a link of
+    // somebody else's alone in this way of writing.
     let nm_writes = services.network_manager.as_ref().is_some_and(|nm| {
         let link_elsewhere =
             origin.target.is_some() && origin.writer != Some(Writer::NetworkManager);
@@ -102,12 +117,11 @@ pub fn mechanisms(
             && nm.rc_manager != "unmanaged"
             && !(link_elsewhere && nm.rc_manager == "symlink")
     });
-    all.push(if nm_writes {
+    if nm_writes {
         Mechanism::NetworkManager
     } else {
         Mechanism::File
-    });
-    all
+    }
 }
 
 #[cfg(test)]
@@ -186,6 +200,15 @@ mod tests {
                 UPLINKS,
                 "192.168.1.1",
                 "files dns",
+                &[Resolved, File],
+            ),
+            (
+                "Ubuntu, and a server written into resolved's file",
+                true,
+                "systemd-resolved symlink",
+                STUB,
+                "8.8.8.8 127.0.0.53",
+                "files mdns4_minimal dns",
                 &[Resolved, File],
             ),
             (

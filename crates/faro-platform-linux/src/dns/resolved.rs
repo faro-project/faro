@@ -151,6 +151,8 @@ pub struct State {
     /// Asked if there is no other server at all.
     pub fallback: Vec<Server>,
     pub links: Vec<Link>,
+    /// The user it runs as.
+    pub user: Option<u32>,
 }
 
 /// What came of telling resolved to read its files again.
@@ -498,6 +500,7 @@ mod tests {
             over_tls: OverTls::of(tls),
             fallback: servers("9.9.9.9 1.1.1.1"),
             links: links.to_vec(),
+            user: None,
         }
     }
 

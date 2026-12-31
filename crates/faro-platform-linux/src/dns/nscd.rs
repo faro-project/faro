@@ -62,8 +62,17 @@ mod tests {
             assert_eq!(asked[8..12], 6i32.to_ne_bytes());
             assert_eq!(&asked[12..], b"hosts\0");
             assert_eq!(r.is_ok(), answer == 0, "{r:?}");
-            // Its socket is still there and nobody listens.
-            assert!(flush_names(&path).is_ok(), "ended");
+            // Its socket is still there and nobody listens. (A process that
+            // another test starts at this moment has a copy of the listener
+            // until its program begins.)
+            let ended = (0..20).any(|_| {
+                let ended = flush_names(&path).is_ok();
+                if !ended {
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                ended
+            });
+            assert!(ended);
             std::fs::remove_file(&path).unwrap();
         }
     }

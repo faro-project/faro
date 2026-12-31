@@ -172,7 +172,12 @@ pub fn state(bus: Option<&str>) -> io::Result<Option<State>> {
 
 async fn read_state(conn: &zbus::Connection) -> zbus::Result<State> {
     let mut manager = properties(conn, RESOLVED, PATH, MANAGER).await?;
+    let user = zbus::fdo::DBusProxy::new(conn)
+        .await?
+        .get_connection_unix_user(RESOLVED.try_into()?)
+        .await?;
     let mut state = State {
+        user: Some(user),
         fallback: servers(&mut manager, "FallbackDNS")
             .into_iter()
             .map(|(_, s)| s)
@@ -304,8 +309,9 @@ async fn vpns(conn: &zbus::Connection, state: &State) -> BTreeSet<u32> {
             BTreeSet::new()
         }
     };
-    // Asked only where it makes a difference.
-    if all.is_empty() && state.competing().next().is_some() {
+    // Asked only where it makes a difference: for a link that is no tunnel.
+    let unknown = |l: &Link| l.takes_all() && !all.contains(&l.index);
+    if state.links.iter().any(unknown) {
         if let Ok(true) = has_owner(conn, NETWORK_MANAGER).await {
             let theirs = tamper::vpns_of_network_manager(conn).await;
             let theirs: Vec<String> = theirs.unwrap_or_default().concat();

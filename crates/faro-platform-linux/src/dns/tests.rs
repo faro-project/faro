@@ -40,6 +40,8 @@ struct Computer {
     /// Links that can't be changed.
     fixed: bool,
     offline: bool,
+    /// The users who answer at systemd-resolved's address.
+    answering: Vec<u32>,
     folders: Vec<(String, u32)>,
 }
 
@@ -146,6 +148,10 @@ impl DnsOs for Fake {
             return Err(io::ErrorKind::TimedOut.into());
         }
         Ok(c.services.clone())
+    }
+    fn who_answers(&self, at: &[IpAddr]) -> io::Result<Vec<u32>> {
+        assert!(at.iter().all(|ip| plan::STUBS.contains(ip)));
+        Ok(self.get().answering.clone())
     }
     fn own_addresses(&self) -> io::Result<Vec<IpAddr>> {
         Ok(self.get().own.clone())

@@ -44,6 +44,8 @@ impl World {
         c.services.resolved = true;
         c.resolved.links = vec![network(2, "192.168.1.1", "home.example")];
         c.resolved.fallback = vec![ips("9.9.9.9")[0].into()];
+        c.resolved.user = Some(991);
+        c.answering = vec![991];
         c.resolved_starts();
         drop(c);
         w
@@ -59,6 +61,12 @@ impl World {
 
     fn links_domains(&self) -> Vec<Domain> {
         self.os.get().resolved.links[0].domains.clone()
+    }
+
+    fn stops(&self) {
+        let mut c = self.os.get();
+        c.services.resolved = false;
+        c.answering.clear();
     }
 
     fn reads(&self) -> u32 {
@@ -306,8 +314,92 @@ fn a_file_that_is_read_after_faros_is_a_change_and_not_restarted_for() {
         assert_eq!(w.dropin(), whole);
         assert_eq!(w.servers(), Some(lo()));
     }
+    // One of the member's that came and went without a restart, which resolved
+    // read all the same when somebody restarted it: it is told once more.
+    w.members_file("zzz.conf", "[Resolve]\nDNS=8.8.8.8\n");
+    w.point();
+    assert_eq!(w.servers(), marker());
+    w.os.get().files.remove(&format!("{FOLDER}/zzz.conf"));
+    assert_eq!(w.servers(), marker());
+    let reads = w.reads();
+    w.point();
+    assert_eq!(w.servers(), Some(lo()));
+    w.point();
+    assert_eq!(w.reads(), reads + 1);
     w.restore();
     w.gone();
+}
+
+#[test]
+fn another_program_at_its_address_is_a_change_and_got_round() {
+    let stub = || Some(link("../run/systemd/resolve/stub-resolv.conf"));
+    // While it is stopped, and while it runs and doesn't listen there.
+    for runs in [false, true] {
+        let w = World::resolved();
+        w.point();
+        assert_eq!(w.servers(), Some(lo()));
+        if !runs {
+            w.stops();
+        }
+        w.os.get().answering = vec![0];
+        let look = w.dns.look().unwrap();
+        assert_eq!(look.in_place, InPlace::NotWhole, "{runs}");
+        assert!(look.address_taken);
+        // `resolv.conf` no longer leads there.
+        w.point();
+        assert_eq!(conf::parse(&w.text()).servers, lo());
+        assert_eq!(w.servers(), Some(lo()), "{runs}");
+        assert_eq!(w.automatic(), ips("192.168.1.1"), "{runs}: as it was last");
+        let w = w.another_process();
+        assert_eq!(w.automatic(), ips("192.168.1.1"), "{runs}: from its file");
+        // The link again: that program again.
+        w.put(RESOLV_CONF, stub().unwrap());
+        assert_eq!(w.servers(), marker(), "{runs}");
+        w.point();
+        assert_eq!(w.servers(), Some(lo()), "{runs}");
+        // It starts, or has its address back.
+        let mut c = w.os.get();
+        c.services.resolved = true;
+        c.answering = vec![991];
+        c.resolved_starts();
+        drop(c);
+        assert_eq!(w.servers(), Some(lo()), "{runs}");
+        w.restore();
+        w.gone();
+        assert_eq!(w.at(RESOLV_CONF), stub());
+    }
+    // It was so before Faro.
+    let w = World::resolved();
+    w.os.get().answering = vec![0, 991];
+    w.point();
+    assert_eq!(w.servers(), Some(lo()));
+    assert!(conf::is_faros(&w.text()));
+    assert_eq!(w.automatic(), ips("192.168.1.1"));
+    w.restore();
+    assert_eq!(w.at(RESOLV_CONF), stub());
+}
+
+#[test]
+fn a_server_written_into_its_file_is_a_change() {
+    let w = World::resolved();
+    let its = w.at(STUB).unwrap();
+    for (n, text) in [HAND, "nameserver 127.0.0.53\nnameserver 8.8.8.8\n"]
+        .iter()
+        .enumerate()
+    {
+        w.point();
+        w.put(STUB, file(text));
+        assert_eq!(w.servers(), marker(), "{n}");
+        w.point();
+        assert!(conf::is_faros(&w.text()));
+        assert_eq!(w.servers(), Some(lo()));
+        assert_eq!(w.automatic(), ips("192.168.1.1"));
+        // resolved writes it again when it is restarted.
+        w.put(STUB, its.clone());
+        assert_eq!(w.servers(), Some(lo()));
+        w.restore();
+        assert!(matches!(w.at(RESOLV_CONF).unwrap().what, What::Link(_)));
+    }
 }
 
 #[test]
@@ -350,7 +442,7 @@ fn it_stops_starts_and_the_computer_shuts_down() {
     let w = World::resolved();
     w.point();
     assert_eq!(w.automatic(), ips("192.168.1.1"));
-    w.os.get().services.resolved = false;
+    w.stops();
     let look = w.dns.look().unwrap();
     assert_eq!(look.in_place, InPlace::Whole, "nobody is asked at all");
     assert_eq!(look.automatic, ips("192.168.1.1"), "as it was last");

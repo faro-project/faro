@@ -1,6 +1,7 @@
 //! [`DnsOs`] on the computer itself: its files under a root folder, and the
 //! programs that answer on its bus.
 
+use super::listeners::{self, TABLES};
 use super::plan::Services;
 use super::resolved::{Domain, State, Told};
 use super::resolved_bus::{self, BusWatch};
@@ -24,6 +25,10 @@ use std::time::Instant;
 /// No file read here is longer. (A hosts file may be a long block list of its
 /// owner's.)
 const MOST_BYTES: u64 = 32 * 1024 * 1024;
+
+/// systemd's own note of the unit, made when it starts and gone when it has
+/// stopped.
+const RESOLVED_RUNS: &str = "/run/systemd/units/invocation:systemd-resolved.service";
 
 /// Which bus is asked.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -296,10 +301,35 @@ impl DnsOs for RealOs {
             BusAt::System => bus::services(None)?,
             BusAt::Address(a) => bus::services(Some(a))?,
         };
-        // glibc asks it here, with or without a bus.
-        services.resolved |=
-            UnixStream::connect(self.at("/run/systemd/resolve/io.systemd.Resolve")).is_ok();
+        // Without a bus, or not on it yet.
+        services.resolved |= if self.at("/run/systemd/system").is_dir() {
+            // Not by connecting to it: systemd 258 and later would start it
+            // for that. This link is there while the unit runs.
+            std::fs::symlink_metadata(self.at(RESOLVED_RUNS)).is_ok()
+        } else {
+            // glibc asks it here.
+            UnixStream::connect(self.at("/run/systemd/resolve/io.systemd.Resolve")).is_ok()
+        };
         Ok(services)
+    }
+
+    fn who_answers(&self, at: &[IpAddr]) -> io::Result<Vec<u32>> {
+        // Of this thread's network.
+        let read = |table: &str| {
+            match std::fs::read_to_string(self.at(&format!("/proc/thread-self/net/{table}"))) {
+                // No IPv6 here.
+                Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(String::new()),
+                r => r,
+            }
+        };
+        let [udp, udp6, tcp, tcp6] = TABLES;
+        let both = |v4, v6| Ok::<_, io::Error>(read(v4)? + &read(v6)?);
+        Ok(listeners::users(
+            &both(udp, udp6)?,
+            &both(tcp, tcp6)?,
+            at,
+            53,
+        ))
     }
 
     fn own_addresses(&self) -> io::Result<Vec<IpAddr>> {
