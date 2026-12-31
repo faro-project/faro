@@ -445,6 +445,39 @@ fn a_circle_ends_whoever_begins_it() {
     }
 }
 
+/// More goes round than one chain of lookups: each server that fails the name
+/// takes its time, and a circle asks again after each error. A lookup whose
+/// client had its answer meanwhile is still there.
+#[test]
+fn a_circle_among_several_ends() {
+    let circle = Circle {
+        most: usize::MAX,
+        more: 2,
+    };
+    for servers in [
+        vec![(KNOWN, Knows), (THIRD, Knows), (STRANGER, circle)],
+        vec![(KNOWN, circle), (STRANGER, Knows)],
+        vec![(KNOWN, Silent), (THIRD, Knows), (STRANGER, circle)],
+        vec![(KNOWN, Knows), (THIRD, circle), (STRANGER, circle)],
+    ] {
+        for names in [
+            vec!["broken"],
+            vec!["slow", "broken"],
+            vec!["broken", "slow", "slow", "broken"],
+        ] {
+            let mut w = World::new(&servers);
+            for (i, name) in names.iter().enumerate() {
+                w.ask(&format!("{name}{i}"));
+                w.wait(1_130);
+            }
+            w.wait(10_000);
+            println!("{servers:?} {names:?}: {} asked", w.asked.len());
+            assert!(w.events.is_empty() && w.s.pending() == 0, "it is over");
+            assert!(w.asked.len() < 10 * MAX_PENDING);
+        }
+    }
+}
+
 /// Where the only one there is leads back here nothing is found, but it ends.
 #[test]
 fn a_circle_through_the_only_one_ends() {
@@ -594,4 +627,130 @@ fn whatever_is_asked_it_ends_and_is_found() {
             _ => assert!(lost + denied <= all / 200),
         }
     }
+}
+
+/// The names that aren't found of a new one every `gap` ms, for so many ms.
+fn not_found(w: &mut World, gap: i64, ms: i64) -> (usize, usize) {
+    let mut all = Vec::new();
+    for _ in 0..ms / gap {
+        let name = format!("x{}", w.lookups);
+        all.push(w.ask(&name));
+        w.wait(gap);
+    }
+    w.wait(5_000);
+    let lost = |n: &&usize| w.replies.get(n) != Some(&0);
+    (all.iter().filter(lost).count(), all.len())
+}
+
+/// Steps that don't divide the time a server has for its answer: with one
+/// that does, an answer always comes just as the silence is noticed.
+const GAPS: [i64; 7] = [97, 251, 333, 730, 1_130, 2_100, 4_700];
+
+/// The known one is gone for good, and the one that works in its place leaves
+/// a name unanswered, or several: nobody goes back to the dead one for that.
+#[test]
+fn where_the_known_one_is_dead_a_slow_name_costs_no_other() {
+    let mut wrong = Vec::new();
+    let circle = Circle { most: 150, more: 2 };
+    for servers in [
+        vec![(KNOWN, Silent), (STRANGER, Knows)],
+        vec![(KNOWN, NoRoute), (STRANGER, Knows)],
+        vec![(KNOWN, Silent), (THIRD, Silent), (STRANGER, Knows)],
+        vec![(KNOWN, Silent), (THIRD, Knows), (STRANGER, Silent)],
+        vec![(KNOWN, Silent), (THIRD, Knows), (STRANGER, Refuses)],
+        vec![(KNOWN, Silent), (THIRD, Knows), (STRANGER, circle)],
+    ] {
+        for gap in GAPS {
+            // Once with others straight after it; as glibc has it, with nothing
+            // else looked up meanwhile; and three such names, one by one.
+            for (slow, idle) in [(1, 0), (2, 5_000), (3, 4_500)] {
+                let mut w = World::new(&servers);
+                for i in 0..15 {
+                    w.ask(&format!("w{i}"));
+                    w.wait(1_000);
+                }
+                for i in 0..slow {
+                    w.ask(&format!("slow{i}"));
+                    w.wait(idle);
+                }
+                let (lost, of) = not_found(&mut w, gap, 20_000);
+                if lost > 0 {
+                    wrong.push(format!("{servers:?} {slow} slow, {gap} ms: {lost} of {of}"));
+                }
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} cases:\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
+}
+
+/// The one behind it was silent a moment ago, for one name or altogether, when
+/// the known one goes: it is asked again all the same, wherever it is.
+#[test]
+fn when_the_known_one_goes_whoever_is_back_is_found() {
+    let mut wrong = Vec::new();
+    for others in [vec![STRANGER], vec![THIRD, STRANGER]] {
+        for gap in GAPS {
+            for before in [1, 2] {
+                let mut servers = vec![(KNOWN, Knows)];
+                servers.extend(others.iter().map(|a| (*a, Silent)));
+                let mut w = World::new(&servers);
+                for i in 0..before {
+                    w.ask(&format!("broken{i}"));
+                    w.wait(4_001);
+                }
+                w.is(STRANGER, Knows);
+                w.is(KNOWN, Silent);
+                w.ask("a");
+                w.wait(4_001);
+                let (lost, of) = not_found(&mut w, gap, 20_000);
+                // What was asked in the second until each has its turn.
+                if lost as i64 > 1 + 1_000 * (others.len() as i64 - 1) / gap {
+                    wrong.push(format!(
+                        "{others:?} {before} before, {gap} ms: {lost} of {of}"
+                    ));
+                }
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} cases:\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
+}
+
+/// Both left a name unanswered, and the known one is asked: the stranger's
+/// "no such name" comes first and isn't believed at once.
+#[test]
+fn a_strangers_no_isnt_believed_while_the_known_one_is_asked() {
+    for slow in [1, 2] {
+        let mut w = World::new(&[(KNOWN, Knows), (STRANGER, Silent)]);
+        for i in 0..slow {
+            w.ask(&format!("broken{i}"));
+            w.wait(1);
+            w.ask(&format!("slow{i}"));
+            w.wait(4_500);
+        }
+        w.is(STRANGER, Answers);
+        assert_eq!(w.lookup("private"), Some(0), "{slow}");
+        w.wait(RETRY_MS);
+        w.ten();
+        w.only(KNOWN);
+    }
+    // Is it the known one that says nothing, half a second is enough.
+    let mut w = World::new(&[(KNOWN, Silent), (STRANGER, Silent)]);
+    for i in 0..4 {
+        w.ask(&format!("a{i}"));
+        w.wait(4_001);
+    }
+    w.is(STRANGER, Answers);
+    let n = w.ask("private");
+    w.wait(510);
+    assert_eq!(w.replies.get(&n), Some(&3));
 }

@@ -243,6 +243,7 @@ struct Again {
     /// The one it is a copy of.
     lookup: u64,
     query: Vec<u8>,
+    question: Question,
     now_ms: i64,
     /// Its id and number once [`FramedSession::next_step`] gave it out.
     sent: Option<(u16, u64)>,
@@ -538,7 +539,7 @@ impl<F: Framer> FramedSession<F> {
         };
         self.sent += 1;
         let lookup = self.sent;
-        self.copy_for_those_passed(payload, lookup, server, now_ms);
+        self.copy_for_those_passed(payload, &question, lookup, server, now_ms);
         let p = Pending {
             reply_to,
             query: payload.to_vec(),
@@ -612,9 +613,13 @@ impl<F: Framer> FramedSession<F> {
         self.again.iter().position(of_this)
     }
 
+    /// How many lookups with this question are in flight at `server`, those
+    /// too whose client has its answer from elsewhere.
     fn alike_at(&self, server: SocketAddr, question: &Question) -> usize {
         let there = self.pending.values().filter(|p| p.server == server);
+        let copies = self.again.iter().filter(|a| a.server == server);
         there.filter(|p| p.question == *question).count()
+            + copies.filter(|a| a.question == *question).count()
     }
 
     fn shut_out(&mut self, server: SocketAddr, question: &Question) {
@@ -625,11 +630,9 @@ impl<F: Framer> FramedSession<F> {
     }
 
     fn reopen(&mut self) {
-        let pending = &self.pending;
-        self.shut.retain(|(server, question)| {
-            let like = |p: &Pending<_>| (p.server, &p.question) == (*server, question);
-            pending.values().any(like)
-        });
+        let mut shut = std::mem::take(&mut self.shut);
+        shut.retain(|(server, question)| self.alike_at(*server, question) > 0);
+        self.shut = shut;
     }
 
     /// As many as can be are in flight. Whether `question` is one of them,
@@ -648,6 +651,7 @@ impl<F: Framer> FramedSession<F> {
     fn copy_for_those_passed(
         &mut self,
         query: &[u8],
+        question: &Question,
         lookup: u64,
         server: SocketAddr,
         now_ms: i64,
@@ -657,11 +661,18 @@ impl<F: Framer> FramedSession<F> {
             return;
         };
         for i in o.retry(at, now_ms) {
-            if self.again.len() < MAX_PENDING {
+            let server = self.upstreams[i];
+            // Each may come back here for another one.
+            if self.alike_at(server, question) >= MAX_ALIKE {
+                self.shut_out(server, question);
+            }
+            let shut = self.shut.contains(&(server, question.clone()));
+            if !shut && self.again.len() < MAX_PENDING {
                 self.again.push(Again {
-                    server: self.upstreams[i],
+                    server,
                     lookup,
                     query: query.to_vec(),
+                    question: question.clone(),
                     now_ms,
                     sent: None,
                 });
@@ -703,6 +714,7 @@ impl<F: Framer> FramedSession<F> {
                 server: p.server,
                 lookup: p.lookup,
                 query: p.query.clone(),
+                question: p.question.clone(),
                 now_ms: p.sent_ms,
                 sent: Some((id, p.number)),
             });
@@ -726,7 +738,7 @@ impl<F: Framer> FramedSession<F> {
     ) -> FramedStep<F::Reply> {
         if let Some(server) = self.pick(&p.question, &p.tried, why) {
             if why == Why::Unsent {
-                self.copy_for_those_passed(&p.query, p.lookup, server, now_ms);
+                self.copy_for_those_passed(&p.query, &p.question, p.lookup, server, now_ms);
             }
             if let Some(at) = self.copy_of(p.lookup, server) {
                 let a = self.again.remove(at);
@@ -856,11 +868,26 @@ impl<F: Framer> FramedSession<F> {
                 return Some(FramedStep::Nothing(Skipped::Copy));
             }
             o.good(at, now_ms);
-            let waits = self.pending.iter().find(|(_, p)| p.lookup == a.lookup);
             // (One that was cut only says that somebody is there.)
-            let waits = waits
-                .map(|(id, _)| *id)
-                .filter(|_| !dns::is_truncated(answer));
+            let waits = self
+                .pending
+                .iter_mut()
+                .find(|(_, p)| p.lookup == a.lookup && !dns::is_truncated(answer));
+            let earlier = |p: &Pending<_>| self.upstreams[..at].contains(&p.server);
+            let waits = match waits {
+                // It is kept: `next_step` waits a little for the one before.
+                // (While that is being fetched over TCP it is there.)
+                Some((_, p)) if rcode(answer) == NO_SUCH_NAME && earlier(p) => {
+                    if !p.tcp {
+                        p.tried.insert(0, server);
+                        if p.best.as_ref().is_none_or(|b| !is_proper(b)) {
+                            p.best = Some(answer.to_vec());
+                        }
+                    }
+                    return Some(FramedStep::Nothing(Skipped::Waits));
+                }
+                waits => waits.map(|(id, _)| *id),
+            };
             if let Some(p) = waits.and_then(|id| self.pending.remove(&id)) {
                 return Some(self.finish(&p, answer, now_ms, screen_on));
             }
