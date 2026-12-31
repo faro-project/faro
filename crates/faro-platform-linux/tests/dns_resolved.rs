@@ -273,13 +273,8 @@ async fn another_program_has_its_address() {
     assert_eq!(w.servers(), Some(ips(LO)));
     answers(me + 1);
     assert_eq!(w.servers(), Some(vec![NOT_WHOLE_MARKER]));
-    answers(me);
     w.resolved.stop().await;
-    assert_eq!(
-        w.servers(),
-        Some(vec![NOT_WHOLE_MARKER]),
-        "not its any more"
-    );
+    assert_eq!(w.servers(), Some(vec![NOT_WHOLE_MARKER]));
     w.set(Some(LO)).await.unwrap();
     assert_eq!(w.servers(), Some(ips(LO)));
     let file = w.dir.path().join("etc/resolv.conf");
@@ -289,6 +284,64 @@ async fn another_program_has_its_address() {
     assert_eq!(w.dns.look().unwrap().automatic, ips("192.168.1.1"));
     w.set(None).await.unwrap();
     assert!(std::fs::symlink_metadata(&file).unwrap().is_symlink());
+}
+
+/// It runs, but the bus was restarted, or isn't there yet: whose the socket
+/// is is known by its folder. (As root that can't be told here: the folder is
+/// the test's own.)
+#[cfg(target_endian = "little")]
+#[tokio::test(flavor = "multi_thread")]
+async fn it_runs_and_is_not_on_the_bus() {
+    let Some(mut w) = World::new().await else {
+        return;
+    };
+    let at = |p: &str| w.dir.path().join(p);
+    let net = at("proc/thread-self/net");
+    for d in [
+        "proc/thread-self/net",
+        "run/systemd/units",
+        "run/systemd/system",
+    ] {
+        std::fs::create_dir_all(at(d)).unwrap();
+    }
+    symlink(
+        "0",
+        at("run/systemd/units/invocation:systemd-resolved.service"),
+    )
+    .unwrap();
+    let answers = |user: u32| {
+        let line = format!("1: 3500007F:0035 00000000:0000 07 0:0 0:0 0 {user} 0 1 2 0 0\n");
+        std::fs::write(net.join("udp"), line).unwrap();
+    };
+    // SAFETY: always works.
+    let me = unsafe { libc::getuid() };
+    answers(me);
+    w.set(Some(LO)).await.unwrap();
+    w.resolved.stop().await;
+    w.resolved.calls();
+    for bus in [true, false] {
+        if !bus {
+            w.bus.stop();
+        }
+        let look = w.dns.look().unwrap();
+        assert!(look.services.resolved && look.resolved.is_none());
+        assert_eq!(look.in_place, InPlace::Whole, "{bus}");
+        if me != 0 {
+            answers(me + 1);
+            assert_eq!(w.servers(), Some(vec![NOT_WHOLE_MARKER]), "{bus}");
+            answers(me);
+        }
+    }
+    // The file is put right all the same.
+    let file = w.dir.path().join("etc/resolv.conf");
+    std::fs::remove_file(&file).unwrap();
+    for _ in 0..2 {
+        std::fs::write(&file, "nameserver 8.8.8.8\n").unwrap();
+        assert_eq!(w.servers(), Some(vec![NOT_WHOLE_MARKER]));
+        w.set(Some(LO)).await.unwrap();
+        assert_eq!(w.servers(), Some(ips(LO)));
+    }
+    assert_eq!(w.resolved.calls(), Vec::<String>::new());
 }
 
 #[tokio::test(flavor = "multi_thread")]

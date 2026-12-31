@@ -30,6 +30,9 @@ const MOST_BYTES: u64 = 32 * 1024 * 1024;
 /// stopped.
 const RESOLVED_RUNS: &str = "/run/systemd/units/invocation:systemd-resolved.service";
 
+/// It runs as the user that this belongs to.
+const RESOLVEDS_FOLDER: &str = "/run/systemd/resolve";
+
 /// Which bus is asked.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub enum BusAt {
@@ -330,6 +333,13 @@ impl DnsOs for RealOs {
             at,
             53,
         ))
+    }
+
+    fn resolveds_user(&self) -> Option<u32> {
+        // systemd makes the folder for that user before the first start. If a
+        // socket of its own made it (258 and later), it is root's until then.
+        let folder = std::fs::symlink_metadata(self.at(RESOLVEDS_FOLDER)).ok()?;
+        Some(folder.uid()).filter(|user| *user != 0)
     }
 
     fn own_addresses(&self) -> io::Result<Vec<IpAddr>> {

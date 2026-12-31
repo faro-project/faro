@@ -42,6 +42,10 @@ struct Computer {
     offline: bool,
     /// The users who answer at systemd-resolved's address.
     answering: Vec<u32>,
+    /// systemd-resolved runs, but isn't on the bus.
+    off_the_bus: bool,
+    /// Whose folder is systemd-resolved's.
+    folders_user: Option<u32>,
     folders: Vec<(String, u32)>,
 }
 
@@ -153,6 +157,9 @@ impl DnsOs for Fake {
         assert!(at.iter().all(|ip| plan::STUBS.contains(ip)));
         Ok(self.get().answering.clone())
     }
+    fn resolveds_user(&self) -> Option<u32> {
+        self.get().folders_user
+    }
     fn own_addresses(&self) -> io::Result<Vec<IpAddr>> {
         Ok(self.get().own.clone())
     }
@@ -165,7 +172,8 @@ impl DnsOs for Fake {
     }
     fn resolved(&self) -> io::Result<Option<State>> {
         let c = self.get();
-        Ok(c.services.resolved.then(|| c.resolved.clone()))
+        let heard = c.services.resolved && !c.off_the_bus;
+        Ok(heard.then(|| c.resolved.clone()))
     }
     fn resolved_reads_again(&self, anew: bool) -> io::Result<Told> {
         let mut c = self.get();
@@ -174,6 +182,8 @@ impl DnsOs for Fake {
         }
         match c.told {
             None | Some(Ok(Told::Yes)) => {
+                assert!(anew || !c.off_the_bus, "it would never be heard");
+                c.off_the_bus = false;
                 c.reads += 1;
                 // (As systemd 259, which can be told without a restart.)
                 let domains = c.resolved.domains.clone();

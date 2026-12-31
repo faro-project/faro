@@ -46,6 +46,7 @@ impl World {
         c.resolved.fallback = vec![ips("9.9.9.9")[0].into()];
         c.resolved.user = Some(991);
         c.answering = vec![991];
+        c.folders_user = Some(991);
         c.resolved_starts();
         drop(c);
         w
@@ -67,6 +68,11 @@ impl World {
         let mut c = self.os.get();
         c.services.resolved = false;
         c.answering.clear();
+    }
+
+    /// It runs, but can't be asked: the bus was restarted, or isn't there yet.
+    fn unheard(&self, so: bool) {
+        self.os.get().off_the_bus = so;
     }
 
     fn reads(&self) -> u32 {
@@ -377,6 +383,128 @@ fn another_program_at_its_address_is_a_change_and_got_round() {
     assert_eq!(w.automatic(), ips("192.168.1.1"));
     w.restore();
     assert_eq!(w.at(RESOLV_CONF), stub());
+}
+
+#[test]
+fn while_it_is_not_on_the_bus_its_own_socket_is_no_strangers() {
+    let w = World::resolved();
+    w.point();
+    w.unheard(true);
+    let look = w.dns.look().unwrap();
+    assert!(!look.address_taken);
+    assert_eq!(look.in_place, InPlace::Whole);
+    assert!(look.to_string().contains("isn't on the bus to be asked"));
+    assert_eq!(w.automatic(), ips("192.168.1.1"), "as it was last");
+    // Nor to a process that never heard it, nor while it is only starting.
+    let w = w.another_process();
+    assert_eq!(w.servers(), Some(lo()));
+    assert_eq!(w.automatic(), ips("192.168.1.1"), "from its file");
+    w.os.get().services.resolved = false;
+    assert_eq!(w.servers(), Some(lo()));
+    w.os.get().services.resolved = true;
+    // Its folder doesn't say whose it is: that can't be told, so it isn't.
+    w.os.get().folders_user = None;
+    assert_eq!(w.servers(), Some(lo()));
+    w.os.get().folders_user = Some(991);
+    // Another's is still seen, and got round.
+    w.os.get().answering = vec![0];
+    assert_eq!(w.servers(), marker());
+    w.point();
+    assert!(conf::is_faros(&w.text()));
+    assert_eq!(w.servers(), Some(lo()));
+    assert_eq!(w.reads(), 1, "not restarted for any of it");
+    w.restore();
+    w.gone();
+    assert!(
+        !w.os.get().off_the_bus,
+        "restarted, or it would go on asking"
+    );
+}
+
+#[test]
+fn while_it_is_not_on_the_bus_the_files_are_judged_and_put_right() {
+    let w = World::resolved();
+    let its = w.at(STUB).unwrap();
+    w.point();
+    w.unheard(true);
+    for (n, path) in [STUB, RESOLV_CONF, RESOLV_CONF].into_iter().enumerate() {
+        w.put(path, file(HAND));
+        assert_eq!(w.servers(), marker(), "{n}");
+        w.point();
+        assert!(conf::is_faros(&w.text()), "{n}");
+        assert_eq!(w.servers(), Some(lo()), "{n}");
+        assert_eq!(w.automatic()[0], ips("192.168.1.1")[0], "{n}");
+    }
+    assert_eq!(w.reads(), 1);
+    w.put(STUB, its);
+    // Its drop-in: it must be told, and that is a restart.
+    w.os.get().files.remove(RESOLVED_DROPIN);
+    assert_eq!(w.servers(), marker());
+    w.point();
+    assert_eq!(w.reads(), 2);
+    assert!(!w.os.get().off_the_bus);
+    assert_eq!(w.servers(), Some(lo()));
+    w.restore();
+    w.gone();
+    assert!(matches!(w.at(RESOLV_CONF).unwrap().what, What::Link(_)));
+
+    // A first pointing waits: what it asks would be lost.
+    w.unheard(true);
+    assert!(w.dns.snapshot().is_err());
+    assert!(w.dns.set(&setting(Some(lo()))).is_err());
+    w.gone();
+    // The same if it is installed while the file is pointed.
+    let new = w.at(RESOLV_CONF).unwrap();
+    w.write(DHCP);
+    w.os.get().services.resolved = false;
+    w.point();
+    w.put(RESOLV_CONF, new.clone());
+    w.os.get().services.resolved = true;
+    assert_eq!(w.servers(), marker());
+    assert!(w.dns.set(&setting(Some(lo()))).is_err());
+    assert_eq!(w.servers(), marker());
+    assert!(w.at(RESOLVED_DROPIN).is_none());
+    w.unheard(false);
+    w.point();
+    assert_eq!(w.servers(), Some(lo()));
+    assert_eq!(w.at(RESOLV_CONF), Some(new));
+}
+
+#[test]
+fn what_it_did_last_holds_while_it_is_not_on_the_bus() {
+    let w = World::resolved();
+    w.point();
+    // Not "on again" because nobody can be asked: restarted, it can.
+    w.link(|l| l.domains = words("~."));
+    assert_eq!(w.servers(), marker());
+    w.unheard(true);
+    assert_eq!(w.servers(), marker());
+    w.point();
+    assert_eq!((w.reads(), w.links_domains()), (2, words("")));
+    // That was before it was put right.
+    w.unheard(true);
+    assert_eq!(w.servers(), Some(lo()));
+    w.unheard(false);
+    w.os.get().resolved.links.push(Link {
+        vpn: true,
+        ..network(5, "10.8.0.1", "~.")
+    });
+    assert!(w.snapshot().other_vpn);
+    w.unheard(true);
+    assert!(w.snapshot().other_vpn);
+    assert_eq!(w.automatic(), ips("10.8.0.1 192.168.1.1"));
+    // It writes its file all the same when the network is another.
+    let its = |s: &str| {
+        file(&format!(
+            "# This is /run/systemd/resolve/resolv.conf managed by man:systemd-resolved(8).\n\
+             nameserver 127.0.0.1\nnameserver ::1\n{s}"
+        ))
+    };
+    w.put(UPLINKS, its("nameserver 10.0.0.1\n"));
+    assert_eq!(w.automatic(), ips("10.0.0.1"));
+    // (As it is for a moment at a start.)
+    w.put(UPLINKS, its(""));
+    assert_eq!(w.automatic(), ips("10.8.0.1 192.168.1.1"));
 }
 
 #[test]
