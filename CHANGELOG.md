@@ -9,6 +9,7 @@ Website blocking on Linux is being built. Nothing is blocked there yet.
 ### Added
 
 - **Linux: the firewall that stops browsers from going around the web filter with DNS of their own** ([BLOCKING.md §10a](docs/BLOCKING.md)). An nftables table that belongs to the service, that ufw and firewalld leave alone, and that is gone when the service is. The service doesn't switch it on before it can also point the computer's DNS at its filter. Tested on Linux 6.18 and on Ubuntu 22.04's and 24.04's kernels; not yet beside Docker, nor on Fedora or Arch.
+- **Linux: the web filter on computers with a plain `/etc/resolv.conf`** ([BLOCKING.md §10a](docs/BLOCKING.md)). The computer's name lookups are pointed at Faro's filter and put back exactly as they were. A new network, or a VPN that sets its DNS through `resolvconf`, keeps working with the filter on. The service doesn't use it yet, and most desktops need the next two parts, for systemd-resolved and NetworkManager. Tested in a sandbox with stand-ins for the VPN programs, not on a desktop.
 
 ## 0.9.0-beta.1 (in preparation)
 
