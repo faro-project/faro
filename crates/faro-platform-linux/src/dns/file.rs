@@ -43,7 +43,7 @@ pub struct Pointed {
     pub servers: Vec<IpAddr>,
     pub network: Vec<IpAddr>,
     /// Named since by a rewrite of `/etc/resolv.conf` that no known program
-    /// signed: asked as well, but nobody's original.
+    /// signed: asked if the others fail, but nobody's original.
     pub since: Vec<IpAddr>,
 }
 

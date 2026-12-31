@@ -7,6 +7,7 @@ use super::{bus, nscd, DnsOs, Entry, LinuxSystemDns, What, WhatToWatch};
 use faro_platform::dns::{DnsChanged, DnsWatch};
 use std::ffi::{CStr, CString};
 use std::io::{self, Read as _, Write as _};
+use std::net::IpAddr;
 use std::os::fd::AsRawFd as _;
 use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::fs::{
@@ -275,6 +276,38 @@ impl DnsOs for RealOs {
         services.resolved |=
             UnixStream::connect(self.at("/run/systemd/resolve/io.systemd.Resolve")).is_ok();
         Ok(services)
+    }
+
+    fn own_addresses(&self) -> io::Result<Vec<IpAddr>> {
+        let mut first: *mut libc::ifaddrs = std::ptr::null_mut();
+        // SAFETY: glibc makes the list and says where it begins.
+        if unsafe { libc::getifaddrs(&mut first) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let mut all = Vec::new();
+        let mut at = first;
+        // SAFETY: a node of the list, which is there until it is freed below.
+        while let Some(node) = unsafe { at.as_ref() } {
+            at = node.ifa_next;
+            // SAFETY: null, or an address of the family that it says.
+            let ip = unsafe {
+                match node.ifa_addr.as_ref().map(|a| i32::from(a.sa_family)) {
+                    Some(libc::AF_INET) => {
+                        let a = &*node.ifa_addr.cast::<libc::sockaddr_in>();
+                        IpAddr::from(a.sin_addr.s_addr.to_ne_bytes())
+                    }
+                    Some(libc::AF_INET6) => {
+                        let a = &*node.ifa_addr.cast::<libc::sockaddr_in6>();
+                        IpAddr::from(a.sin6_addr.s6_addr)
+                    }
+                    _ => continue,
+                }
+            };
+            all.push(ip);
+        }
+        // SAFETY: the list of the successful call, freed once.
+        unsafe { libc::freeifaddrs(first) };
+        Ok(all)
     }
 
     fn flush_nscd(&self) -> io::Result<()> {

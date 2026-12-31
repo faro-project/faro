@@ -24,6 +24,7 @@ struct Computer {
     /// Changing these fails.
     failing: BTreeMap<String, io::ErrorKind>,
     services_fail: bool,
+    own: Vec<IpAddr>,
     /// What was changed, in order.
     changed: Vec<String>,
     flushes: u32,
@@ -89,6 +90,9 @@ impl DnsOs for Fake {
             return Err(io::ErrorKind::TimedOut.into());
         }
         Ok(c.services.clone())
+    }
+    fn own_addresses(&self) -> io::Result<Vec<IpAddr>> {
+        Ok(self.get().own.clone())
     }
     fn flush_nscd(&self) -> io::Result<()> {
         self.get().flushes += 1;
@@ -446,7 +450,7 @@ fn an_edit_by_hand_is_a_change_and_never_an_original() {
         w.write(&edit);
         assert_eq!(w.servers(), marker(), "{edit}");
         let known = w.automatic();
-        assert_eq!(known.last(), Some(&ips("192.168.1.1")[0]), "{edit}");
+        assert_eq!(known.first(), Some(&ips("192.168.1.1")[0]), "{edit}");
         assert_eq!(w.text(), edit, "only `set` puts it back");
         w.point();
         assert_eq!(w.servers(), Some(lo()));
@@ -498,30 +502,50 @@ fn a_rewrite_that_nobody_signed_still_says_whom_to_ask() {
     w.point();
     w.write("search new.example\nnameserver 10.0.0.1\n");
     assert_eq!(w.servers(), marker(), "a change all the same");
-    assert_eq!(w.automatic(), ips("10.0.0.1 192.168.1.1"));
+    // Behind the known ones: this may be a server that can't be reached.
+    assert_eq!(w.automatic(), ips("192.168.1.1 10.0.0.1"));
     w.point();
     assert_eq!(w.servers(), Some(lo()));
-    assert_eq!(w.automatic(), ips("10.0.0.1 192.168.1.1"));
+    assert_eq!(w.automatic(), ips("192.168.1.1 10.0.0.1"));
     // The service starts again; a change that names nobody.
     let w = w.another_process();
     w.write("nameserver 127.0.0.1\n");
     w.point();
-    assert_eq!(w.automatic(), ips("10.0.0.1 192.168.1.1"));
+    assert_eq!(w.automatic(), ips("192.168.1.1 10.0.0.1"));
     // A program that Faro knows: its word is the last one.
     w.write(NEXT);
     assert_eq!(w.servers(), Some(lo()));
     assert_eq!(w.automatic(), ips("10.0.0.1 10.0.0.2"));
     w.write("nameserver 10.9.9.9\n");
     w.point();
-    assert_eq!(w.automatic(), ips("10.9.9.9 10.0.0.1 10.0.0.2"));
+    assert_eq!(w.automatic(), ips("10.0.0.1 10.0.0.2 10.9.9.9"));
     w.restore();
     assert_eq!(w.text(), NEXT, "never an original");
-    // Behind a link its program goes on writing: that comes first.
+    // Behind a link, too.
     let w = World::linked();
     w.point();
     w.write("nameserver 10.9.9.9\n");
     w.point();
     assert_eq!(w.automatic(), ips("192.168.1.1 10.9.9.9"));
+}
+
+#[test]
+fn an_address_of_this_computer_in_a_rewrite_is_never_asked() {
+    // A VPN client's forwarder, which may ask whoever `resolv.conf` names.
+    let w = World::new(DHCP);
+    w.point();
+    w.os.get().own = ips("127.0.0.1 192.168.1.7 10.9.9.9");
+    w.write("nameserver 10.9.9.9\nnameserver 10.9.9.1\n");
+    assert_eq!(w.servers(), marker());
+    assert_eq!(w.automatic(), ips("192.168.1.1 10.9.9.1"));
+    w.point();
+    assert_eq!(w.automatic(), ips("192.168.1.1 10.9.9.1"));
+    // The next one's interface comes up only after it wrote.
+    w.write("nameserver 10.8.8.8\n");
+    w.point();
+    assert_eq!(w.automatic(), ips("192.168.1.1 10.8.8.8"));
+    w.os.get().own = ips("127.0.0.1 10.8.8.8");
+    assert_eq!(w.automatic(), ips("192.168.1.1"));
 }
 
 #[test]

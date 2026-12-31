@@ -28,6 +28,7 @@ use std::net::{IpAddr, Ipv4Addr, TcpListener, UdpSocket};
 use std::os::fd::AsFd as _;
 use std::path::Path;
 use std::process::Command;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Instant;
 
 #[path = "../../../../faro-platform-linux/tests/common/guard.rs"]
@@ -102,6 +103,9 @@ struct Asked {
 
 type Log = Arc<Mutex<Vec<Asked>>>;
 
+/// The network's servers that hear and say nothing now.
+static SILENT: Mutex<BTreeSet<IpAddr>> = Mutex::new(BTreeSet::new());
+
 /// Whether the UDP socket on this port of this computer (not of the
 /// network, whose thread asks) is this process's.
 fn ours(port: u16) -> bool {
@@ -155,6 +159,9 @@ fn dns_server(at: IpAddr, page: Ipv4Addr, log: Log) {
     std::thread::spawn(move || {
         let mut buf = [0u8; 4096];
         while let Ok((n, from)) = s.recv_from(&mut buf) {
+            if SILENT.lock().unwrap().contains(&at) {
+                continue;
+            }
             log.lock().unwrap().push(Asked {
                 server: at,
                 name: name_in(&buf[..n]).0,
@@ -378,6 +385,19 @@ impl Rig {
         }
     }
 
+    /// So many new names, one after another, each found within a second.
+    fn quick(&self, names: u32) {
+        for _ in 0..names {
+            let n = self.asked.get() + 1;
+            self.asked.set(n);
+            let start = Instant::now();
+            let found = user(&format!("timeout 9 getent hosts n{n}.{ALLOWED}"));
+            let took = start.elapsed();
+            assert!(found.contains(PAGE), "n{n}, {took:?}: {found}\n{}", now());
+            assert!(took < Duration::from_secs(1), "n{n}: {took:?}");
+        }
+    }
+
     /// The rule in the module's documentation.
     fn filtered(&self, server: &str) {
         self.log.lock().unwrap().clear();
@@ -417,6 +437,24 @@ impl Rig {
 }
 
 impl Faro {
+    /// From now on the service's clock runs like any other. Without this it
+    /// stands still, and no server is ever given up for its silence.
+    fn time_passes(&self) {
+        let clock = self.clock.clone();
+        std::thread::spawn(move || loop {
+            std::thread::sleep(Duration::from_millis(100));
+            clock.advance(100);
+        });
+    }
+
+    /// The servers for Faro to ask, in order.
+    fn asks(&self) -> Vec<IpAddr> {
+        LinuxSystemDns::of_this_computer(Path::new(STATE))
+            .look()
+            .unwrap()
+            .automatic
+    }
+
     fn running(&self) -> bool {
         self.status.borrow().dns.running
     }
@@ -543,15 +581,9 @@ fn an_edit_by_hand_is_put_right_and_the_second_is_reported() {
         write(RESOLV, &format!("nameserver {SECOND}\n"));
         r.unfiltered(SECOND);
         until("put right", faros_file);
-        // The server it named is asked now, by the resolver: at another
-        // network it may be the only one in reach.
-        until("asked", || {
-            user(&format!("getent hosts wait.{ALLOWED}"));
-            r.asked()
-                .last()
-                .is_some_and(|a| a.server == ip(SECOND) && a.by_faro)
-        });
-        r.filtered(SECOND);
+        // The server it named is known now, behind the one that answers.
+        assert_eq!(f.asks(), [ip(FIRST), ip(SECOND)]);
+        r.filtered(FIRST);
     };
     edit();
     f.quiet();
@@ -569,6 +601,151 @@ fn an_edit_by_hand_is_put_right_and_the_second_is_reported() {
     r.end(f);
     assert_eq!(std::fs::read_to_string(RESOLV).unwrap(), by("hand", FIRST));
     r.unfiltered(FIRST);
+}
+
+/// At another network, whose program doesn't say who it is.
+#[test]
+#[ignore = "run by rigs/dns.sh"]
+fn a_new_network_is_asked_when_the_old_server_is_silent() {
+    let r = Rig::new();
+    write(RESOLV, &by("hand", FIRST));
+    let f = r.pointed();
+    f.time_passes();
+    r.filtered(FIRST);
+    SILENT.lock().unwrap().insert(ip(FIRST));
+    write(RESOLV, &format!("nameserver {SECOND}\n"));
+    until("put right", faros_file);
+    let start = Instant::now();
+    until("found again", || {
+        !user(&format!("getent hosts wait.{ALLOWED}")).is_empty()
+    });
+    println!("found again after {:?}", start.elapsed());
+    // And from then on at once.
+    r.quick(10);
+    r.filtered(SECOND);
+    f.quiet();
+    r.end(f);
+}
+
+/// Neither the old network's server nor the first of the new one can be sent
+/// anything: no route, and no IPv6. The clock stands still, so nothing here
+/// is owed to waiting.
+#[test]
+#[ignore = "run by rigs/dns.sh"]
+fn servers_out_of_reach_stop_no_lookup() {
+    only_in_the_sandbox();
+    let r = Rig::unplugged();
+    network("eth0", &[FIRST, SECOND], PAGE, &r.log, || {});
+    net::address("eth0", ip(HERE), 24).unwrap();
+    let old = "10.77.0.1";
+    let six = "2001:db8::53";
+    let s = UdpSocket::bind("0.0.0.0:0").unwrap();
+    assert!(s.send_to(b"", (ip(old), 53)).is_err(), "there is a route");
+    write(RESOLV, &format!("nameserver {six}\nnameserver {old}\n"));
+    let f = r.pointed();
+    assert_eq!(
+        user(&format!("getent hosts a.{ALLOWED}")),
+        "",
+        "nobody there"
+    );
+    write(RESOLV, &format!("nameserver {six}\nnameserver {FIRST}\n"));
+    until("put right", faros_file);
+    until("known", || f.asks() == [ip(six), ip(old), ip(FIRST)]);
+    until("found", || {
+        !user(&format!("getent hosts wait.{ALLOWED}")).is_empty()
+    });
+    r.quick(10);
+    r.filtered(FIRST);
+    r.end(f);
+}
+
+/// A DNS server on this computer that passes what it is asked on to whoever
+/// `resolv.conf` names, so to Faro, as VPN clients have one. Says how often it
+/// was asked.
+fn forwarder_to_faro(at: &str) -> Arc<AtomicU32> {
+    let near = Arc::new(UdpSocket::bind((at, 53)).unwrap());
+    let far = Arc::new(UdpSocket::bind("0.0.0.0:0").unwrap());
+    let asked = Arc::new(AtomicU32::new(0));
+    let waiting = Arc::new(Mutex::new(std::collections::HashMap::new()));
+    let (s, up, w, n) = (near.clone(), far.clone(), waiting.clone(), asked.clone());
+    std::thread::spawn(move || {
+        let mut m = [0u8; 4096];
+        while let Ok((len, from)) = s.recv_from(&mut m) {
+            let id = n.fetch_add(1, Ordering::Relaxed) as u16;
+            w.lock().unwrap().insert(id, (from, [m[0], m[1]]));
+            m[..2].copy_from_slice(&id.to_be_bytes());
+            let _ = up.send_to(&m[..len], "127.0.0.1:53");
+        }
+    });
+    std::thread::spawn(move || {
+        let mut m = [0u8; 4096];
+        while let Ok(len) = far.recv(&mut m) {
+            let id = u16::from_be_bytes([m[0], m[1]]);
+            if let Some((to, theirs)) = waiting.lock().unwrap().remove(&id) {
+                m[..2].copy_from_slice(&theirs);
+                let _ = near.send_to(&m[..len], to);
+            }
+        }
+    });
+    asked
+}
+
+#[test]
+#[ignore = "run by rigs/dns.sh"]
+fn a_vpn_that_leads_back_to_faro_stops_no_lookup() {
+    let r = Rig::new();
+    write(RESOLV, &by("hand", FIRST));
+    let f = r.pointed();
+    f.time_passes();
+    // On an interface of this computer: never asked.
+    let own = "10.9.9.9";
+    net::address("eth0", ip(own), 24).unwrap();
+    let asked = forwarder_to_faro(own);
+    write(RESOLV, &format!("nameserver {own}\n"));
+    until("put right", faros_file);
+    r.quick(10);
+    r.filtered(FIRST);
+    assert_eq!(f.asks(), [ip(FIRST)]);
+    assert_eq!(asked.load(Ordering::Relaxed), 0);
+    // On an address that no interface has, as Tailscale's (Linux takes all of
+    // a loopback interface's network for its own): asked only when the known
+    // server is silent, and what comes of it ends as soon as that is back.
+    net::address("lo", ip("100.100.100.1"), 24).unwrap();
+    let hidden = "100.100.100.100";
+    let asked = forwarder_to_faro(hidden);
+    write(RESOLV, &format!("nameserver {hidden}\n"));
+    until("put right", faros_file);
+    until("known", || f.asks() == [ip(FIRST), ip(hidden)]);
+    r.quick(10);
+    assert_eq!(asked.load(Ordering::Relaxed), 0);
+    SILENT.lock().unwrap().insert(ip(FIRST));
+    until("round in a circle", || {
+        user(&format!("timeout 6 getent hosts wait.{ALLOWED}"));
+        asked.load(Ordering::Relaxed) > 0
+    });
+    std::thread::sleep(Duration::from_secs(2));
+    SILENT.lock().unwrap().clear();
+    let start = Instant::now();
+    until("found again", || {
+        !user(&format!("timeout 6 getent hosts back.{ALLOWED}")).is_empty()
+    });
+    println!("found again after {:?}", start.elapsed());
+    // What the known server was asked in its silence is overdue after four
+    // seconds, and that leads to the other once more.
+    std::thread::sleep(Duration::from_secs(5));
+    until("found for good", || {
+        !user(&format!("getent hosts good.{ALLOWED}")).is_empty()
+    });
+    let rounds = || asked.load(Ordering::Relaxed);
+    until("the circle ends", || {
+        let before = rounds();
+        std::thread::sleep(Duration::from_secs(1));
+        rounds() == before
+    });
+    println!("{} rounds", rounds());
+    r.quick(10);
+    r.filtered(FIRST);
+    r.end(f);
 }
 
 /// glibc takes more for an address than people write.

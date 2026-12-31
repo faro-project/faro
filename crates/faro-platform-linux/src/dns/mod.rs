@@ -45,9 +45,13 @@
 //!   must be put right.
 //! * **Anybody else:** a change, and never the new original. Also a VPN client
 //!   that leaves no word of itself. The servers it names are asked all the
-//!   same, before the ones known until then (after them where the original is a
-//!   link, whose program goes on saying what holds): the old ones may be out of
-//!   reach now, and then no name at all would be found.
+//!   same, but only once the ones known until then fail: those may be out of
+//!   reach now, and then no name at all would be found. Never before them: what
+//!   a stranger names may not work here at all. And never an address of this
+//!   computer itself: such a client's forwarder may well ask whoever
+//!   `resolv.conf` names, so Faro, and lookups would go round in a circle. (One
+//!   whose address no interface has is met by the resolver, which leaves a
+//!   server that fails it: `faro_dnsfilter::session`.)
 //!
 //! They are known by their words in the file. Debian's `dhclient` leaves none;
 //! it is known by its lease, which names the same servers.
@@ -172,6 +176,8 @@ pub trait DnsOs: Send + Sync + 'static {
     /// Which programs answer now. An error if that can't be told, never a
     /// guess.
     fn services(&self) -> io::Result<Services>;
+    /// The addresses of this computer's own interfaces.
+    fn own_addresses(&self) -> io::Result<Vec<IpAddr>>;
     /// Empty nscd's cache of names, if nscd runs.
     fn flush_nscd(&self) -> io::Result<()>;
     /// Call `changed` on every change, until the result is dropped.
@@ -332,6 +338,8 @@ struct Seen {
     original: Kept<Option<Entry>>,
     pointed: Kept<Pointed>,
     modules: Option<Vec<String>>,
+    /// [`DnsOs::own_addresses`].
+    own: Vec<IpAddr>,
 }
 
 impl Seen {
@@ -370,32 +378,32 @@ impl Seen {
     }
 
     /// The servers that a rewrite names which isn't taken in: the one that is
-    /// there now, else the last one.
+    /// there now, else the last one. None of this computer's own.
     fn since(&self, faros: &[IpAddr]) -> Vec<IpAddr> {
         let unsigned = matches!(
             self.writer,
             None | Some(Writer::NetworkManager | Writer::Resolved)
         );
         if self.engaged() && unsigned {
-            let named = conf::usable(&conf::parse(&self.text).servers, faros);
+            let named = self.elsewhere(&conf::parse(&self.text).servers, faros);
             if !named.is_empty() {
                 return named;
             }
         }
         self.pointed
             .there()
-            .map_or_else(Vec::new, |p| p.since.clone())
+            .map_or_else(Vec::new, |p| self.elsewhere(&p.since, faros))
+    }
+
+    fn elsewhere(&self, servers: &[IpAddr], faros: &[IpAddr]) -> Vec<IpAddr> {
+        let mut servers = conf::usable(servers, faros);
+        servers.retain(|s| !self.own.contains(s));
+        servers
     }
 
     /// The servers for Faro to ask. See the module docs.
     fn to_ask(&self, origin: &Origin, faros: &[IpAddr]) -> Vec<IpAddr> {
-        let since = self.since(faros);
-        let both = if origin.target.is_some() {
-            [&origin.servers[..], &since]
-        } else {
-            [&since, &origin.servers[..]]
-        };
-        conf::usable(&both.concat(), faros)
+        conf::usable(&[&origin.servers[..], &self.since(faros)].concat(), faros)
     }
 
     /// The network's servers as last noted, for a computer whose original is
@@ -503,7 +511,12 @@ impl<O: DnsOs> LinuxSystemDns<O> {
             let file = matches!(current.as_ref()?.what, What::File(_));
             (file && self.is_dhclients(&text)).then_some(Writer::Dhclient)
         });
+        let own = self.os.own_addresses().unwrap_or_else(|e| {
+            tracing::warn!(error = %e, "dns: cannot list this computer's own addresses");
+            Vec::new()
+        });
         Ok(Seen {
+            own,
             writer,
             text,
             current,
