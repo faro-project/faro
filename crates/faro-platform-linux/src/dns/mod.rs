@@ -66,8 +66,8 @@
 //! A drop-in makes Faro its only server for every name ([`resolved`]), and it
 //! is told to read it, which for most versions is a restart: only when the
 //! file changed, or resolved doesn't do what the file says and wasn't told by
-//! this process since its files last changed. `/etc/resolv.conf` is left alone
-//! where it leads to resolved's own address.
+//! this process since it was started and its files last changed.
+//! `/etc/resolv.conf` is left alone where it leads to resolved's own address.
 //!
 //! What then still takes names away from Faro is sorted by who does it:
 //!
@@ -102,28 +102,42 @@
 //! the start of the computer until the bus is there, and after a restart of
 //! the bus until it is restarted itself. None of that is a change. It is then
 //! judged by what can be read ([`unheard`]), never by what it did last. The
-//! rule is that nothing counts as pointed at Faro that the systemd-resolved
-//! that *runs* may not have read, and nothing as a VPN that may be gone:
+//! rule is that nothing counts as pointed at Faro but a run of systemd-resolved
+//! that is *known* to have read the settings that are there, and nothing as a
+//! VPN that may be gone. It is known of a run that Faro had read them, and of
+//! one that said on the bus that it asks Faro while exactly these settings were
+//! there. Both are written down with the number of the run, the time since
+//! when systemd has it in this state (told to read its files again, it is the
+//! same run) and a fingerprint of the settings. Of any other run it isn't
+//! known, whatever the files look like: what it read may be gone with its
+//! folder. That it was told counts only if systemd then has another run or
+//! another time, not because it was asked for one.
 //!
-//! | On the bus | Drop-in | Read by this run | Who takes every name | Faro says | and does |
+//! One that isn't known may have started just now, so where there is a bus it
+//! is waited for, a few seconds and once.
+//!
+//! | On the bus | Drop-in | Known to have read it | Who takes every name | Faro says | and does |
 //! |---|---|---|---|---|---|
 //! | yes | there | yes | nobody | pointed | nothing |
 //! | yes | there | yes | a VPN | pointed, [`DnsSnapshot::other_vpn`] | nothing |
 //! | yes | there | yes | another link | a change; over TLS again soon, [`DnsSnapshot::encrypted_dns`] | takes the name from the link |
-//! | yes | there | no: it says what it asks | any | a change | tells it, once for each change of its files; after a failure again |
+//! | yes | there | no: it says what it asks | any | a change | tells it, once for each run and each change of its files; after a failure again |
 //! | yes | gone or changed | either | any | a change | writes it and tells it |
 //! | no | there | yes | nobody | pointed | nothing |
 //! | no | there | yes | a VPN | pointed, `other_vpn` | nothing |
 //! | no | there | yes | another link | a change, or `encrypted_dns` | restarts it once: that brings it back to the bus, for the link. Where there is no bus, the link stays as it is, and so does the report |
-//! | no | there | no, or in doubt | any | a change | restarts it |
+//! | no | there | no: another run, told by somebody else, other settings, or it can't be told | any | a change | restarts it |
 //! | no | gone or changed | either | any | a change | writes it, restarts it |
-//! | doesn't run | there | | | pointed: nobody is asked | nothing; it reads it when it starts |
+//! | doesn't run | there | | | pointed: nobody is asked | nothing; it reads it when it starts, and says so on the bus |
 //! | doesn't run | gone or changed | | | a change | writes it |
 //!
 //! Where it can't be told (systemd refuses, or can't be reached), [`SystemDns::set`]
 //! fails, what is said stays as it was, and it is tried again: at once if
 //! nothing could be done, else after [`TELL_AGAIN_MS`] and then ever later, for
-//! each try is a restart. A first pointing goes the same ways.
+//! each try is a restart. A first pointing goes the same ways. So does a
+//! restart during which the settings changed once more, for it isn't known
+//! which of them it read. (One case is left: without a bus, a file that comes
+//! *and* goes with its folder within the moment of Faro's own restart.)
 //! `tests::with_resolved::every_cell_of_the_table` walks it.
 //!
 //! If somebody makes `resolv.conf` a link to resolved's while Faro's
@@ -285,6 +299,14 @@ pub trait DnsOs: Send + Sync + 'static {
     fn resolveds_user(&self) -> Option<u32>;
     /// Which run of systemd-resolved is under way; `None` if it doesn't run.
     fn resolveds_run(&self) -> io::Result<Option<Run>>;
+    /// Since when systemd has it in its present state, once nothing is being
+    /// done to it: told to read its files again it is the same run, but this
+    /// is later. `None` where there is no systemd to ask; an error if it can't
+    /// be told.
+    fn resolveds_state_since(&self) -> io::Result<Option<u64>>;
+    /// Wait a few seconds for one that has only just started to come to the
+    /// bus. At once `false` if there is no bus.
+    fn resolved_comes(&self) -> io::Result<bool>;
     /// The name of the link with this number; `None` if there is no such link.
     fn link_name(&self, index: u32) -> Option<String>;
     /// Those of `links` that are a VPN's, as far as that can be told now.
@@ -355,8 +377,8 @@ pub struct Look {
     /// itself, or else ([`Self::heard`]) by [`unheard`].
     pub resolved: Option<State>,
     pub heard: bool,
-    /// It has read the settings that are there. (Of one that is heard this
-    /// isn't asked: it says what it asks.)
+    /// It is known to have read the settings that are there. (Of one that is
+    /// heard this isn't asked: it says what it asks.)
     pub has_read: bool,
     /// `/etc/resolv.conf` names systemd-resolved's address, and another
     /// program answers there.
@@ -412,10 +434,10 @@ impl std::fmt::Display for Look {
                 InPlace::NotWhole => "in part, or without effect",
             }
         )?;
-        if self.resolved.is_some() && !self.heard {
+        if self.resolved.is_some() && !self.heard && self.in_place != InPlace::Nothing {
             writeln!(
                 f,
-                "systemd-resolved can't be asked over the bus; by its files it has read its settings: {}",
+                "systemd-resolved can't be asked over the bus; known to have read Faro's settings: {}",
                 yes(self.has_read)
             )?;
         }
@@ -675,9 +697,16 @@ struct Memory {
     pointed_here: bool,
     /// When network programs' rewrites were seen.
     rewrites: Vec<u64>,
-    /// systemd-resolved read its settings for this process when they were as
-    /// new as this ([`unheard::newest`]).
-    resolved_told: Option<u64>,
+    /// systemd-resolved was told by this process, and then it was this run and
+    /// these settings.
+    resolved_told: Option<Reading>,
+    /// It said itself that it asks Faro, when it was this run and these
+    /// settings were there, which say the same.
+    read: Option<Reading>,
+    /// What it said of delegates, if it was heard: as [`Note::no_delegates`].
+    no_delegates: Option<Option<String>>,
+    /// The run that was waited for and didn't come to the bus.
+    waited_for: Option<Option<String>>,
     /// It was restarted because it couldn't be asked, and hasn't been heard
     /// since.
     restarted_unheard: bool,
@@ -845,24 +874,117 @@ impl<O: DnsOs> LinuxSystemDns<O> {
             .map_err(|e| os_err("asking which programs do DNS here", e))
     }
 
+    /// Whether the systemd-resolved that runs may read delegates: unless it is
+    /// the program that said that it doesn't know them.
+    fn may_know_delegates(&self, note: Option<&Note>) -> bool {
+        let said = self.memory().no_delegates.clone();
+        let said = said.unwrap_or_else(|| note.and_then(|n| n.no_delegates.clone()));
+        !said.is_some_and(|its| unheard::program(&*self.os).is_ok_and(|p| p == its))
+    }
+
     /// What systemd-resolved asks, whether it said so itself, and whether it
-    /// has read its settings.
+    /// has read its settings. `note`: if there is something of Faro's.
     fn resolved(
         &self,
         faros: &[IpAddr],
-        read: Option<&Reading>,
+        note: Option<&Note>,
     ) -> Result<(State, bool, bool), DnsError> {
-        match self.os.resolved() {
-            Ok(Some(state)) => return Ok((state, true, true)),
-            Ok(None) => {}
-            Err(e) => {
-                tracing::warn!(error = %e, "dns: systemd-resolved doesn't answer; going by its files");
+        const MOST_WAITS: usize = 5;
+        let reading = |e| os_err("reading what systemd-resolved asks", e);
+        let mut waits = 0;
+        loop {
+            let delegates = self.may_know_delegates(note);
+            // Before its own words: they are of this run or a later one.
+            let now = unheard::now(&*self.os, delegates);
+            let silent = match self.os.resolved() {
+                Ok(Some(state)) => {
+                    self.heard(&state, faros, now.ok(), delegates);
+                    return Ok((state, true, true));
+                }
+                Ok(None) => false,
+                Err(e) => {
+                    tracing::warn!(error = %e, "dns: systemd-resolved doesn't answer; going by its files");
+                    true
+                }
+            };
+            let now = now.map_err(reading)?;
+            let (read, waited_for) = {
+                let memory = self.memory();
+                (memory.read.clone(), memory.waited_for.clone())
+            };
+            let known = [read.as_ref(), note.and_then(|n| n.read.as_ref())];
+            // It may only just have started.
+            let new = !known.iter().flatten().any(|r| r.run == now.run);
+            if note.is_some()
+                && new
+                && !silent
+                && waited_for.as_ref() != Some(&now.run)
+                && waits < MOST_WAITS
+            {
+                waits += 1;
+                match self.os.resolved_comes() {
+                    Ok(true) => {}
+                    Ok(false) => self.memory().waited_for = Some(now.run),
+                    Err(e) => {
+                        tracing::warn!(error = %e, "dns: can't wait for systemd-resolved");
+                        self.memory().waited_for = Some(now.run);
+                    }
+                }
+                continue;
             }
+            let has_read = unheard::has_read(&*self.os, faros, &now, &known).map_err(reading)?;
+            let state = unheard::state(&*self.os, delegates).map_err(reading)?;
+            return Ok((state, false, has_read));
         }
-        let has_read = unheard::has_read(&*self.os, faros, read);
-        has_read
-            .and_then(|has_read| Ok((unheard::state(&*self.os)?, false, has_read)))
-            .map_err(|e| os_err("reading what systemd-resolved asks", e))
+    }
+
+    /// Remember what it takes to judge it when it can't be asked. `now`: what
+    /// was there before it said `state`.
+    fn heard(&self, state: &State, faros: &[IpAddr], now: Option<Reading>, delegates: bool) {
+        let program = || unheard::program(&*self.os).ok();
+        let no_delegates = state.no_delegates.then(program).flatten();
+        let read = now.filter(|now| {
+            now.run.is_some()
+                && state.own_is_faros(faros)
+                && delegates == no_delegates.is_none()
+                // What it asks is read from its settings later, so they must
+                // say the same.
+                && (self.memory().read.as_ref() == Some(now)
+                    || unheard::own(&*self.os, delegates).is_ok_and(|s| s.own_is_faros(faros)))
+        });
+        let mut memory = self.memory();
+        memory.no_delegates = Some(no_delegates);
+        memory.read = read;
+        memory.restarted_unheard = false;
+    }
+
+    /// In the process that pointed the computer: what systemd-resolved said
+    /// goes into the note, for other processes and the next run of this one.
+    fn write_down(&self) -> Result<(), DnsError> {
+        if !self.memory().pointed_here {
+            return Ok(());
+        }
+        let Kept::There(note) = self.store.resolved(&*self.os) else {
+            return Ok(());
+        };
+        let new = self.with_what_it_said(note.clone());
+        if new == note {
+            return Ok(());
+        }
+        self.store
+            .keep_resolved(&*self.os, &new)
+            .map_err(|e| os_err("noting what systemd-resolved has read", e))
+    }
+
+    fn with_what_it_said(&self, mut note: Note) -> Note {
+        let memory = self.memory();
+        if let Some(read) = &memory.read {
+            note.read = Some(read.clone());
+        }
+        if let Some(said) = &memory.no_delegates {
+            note.no_delegates.clone_from(said);
+        }
+        note
     }
 
     fn judge(&self, seen: &Seen, services: Services) -> Result<Look, DnsError> {
@@ -881,12 +1003,7 @@ impl<O: DnsOs> LinuxSystemDns<O> {
         let faros = seen.faros();
         let (mut resolved, mut heard, mut has_read) = (None, false, true);
         if needs_resolved && !asleep {
-            let note = seen.resolved_note();
-            let read = note.as_ref().and_then(|n| n.read.as_ref());
-            let (state, itself, read) = self.resolved(&faros, read)?;
-            if itself {
-                self.memory().restarted_unheard = false;
-            }
+            let (state, itself, read) = self.resolved(&faros, seen.resolved_note().as_ref())?;
             (resolved, heard, has_read) = (Some(state), itself, read);
         }
         let address_taken =
@@ -1283,6 +1400,9 @@ impl<O: DnsOs> LinuxSystemDns<O> {
         let boot = self.boot();
         note.servers = addrs.to_vec();
         note.links.retain(|l| l.boot == boot);
+        if look.heard {
+            note = self.with_what_it_said(note);
+        }
         let folder = folder_of(RESOLVED_DROPIN);
         let made = self.os.make_folder(folder, 0o755).map_err(writing)?;
         note.made_folder |= made;
@@ -1308,19 +1428,26 @@ impl<O: DnsOs> LinuxSystemDns<O> {
                 .map_err(writing)?;
             let mut memory = self.memory();
             memory.resolved_told = None;
+            memory.read = None;
             memory.telling_failed = None;
         }
         let Some(before) = &look.resolved else {
             // It doesn't run, and reads this when it starts.
             return Ok(());
         };
-        let newest = unheard::newest(&*self.os)
-            .map_err(|e| os_err("reading systemd-resolved's settings", e))?;
+        let delegates = self.may_know_delegates(Some(&note));
+        let its_settings = || {
+            unheard::now(&*self.os, delegates)
+                .map_err(|e| os_err("reading systemd-resolved's settings", e))
+        };
+        let now = its_settings()?;
+        // What it asks is right, or was right before some link's was not.
+        let known = !write && !look.heard && look.has_read;
         let nothing_to_say = !write
             && if look.heard {
-                before.is_faros(addrs) || self.memory().resolved_told == Some(newest)
+                before.own_is_faros(addrs) || self.memory().resolved_told.as_ref() == Some(&now)
             } else {
-                look.has_read
+                known
                     && (matches!(before.effect(addrs), Effect::Faro | Effect::Vpn)
                         // Only on the bus more could be done, and it didn't
                         // come back to it.
@@ -1329,30 +1456,59 @@ impl<O: DnsOs> LinuxSystemDns<O> {
         let (state, heard) = if nothing_to_say {
             (before.clone(), look.heard)
         } else {
+            if !known {
+                self.memory().read = None;
+                if note.read.is_some() {
+                    note.read = None;
+                    keep(&note)?;
+                }
+            }
             // Only a restart brings it back to the bus.
             if self.tell_resolved(!look.heard)? != Told::Yes {
                 return Ok(());
             }
-            let mut memory = self.memory();
-            memory.resolved_told = Some(newest);
-            memory.restarted_unheard = !look.heard;
-            drop(memory);
-            let run = self.os.resolveds_run();
-            note.read = run.ok().flatten().map(|run| Reading {
-                run: run.id,
-                settings: newest,
-            });
-            keep(&note)?;
-            let (state, heard, has_read) = self.resolved(addrs, note.read.as_ref())?;
-            if !has_read {
-                let e = DnsError::Os(
-                    "systemd-resolved was restarted, and still doesn't list Faro among its servers"
-                        .into(),
-                );
+            let after = its_settings()?;
+            // Whatever run it is, it began (or read them again) after the
+            // settings were what they still are.
+            let same = after.settings == now.settings;
+            let again = after.run.is_some() && after.run != now.run;
+            if same && again {
+                note.read = Some(after.clone());
+                keep(&note)?;
+            }
+            let (state, heard, has_read) = self.resolved(addrs, Some(&note))?;
+            let wrong = if heard && state.own_is_faros(addrs) {
+                None
+            } else if !same {
+                Some("its settings changed again while systemd-resolved read them")
+            } else if !again && after.run.is_some() {
+                Some("systemd-resolved wasn't restarted, although systemd says so")
+            } else if !heard && !again {
+                Some("it can't be told whether systemd-resolved was restarted")
+            } else if !heard && !has_read {
+                Some(
+                    "systemd-resolved was restarted, and still doesn't list Faro among its servers",
+                )
+            } else {
+                None
+            };
+            if let Some(words) = wrong {
+                let e = DnsError::Os(words.into());
                 self.telling_failed(&e);
                 return Err(e);
             }
-            self.memory().telling_failed = None;
+            let mut memory = self.memory();
+            memory.resolved_told = Some(after);
+            memory.restarted_unheard = !heard;
+            memory.telling_failed = None;
+            drop(memory);
+            if heard {
+                let new = self.with_what_it_said(note.clone());
+                if new != note {
+                    note = new;
+                    keep(&note)?;
+                }
+            }
             (state, heard)
         };
         if !state.is_faros(addrs) {
@@ -1656,6 +1812,8 @@ fn what_to_watch(os: &dyn DnsOs, store: &Store) -> Watched {
     let mut files: BTreeSet<String> = [RESOLV_CONF, NSSWITCH_CONF, HOSTS_FILE, TAILSCALE_BACKUP]
         .into_iter()
         .chain(RESOLVEDS_FILES)
+        // Where there is no bus, only this says that it was restarted.
+        .chain([unheard::RUNS])
         .map(str::to_owned)
         .collect();
     let mut lead = |path: &str, entry: Option<&Entry>| {
@@ -1684,7 +1842,13 @@ impl<O: DnsOs> SystemDns for LinuxSystemDns<O> {
         if let Err(e) = self.take_in() {
             tracing::warn!(error = %e, "dns: cannot take in what was written to /etc/resolv.conf");
         }
-        Ok(self.look()?.snapshot())
+        let look = self.look()?;
+        if look.heard {
+            if let Err(e) = self.write_down() {
+                tracing::warn!(error = %e, "dns: cannot note what systemd-resolved said");
+            }
+        }
+        Ok(look.snapshot())
     }
 
     fn set(&self, settings: &[DnsSetting]) -> Result<(), DnsError> {

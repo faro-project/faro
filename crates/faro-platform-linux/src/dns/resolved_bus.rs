@@ -8,7 +8,7 @@
 
 use super::bus::{ask, ask_for, connect, NETWORK_MANAGER, RESOLVED};
 use super::resolved::{Domain, Link, OverTls, Server, State, Told};
-use super::systemctl::{self, START_LIMIT, UNIT};
+use super::systemctl::{self, is_moving, START_LIMIT, UNIT};
 use crate::tamper;
 use faro_platform::dns::{DnsChanged, DnsWatch};
 use futures_util::StreamExt as _;
@@ -240,7 +240,10 @@ async fn read_state(conn: &zbus::Connection) -> zbus::Result<State> {
         });
     }
     state.servers = global.into_iter().map(|(_, s)| s).collect();
-    state.links.extend(delegates(conn, state.over_tls).await?);
+    match delegates(conn, state.over_tls).await? {
+        Some(all) => state.links.extend(all),
+        None => state.no_delegates = true,
+    }
     if !state.links.is_empty() {
         let vpns = vpns(conn, &state.links).await;
         for l in &mut state.links {
@@ -250,8 +253,8 @@ async fn read_state(conn: &zbus::Connection) -> zbus::Result<State> {
     Ok(state)
 }
 
-/// The delegates, which systemd 258 and later have.
-async fn delegates(conn: &zbus::Connection, over_tls: OverTls) -> zbus::Result<Vec<Link>> {
+/// The delegates, which systemd 258 and later have; `None` from one before.
+async fn delegates(conn: &zbus::Connection, over_tls: OverTls) -> zbus::Result<Option<Vec<Link>>> {
     const DELEGATE: &str = "org.freedesktop.resolve1.DnsDelegate";
     let listed = call(conn, RESOLVED, PATH, MANAGER, "ListDelegates", &()).await;
     let listed: Vec<(String, OwnedObjectPath)> = match listed {
@@ -259,7 +262,7 @@ async fn delegates(conn: &zbus::Connection, over_tls: OverTls) -> zbus::Result<V
         Err(zbus::Error::MethodError(name, ..))
             if name.as_str() == "org.freedesktop.DBus.Error.UnknownMethod" =>
         {
-            return Ok(Vec::new())
+            return Ok(None)
         }
         Err(e) => return Err(e),
     };
@@ -289,7 +292,52 @@ async fn delegates(conn: &zbus::Connection, over_tls: OverTls) -> zbus::Result<V
             ..Link::default()
         });
     }
-    Ok(all)
+    Ok(Some(all))
+}
+
+/// Wait until resolved is on the bus, no longer than [`BUS_LIMIT`]; `false` if
+/// it doesn't come or there is no bus.
+pub fn comes(bus: Option<&str>) -> io::Result<bool> {
+    let come = ask_for(2 * BUS_LIMIT, bus, |conn| async move {
+        match tokio::time::timeout(BUS_LIMIT, on_the_bus(&conn)).await {
+            Ok(r) => r.map(|()| true),
+            Err(_) => Ok(false),
+        }
+    })?;
+    Ok(come.unwrap_or(false))
+}
+
+async fn on_the_bus(conn: &zbus::Connection) -> zbus::Result<()> {
+    while !has_owner(conn, RESOLVED).await? {
+        tokio::time::sleep(POLL).await;
+    }
+    Ok(())
+}
+
+/// Since when systemd has resolved as it is now, see
+/// [`systemctl::state_since`], which is asked where systemd isn't on the bus.
+pub fn state_since(bus: Option<Option<&str>>, root: &Path) -> io::Result<Option<u64>> {
+    if let Some(bus) = bus {
+        let since = ask_for(2 * START_LIMIT, bus, |conn| async move {
+            if !has_owner(&conn, SYSTEMD).await? {
+                return Ok(None);
+            }
+            match systemd::<_, OwnedObjectPath>(&conn, "GetUnit", &(UNIT,)).await {
+                Ok(unit) => Ok(Some(settled(&conn, &unit).await?.since)),
+                Err(e) if is_no_unit(&e) => Ok(Some(None)),
+                Err(e) => Err(e),
+            }
+        })?;
+        if let Some(since) = since.flatten() {
+            return Ok(since);
+        }
+    }
+    systemctl::state_since(root)
+}
+
+fn is_no_unit(e: &zbus::Error) -> bool {
+    matches!(e, zbus::Error::MethodError(name, ..)
+        if name.as_str() == "org.freedesktop.systemd1.NoSuchUnit")
 }
 
 /// The link's name; `None` if there is no such link.
@@ -364,13 +412,7 @@ pub fn read_again(bus: Option<Option<&str>>, root: &Path, anew: bool) -> io::Res
             if told == Told::Yes {
                 // Its own word is better than its files. But if it doesn't come
                 // to the bus, it has read them all the same.
-                let on_the_bus = async {
-                    while !has_owner(&conn, RESOLVED).await? {
-                        tokio::time::sleep(POLL).await;
-                    }
-                    Ok::<_, zbus::Error>(())
-                };
-                if let Ok(r) = tokio::time::timeout(BUS_LIMIT, on_the_bus).await {
+                if let Ok(r) = tokio::time::timeout(BUS_LIMIT, on_the_bus(&conn)).await {
                     r?;
                 }
             }
@@ -390,37 +432,38 @@ async fn tell(conn: &zbus::Connection, anew: bool) -> zbus::Result<Told> {
     }
     let unit: OwnedObjectPath = match systemd(conn, "GetUnit", &(UNIT,)).await {
         Ok(path) => path,
-        Err(zbus::Error::MethodError(name, ..))
-            if name.as_str() == "org.freedesktop.systemd1.NoSuchUnit" =>
-        {
-            return Ok(Told::NotRunning)
-        }
+        Err(e) if is_no_unit(&e) => return Ok(Told::NotRunning),
         Err(e) => return Err(e),
     };
     // Somebody else may be starting or stopping it just now.
-    let (state, can_reload) = settled(conn, &unit).await?;
-    match state.as_str() {
+    let before = settled(conn, &unit).await?;
+    let reload = before.can_reload && !anew;
+    match before.state.as_str() {
         "active" => {
-            let how = if can_reload && !anew {
-                "ReloadUnit"
-            } else {
-                "RestartUnit"
-            };
+            let how = if reload { "ReloadUnit" } else { "RestartUnit" };
             let _job: OwnedObjectPath = systemd(conn, how, &(UNIT, "replace")).await?;
         }
         "failed" => start_again(conn).await?,
         _ => return Ok(Told::NotRunning),
     }
     // (It is active only once it has read its files.)
-    if settled(conn, &unit).await?.0 != "active" {
+    let mut now = settled(conn, &unit).await?;
+    if now.state != "active" {
         tracing::warn!("dns: systemd-resolved didn't come back; starting it once more");
         start_again(conn).await?;
-        let state = settled(conn, &unit).await?.0;
-        if state != "active" {
+        now = settled(conn, &unit).await?;
+        if now.state != "active" {
             return Err(zbus::Error::Failure(format!(
-                "systemd-resolved doesn't start (it is {state})"
+                "systemd-resolved doesn't start (it is {})",
+                now.state
             )));
         }
+    }
+    // (Its job may have been taken back.)
+    if !reload && now.run == before.run {
+        return Err(zbus::Error::Failure(
+            "systemd-resolved wasn't restarted".into(),
+        ));
     }
     Ok(Told::Yes)
 }
@@ -439,21 +482,30 @@ async fn start_again(conn: &zbus::Connection) -> zbus::Result<()> {
     Ok(())
 }
 
-/// The unit's state once nothing is being done to it (or as it is after
-/// [`START_LIMIT`]), and whether it can be reloaded.
-async fn settled(conn: &zbus::Connection, unit: &str) -> zbus::Result<(String, bool)> {
+/// What systemd says of the unit.
+struct Unit {
+    state: String,
+    can_reload: bool,
+    /// The number of its run, another one at each start.
+    run: Vec<u8>,
+    since: Option<u64>,
+}
+
+/// The unit once nothing is being done to it, or as it is after
+/// [`START_LIMIT`].
+async fn settled(conn: &zbus::Connection, unit: &str) -> zbus::Result<Unit> {
     let end = tokio::time::Instant::now() + START_LIMIT;
     loop {
         let mut its = properties(conn, SYSTEMD, unit, "org.freedesktop.systemd1.Unit").await?;
         let job = get::<(u32, OwnedObjectPath)>(&mut its, "Job").is_some_and(|(id, _)| id != 0);
         let state: String = get(&mut its, "ActiveState").unwrap_or_default();
-        let moving = job
-            || matches!(
-                &*state,
-                "activating" | "deactivating" | "reloading" | "refreshing"
-            );
-        if !moving || tokio::time::Instant::now() >= end {
-            return Ok((state, get(&mut its, "CanReload").unwrap_or_default()));
+        if !(job || is_moving(&state)) || tokio::time::Instant::now() >= end {
+            return Ok(Unit {
+                state,
+                can_reload: get(&mut its, "CanReload").unwrap_or_default(),
+                run: get(&mut its, "InvocationID").unwrap_or_default(),
+                since: get(&mut its, "StateChangeTimestampMonotonic"),
+            });
         }
         tokio::time::sleep(POLL).await;
     }

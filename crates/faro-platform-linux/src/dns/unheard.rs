@@ -6,25 +6,28 @@
 //! it reads its settings when it starts (or is told to), and nobody says on
 //! the disk that it did. So two things are asked:
 //!
-//! 1. **Has this run read the settings that are there?** ([`has_read`]) It has
-//!    if none of them changed since it started. systemd makes the note of the
-//!    unit's run before it starts the program, so what is older was complete
-//!    then. Or if Faro had it read exactly these ([`Reading`], kept in the
-//!    note), which is how a reload is known. And its own list of the servers
-//!    it asks ([`crate::layout::RESOLVEDS_FILES`]), if this run wrote one, must
-//!    begin with Faro's. In doubt the answer is no: that costs a restart,
-//!    which also brings it back to the bus.
+//! 1. **Has this run read the settings that are there?** ([`has_read`]) Only if
+//!    that is known of this very run and these very settings ([`Reading`]):
+//!    because Faro had it read them, or because it said over the bus, while
+//!    they were there, that it asks Faro. Of any other run it isn't known. The
+//!    times of the files don't tell it: settings can be read and be gone again
+//!    with their folder, or a link among them led elsewhere meanwhile. In doubt
+//!    the answer is no: that costs a restart, which also brings it back to the
+//!    bus. Its own list of the servers it asks
+//!    ([`crate::layout::RESOLVEDS_FILES`]), if this run wrote one, must begin
+//!    with Faro's besides.
 //! 2. **What does it ask?** ([`state`]) Its own servers from the settings. Those
 //!    of each network from the two places it has them from itself:
 //!    systemd-networkd's notes, and its own notes of what NetworkManager,
 //!    `resolvectl` and VPN programs told it, which it keeps for its next start.
 //!    Both are called private by systemd. The fields read here are the same in
 //!    249, 255 and 259; were they gone, a network that takes every name would
-//!    not be seen until systemd-resolved is on the bus again.
+//!    not be seen until systemd-resolved is on the bus again. Delegates count
+//!    unless the program is known not to read such files ([`program`]).
 
 use super::conf::{self, Writer};
 use super::resolved::{Domain, Link, OverTls, Server, State};
-use super::{follow, DnsOs};
+use super::{follow, leads_to, DnsOs, What, MOST_LINKS};
 use crate::layout::{RESOLVEDS_FILES, RESOLVED_DROPIN};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
@@ -46,6 +49,17 @@ const DELEGATES: [&str; 4] = [
     "/run/systemd/dns-delegate.d",
     "/usr/local/lib/systemd/dns-delegate.d",
     "/usr/lib/systemd/dns-delegate.d",
+];
+/// systemd's own note of the unit: a link to the number of this run, made anew
+/// before each start of the program and gone when it has stopped.
+pub(super) const RUNS: &str = "/run/systemd/units/invocation:systemd-resolved.service";
+/// systemd-resolved's program, and what says that it is another one.
+const PROGRAM: [&str; 5] = [
+    "/usr/lib/systemd/systemd-resolved",
+    "/usr/lib/systemd/system/systemd-resolved.service",
+    "/etc/systemd/system/systemd-resolved.service",
+    "/etc/systemd/system/systemd-resolved.service.d",
+    "/run/systemd/system/systemd-resolved.service.d",
 ];
 /// systemd-networkd's notes, one for each link, by its number.
 pub(super) const NETWORKDS_LINKS: &str = "/run/systemd/netif/links";
@@ -75,9 +89,12 @@ pub struct Run {
 /// Which run read which settings.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Reading {
-    pub run: String,
-    /// [`newest`] of them.
-    pub settings: u64,
+    /// The run, and since when systemd has it as it is: told to read its files
+    /// again, by whomever, it goes on as the same run. `None` if that can't be
+    /// told.
+    pub run: Option<String>,
+    /// [`print`] of them.
+    pub settings: String,
 }
 
 /// The files with this ending in `folders`, in the order they are read.
@@ -116,44 +133,101 @@ fn settings<'a>(text: &'a str, section: &str) -> Vec<(&'a str, &'a str)> {
     all
 }
 
-/// When the settings that decide what it asks for any name last changed:
-/// Faro's drop-in, what is read after it, the delegates. A file that is gone
-/// is seen by its folder. Members' files that are read before Faro's don't
-/// count (their folder does).
-pub fn newest(os: &dyn DnsOs) -> io::Result<u64> {
+/// Which files, links and folders these are and when each of them, and what it
+/// leads to, last changed.
+fn print(os: &dyn DnsOs, paths: &[String]) -> io::Result<String> {
+    let mut all = blake3::Hasher::new();
+    for path in paths {
+        let mut at = path.clone();
+        for _ in 0..MOST_LINKS {
+            let changed = os.changed_at(&at)?;
+            all.update(format!("{at}\0{changed:?}\0").as_bytes());
+            match os.entry(&at) {
+                Ok(Some(e)) => match e.what {
+                    What::Link(target) => at = leads_to(&at, &target),
+                    What::File(_) => break,
+                },
+                Ok(None) => break,
+                Err(e) if e.kind() == io::ErrorKind::IsADirectory => break,
+                Err(e) => return Err(e),
+            }
+        }
+    }
+    Ok(all.finalize().to_hex()[..32].to_owned())
+}
+
+/// The program that is systemd-resolved here. Whether it knows delegates is
+/// known only from itself, and holds for its next run if this is the same.
+pub fn program(os: &dyn DnsOs) -> io::Result<String> {
+    print(os, &PROGRAM.map(str::to_owned))
+}
+
+/// The settings that decide what it asks for any name: Faro's drop-in, what is
+/// read after it, the delegates. Members' files that are read before Faro's
+/// don't count (their folder does).
+fn settings_now(os: &dyn DnsOs, delegates: bool) -> io::Result<String> {
     let mut all: Vec<String> = files(os, &FOLDERS, ".conf")?;
     let faros = RESOLVED_DROPIN.rsplit('/').next();
     all.retain(|f| f.rsplit('/').next() >= faros);
-    all.extend(files(os, &DELEGATES, ".dns-delegate")?);
-    all.extend(FOLDERS.iter().chain(&DELEGATES).map(|f| (*f).to_owned()));
-    let mut newest = 0;
-    for path in all {
-        newest = newest.max(os.changed_at(&path)?.unwrap_or(0));
+    all.extend(FOLDERS.map(str::to_owned));
+    if delegates {
+        for path in files(os, &DELEGATES, ".dns-delegate")? {
+            let folders = dropins_of(&path);
+            let folders = folders.each_ref().map(String::as_str);
+            all.extend(files(os, &folders, ".conf")?);
+            all.extend(folders.map(str::to_owned));
+            all.push(path);
+        }
+        all.extend(DELEGATES.map(str::to_owned));
     }
-    Ok(newest)
+    print(os, &all)
+}
+
+/// The folders of the drop-ins of the delegate at `path`.
+fn dropins_of(path: &str) -> [String; 4] {
+    let name = path.rsplit('/').next().unwrap_or_default();
+    DELEGATES.map(|folder| format!("{folder}/{name}.d"))
+}
+
+/// The run that is under way, and the settings that are there. `delegates`: it
+/// may know those.
+pub fn now(os: &dyn DnsOs, delegates: bool) -> io::Result<Reading> {
+    let id = || Ok::<_, io::Error>(os.resolveds_run()?.map(|run| run.id));
+    let mut run = None;
+    // Between two runs there is none for a moment.
+    for _ in 0..3 {
+        let Some(before) = id()? else { continue };
+        // One that can't be told isn't "the same as before".
+        let Ok(since) = os.resolveds_state_since() else {
+            break;
+        };
+        if id()?.as_ref() == Some(&before) {
+            run = Some(match since {
+                Some(since) => format!("{before}/{since}"),
+                None => before,
+            });
+            break;
+        }
+    }
+    Ok(Reading {
+        run,
+        settings: settings_now(os, delegates)?,
+    })
 }
 
 /// Whether the systemd-resolved that runs has read the settings that are there
-/// now, Faro's among them. `noted`: what Faro had it read last.
-pub fn has_read(os: &dyn DnsOs, faros: &[IpAddr], noted: Option<&Reading>) -> io::Result<bool> {
-    let run = match os.resolveds_run()? {
-        Some(run) => run,
+/// now, Faro's among them. `known`: what is known to have been read.
+pub fn has_read(
+    os: &dyn DnsOs,
+    faros: &[IpAddr],
+    now: &Reading,
+    known: &[Option<&Reading>],
+) -> io::Result<bool> {
+    let Some(run) = os.resolveds_run()? else {
         // It has gone since it was looked for: it reads them when it starts.
-        None if !os.services()?.resolved => return Ok(true),
-        // It has just started again. (Else nothing is known of this run.)
-        None => match os.resolveds_run()? {
-            Some(run) => run,
-            None => return Ok(false),
-        },
+        return Ok(!os.services()?.resolved);
     };
-    let settings = newest(os)?;
-    if settings > run.since
-        && noted
-            != Some(&Reading {
-                run: run.id,
-                settings,
-            })
-    {
+    if now.run.is_none() || !known.contains(&Some(now)) {
         return Ok(false);
     }
     let list = RESOLVEDS_FILES[1];
@@ -167,8 +241,9 @@ pub fn has_read(os: &dyn DnsOs, faros: &[IpAddr], noted: Option<&Reading>) -> io
     Ok(faros.iter().all(|ip| first.contains(ip)))
 }
 
-/// What it asks, if it has read its settings.
-pub fn state(os: &dyn DnsOs) -> io::Result<State> {
+/// What its settings say, without the links: its own servers, and the
+/// delegates.
+pub fn own(os: &dyn DnsOs, delegates: bool) -> io::Result<State> {
     let mut state = State::default();
     let mut all = vec![MAIN.to_owned()];
     all.extend(files(os, &FOLDERS, ".conf")?);
@@ -187,10 +262,18 @@ pub fn state(os: &dyn DnsOs) -> io::Result<State> {
             }
         }
     }
-    state.links = links(os, state.over_tls)?;
-    for path in files(os, &DELEGATES, ".dns-delegate")? {
-        state.links.push(delegate(os, &path, state.over_tls)?);
+    if delegates {
+        for path in files(os, &DELEGATES, ".dns-delegate")? {
+            state.links.push(delegate(os, &path, state.over_tls)?);
+        }
     }
+    Ok(state)
+}
+
+/// What it asks, if it has read its settings.
+pub fn state(os: &dyn DnsOs, delegates: bool) -> io::Result<State> {
+    let mut state = own(os, delegates)?;
+    state.links.splice(0..0, links(os, state.over_tls)?);
     if state.links.iter().any(Link::takes_all) {
         let vpns = os.vpns(&state.links);
         for l in &mut state.links {
@@ -270,7 +353,13 @@ fn delegate(os: &dyn DnsOs, path: &str, over_tls: OverTls) -> io::Result<Link> {
         delegate: true,
         ..Link::default()
     };
-    for (key, value) in settings(&read(os, path)?, "Delegate") {
+    let mut text = read(os, path)?;
+    let folders = dropins_of(path);
+    for more in files(os, &folders.each_ref().map(String::as_str), ".conf")? {
+        text += "\n";
+        text += &read(os, &more)?;
+    }
+    for (key, value) in settings(&text, "Delegate") {
         match (key, value) {
             ("DNS", "") => its.servers.clear(),
             ("DNS", v) => its.servers.extend(servers(v)),

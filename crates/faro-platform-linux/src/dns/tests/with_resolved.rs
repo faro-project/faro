@@ -209,15 +209,17 @@ fn a_network_that_takes_every_name_is_put_right_and_changed_back() {
     }
 
     // A file of the member's does so: it stays, and that is said.
-    w.os.get().resolved.links.push(Link {
-        delegate: true,
-        default_route: false,
-        ..network(0, "8.8.8.8", "~.")
-    });
+    let theirs = "/etc/systemd/dns-delegate.d/mine.dns-delegate";
+    w.put(theirs, file("[Delegate]\nDNS=8.8.8.8\nDomains=~.\n"));
+    w.os.get().resolved_starts();
     w.point();
-    assert_eq!(w.servers(), marker());
+    let reads = w.reads();
+    w.point();
+    assert_eq!((w.servers(), w.reads()), (marker(), reads));
     assert_eq!(w.os.get().resolved.links[1].domains, words("~."));
-    w.os.get().resolved.links.pop();
+    w.os.get().files.remove(theirs);
+    w.point();
+    assert_eq!((w.servers(), w.reads()), (Some(lo()), reads + 1));
     w.restore();
 
     // It can't be changed: that is seen, and said.
@@ -398,7 +400,9 @@ fn while_it_is_not_on_the_bus_its_own_socket_is_no_strangers() {
     let look = w.dns.look().unwrap();
     assert!(!look.address_taken);
     assert_eq!(look.in_place, InPlace::Whole);
-    assert!(look.to_string().contains("has read its settings: yes"));
+    assert!(look
+        .to_string()
+        .contains("known to have read Faro's settings: yes"));
     assert_eq!(w.automatic(), ips("192.168.1.1"), "as it was last");
     // Nor to a process that never heard it, nor while it is only starting.
     let w = w.another_process();
@@ -539,10 +543,22 @@ fn every_cell_of_the_table() {
         TakeAll,
         TakeAllOverTls,
     }
+    /// What is known of the run that is under way.
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Run {
+        /// Faro had it read the drop-in.
+        Told,
+        /// Somebody restarted it, and it said that it asks Faro.
+        Heard,
+        /// Somebody restarted it while it couldn't be asked. (It has read it.)
+        Unknown,
+        /// It began without the drop-in.
+        Without,
+    }
     let mut cells = 0;
     for bus in [Bus::Heard, Bus::Lost, Bus::None] {
         for dropin in [File::Whole, File::Changed, File::Gone] {
-            for read in [true, false] {
+            for run in [Run::Told, Run::Heard, Run::Unknown, Run::Without] {
                 for links in [
                     Links::Quiet,
                     Links::Vpn,
@@ -555,17 +571,23 @@ fn every_cell_of_the_table() {
                         let (telling, networkds, reloads) =
                             (how % 3, how / 3 % 2 == 1, how / 6 == 1);
                         cells += 1;
-                        let cell = format!("{bus:?} {dropin:?} read:{read} {links:?} {how}");
+                        let cell = format!("{bus:?} {dropin:?} {run:?} {links:?} {how}");
                         let w = World::resolved();
                         w.os.get().networkds = networkds;
                         w.os.get().reloads = reloads;
                         w.point();
                         let whole = w.at(RESOLVED_DROPIN).unwrap();
-                        if !read {
-                            // The run that is under way began without it.
-                            w.os.get().files.remove(RESOLVED_DROPIN);
-                            w.os.get().resolved_starts();
+                        w.unheard(run == Run::Unknown);
+                        match run {
+                            Run::Told => {}
+                            Run::Heard | Run::Unknown => w.os.get().resolved_starts(),
+                            Run::Without => {
+                                w.os.get().files.remove(RESOLVED_DROPIN);
+                                w.os.get().resolved_starts();
+                            }
                         }
+                        w.snapshot();
+                        let read = run != Run::Without;
                         match dropin {
                             File::Whole if read => {}
                             File::Whole => w.put(RESOLVED_DROPIN, whole),
@@ -592,15 +614,20 @@ fn every_cell_of_the_table() {
 
                         let is_vpn = links == Links::Vpn;
                         let fine = matches!(links, Links::Quiet | Links::Vpn);
-                        let pointed = dropin == File::Whole && read && fine;
+                        let known = match run {
+                            Run::Told | Run::Heard => true,
+                            Run::Unknown => bus == Bus::Heard,
+                            Run::Without => false,
+                        };
+                        let pointed = dropin == File::Whole && known && fine;
                         let s = w.snapshot();
                         let says = |s: &DnsSnapshot| s.targets[0].servers.clone();
                         let want = if pointed { Some(lo()) } else { marker() };
                         assert_eq!(says(&s), want, "{cell}");
                         assert!(!pointed || w.filters(), "{cell}");
                         // (Unheard, a file that changed since says nothing.)
-                        let known = read && (bus == Bus::Heard || dropin == File::Whole);
-                        assert_eq!(s.other_vpn, is_vpn && known, "{cell}");
+                        let sees = known && (bus == Bus::Heard || dropin == File::Whole);
+                        assert_eq!(s.other_vpn, is_vpn && sees, "{cell}");
                         assert!(!s.encrypted_dns, "{cell}: put right first");
                         // Another process says the same.
                         let other = LinuxSystemDns::over(w.os.clone(), STATE);
@@ -609,7 +636,7 @@ fn every_cell_of_the_table() {
                         // What is done. A link alone is changed over the bus.
                         let reads = w.reads();
                         let mut to_tell =
-                            !(pointed || dropin == File::Whole && read && bus == Bus::Heard);
+                            !(pointed || dropin == File::Whole && known && bus == Bus::Heard);
                         w.os.get().told = match telling {
                             0 => None,
                             1 => Some(Err(io::ErrorKind::TimedOut)),
@@ -669,7 +696,7 @@ fn every_cell_of_the_table() {
             }
         }
     }
-    assert_eq!(cells, 864);
+    assert_eq!(cells, 1728);
 }
 
 /// It doesn't run: nobody is asked, and it reads the drop-in when it starts.
@@ -687,11 +714,16 @@ fn the_table_while_it_does_not_run() {
         assert_eq!((w.servers(), w.reads()), (Some(lo()), 1), "not started");
         let mut c = w.os.get();
         c.services.resolved = true;
-        c.off_the_bus = true;
         c.resolved_starts();
         drop(c);
         assert!(w.filters());
         assert_eq!(w.servers(), Some(lo()));
+        // It starts and isn't on the bus: it isn't known what it read.
+        w.unheard(true);
+        w.os.get().resolved_starts();
+        assert_eq!(w.servers(), marker());
+        w.point();
+        assert_eq!((w.servers(), w.reads()), (Some(lo()), 2));
     }
 }
 
@@ -739,40 +771,31 @@ fn whether_it_has_read_the_file_is_never_guessed() {
     }
     assert_eq!(w.reads(), reads + 1, "it can't be put right");
 
-    // The clock was put back since it began: its list still says the truth.
+    // Told by Faro, and its list says otherwise.
     let w = deaf();
-    w.os.get().files.remove(RESOLVED_DROPIN);
-    w.os.get().resolved_starts();
-    w.put(RESOLVED_DROPIN, whole.clone());
-    let mut c = w.os.get();
-    c.notice();
-    let now = c.clock;
-    for t in c.changed_at.values_mut() {
-        *t = 1;
-    }
-    (c.since, c.list_at) = (now, now + 1);
-    drop(c);
-    assert!(!w.filters());
+    w.put(UPLINKS, file("nameserver 8.8.8.8\n"));
+    w.os.get().notice();
     assert_eq!(w.servers(), marker());
-    w.point();
-    assert!(w.filters());
-    assert_eq!(w.servers(), Some(lo()));
 
-    // A clock that was behind when it began: what Faro told it counts.
+    // Another run than the one that is known; and what is known is written
+    // down.
     let w = deaf();
-    let mut c = w.os.get();
-    c.since = 1;
-    c.runs += 1;
-    drop(c);
-    assert_eq!(w.servers(), marker(), "another run than was told");
+    w.os.get().runs += 1;
+    assert_eq!(w.servers(), marker());
     w.os.get().runs -= 1;
-    assert_eq!(w.servers(), Some(lo()));
     let w = w.another_process();
-    assert_eq!(w.servers(), Some(lo()), "it is written down");
+    assert_eq!(w.servers(), Some(lo()));
+    // The same run, told by somebody to read its files again.
+    w.os.get().state_since += 1;
+    assert_eq!(w.servers(), marker());
+    w.os.get().state_since -= 1;
+    // Nobody can say whether it was.
+    w.os.get().state_fails = true;
+    assert_eq!(w.servers(), marker());
+    w.os.get().state_fails = false;
 
     // Looked for between two runs; and a run of which nothing is to be seen.
-    let w = deaf();
-    for (n, want) in [(1, Some(lo())), (2, marker())] {
+    for (n, want) in [(1, Some(lo())), (2, Some(lo())), (9, marker())] {
         w.os.get().between_runs = n;
         assert_eq!(w.servers(), want, "{n}");
         w.os.get().between_runs = 0;
@@ -793,6 +816,171 @@ fn whether_it_has_read_the_file_is_never_guessed() {
         assert_eq!(w.reads(), reads, "{n}");
         assert_eq!(w.servers(), marker());
     }
+}
+
+const ZZZ: &str = "/run/systemd/resolved.conf.d/zzz.conf";
+const DELEGATE: &str = "/etc/systemd/dns-delegate.d/mine.dns-delegate";
+
+/// Settings that systemd-resolved read and that are gone again, with their
+/// folder or behind a link, leave nothing among the files. That another run
+/// is under way, or that it was told to read them, is what is left.
+#[test]
+fn settings_that_came_and_went_leave_no_trace() {
+    let mine = format!("{FOLDER}/zzz-mine.conf");
+    let not_all = "[Resolve]\nDomains=\n";
+    let all = "[Delegate]\nDNS=8.8.8.8\nDomains=~.\n";
+    let some = "[Delegate]\nDNS=8.8.8.8\nDomains=~corp.example\n";
+    let more = format!("{DELEGATE}.d/more.conf");
+    for bus in ["heard", "lost", "none"] {
+        for (n, files) in [
+            vec![(ZZZ, not_all)],
+            vec![(DELEGATE, all)],
+            vec![(DELEGATE, some), (&*more, "[Delegate]\nDomains=~.\n")],
+            vec![("/home/mine", not_all)],
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            for (restarted, seen) in [(true, false), (true, true), (false, false), (false, true)] {
+                let cell = format!("{bus} {n} restarted: {restarted}, seen: {seen}");
+                let w = World::resolved();
+                w.put("/home/mine", file("[Resolve]\n"));
+                w.put(&mine, link("/home/mine"));
+                w.point();
+                assert_eq!(w.servers(), Some(lo()), "{cell}");
+                w.unheard(bus != "heard");
+                w.os.get().no_bus = bus == "none";
+                let before = w.os.get().files.clone();
+                for (path, text) in &files {
+                    w.put(path, file(text));
+                }
+                if restarted {
+                    w.os.get().resolved_starts();
+                } else {
+                    w.os.get().reads_its_files();
+                }
+                assert!(!w.filters() || n > 0 && n < 3, "{cell}");
+                let mut told = 0;
+                if seen {
+                    assert_eq!(w.servers(), marker(), "{cell}");
+                    w.point();
+                    w.unheard(bus != "heard");
+                    assert_eq!(w.servers(), marker(), "{cell}: read again");
+                    told = 1;
+                }
+                w.os.get().files = before;
+                for _ in 0..2 {
+                    assert_eq!(w.servers(), marker(), "{cell}");
+                }
+                w.point();
+                w.point();
+                assert_eq!((w.servers(), w.reads()), (Some(lo()), 2 + told), "{cell}");
+                assert!(w.os.get().resolved.own_is_faros(&lo()), "{cell}");
+                w.restore();
+            }
+        }
+    }
+}
+
+/// Only another run, or one that systemd saw read its files, has read them.
+#[test]
+fn a_restart_that_was_none_is_no_restart() {
+    for bus in ["heard", "lost", "none"] {
+        let w = World::resolved();
+        w.point();
+        w.unheard(bus != "heard");
+        w.os.get().no_bus = bus == "none";
+        w.put(ZZZ, file("[Resolve]\nDomains=\n"));
+        w.os.get().resolved_starts();
+        w.os.get().files.remove(ZZZ);
+        w.os.get().lies = true;
+        for (n, reads) in [(0, 2), (1, 2), (TELL_AGAIN_MS, 3)] {
+            w.os.get().now += n;
+            let e = w.dns.set(&setting(Some(lo()))).unwrap_err();
+            assert!(e.to_string().contains("wasn't restarted"), "{e}");
+            assert_eq!((w.servers(), w.reads()), (marker(), reads), "{bus}");
+        }
+        w.os.get().lies = false;
+        w.os.get().now += 2 * TELL_AGAIN_MS;
+        w.point();
+        assert_eq!(w.servers(), Some(lo()), "{bus}");
+        assert!(w.filters());
+        // Its settings change again while it starts: which it read isn't
+        // known.
+        w.unheard(bus != "heard");
+        w.put(ZZZ, file("[Resolve]\nDomains=\n"));
+        w.os.get().resolved_starts();
+        w.os.get().meanwhile = Some(|c| drop(c.files.remove(ZZZ)));
+        assert!(w.dns.set(&setting(Some(lo()))).is_err());
+        assert_eq!(w.servers(), marker());
+        w.os.get().meanwhile = None;
+        w.os.get().now += TELL_AGAIN_MS;
+        w.point();
+        assert_eq!(w.servers(), Some(lo()), "{bus}");
+        assert!(w.filters());
+    }
+}
+
+/// One that has just started is waited for, once, and not restarted for it.
+#[test]
+fn one_that_just_started_is_waited_for() {
+    let w = World::resolved();
+    w.point();
+    w.unheard(true);
+    w.os.get().comes = true;
+    assert_eq!((w.servers(), w.os.get().waits), (Some(lo()), 0), "known");
+    w.os.get().resolved_starts();
+    assert_eq!((w.servers(), w.os.get().waits), (Some(lo()), 1));
+    assert_eq!(w.reads(), 1);
+    // What it said is written down.
+    w.unheard(true);
+    let w = w.another_process();
+    assert_eq!((w.servers(), w.os.get().waits), (Some(lo()), 1));
+    // It doesn't come.
+    w.os.get().comes = false;
+    w.os.get().resolved_starts();
+    for _ in 0..3 {
+        assert_eq!((w.servers(), w.os.get().waits), (marker(), 2), "once");
+    }
+    w.point();
+    assert_eq!((w.servers(), w.reads()), (Some(lo()), 2));
+    // Where nothing is Faro's there is nothing to wait for.
+    w.restore();
+    w.unheard(true);
+    assert_eq!((w.servers(), w.os.get().waits), (None, 2));
+}
+
+/// A systemd-resolved before 258 doesn't read the delegates' files, which it
+/// says itself. That holds for its next runs, until the program is another.
+#[test]
+fn delegates_count_for_one_that_knows_them() {
+    const PROGRAM: &str = "/usr/lib/systemd/systemd-resolved";
+    let w = World::resolved();
+    w.os.get().no_delegates = true;
+    w.os.get().reads_its_files();
+    w.put(PROGRAM, file("249"));
+    w.point();
+    w.unheard(true);
+    w.os.get().no_bus = true;
+    w.put(DELEGATE, file("[Delegate]\nDNS=8.8.8.8\nDomains=~.\n"));
+    assert_eq!(w.servers(), Some(lo()));
+    assert_eq!(w.automatic(), ips("192.168.1.1"));
+    w.os.get().resolved_starts();
+    let w = w.another_process();
+    w.point();
+    assert_eq!((w.servers(), w.reads()), (Some(lo()), 2));
+    assert!(w.filters());
+    // An update: it may know them, and does.
+    w.put(PROGRAM, file("258"));
+    w.os.get().no_delegates = false;
+    assert_eq!(w.servers(), marker());
+    w.point();
+    assert_eq!(w.servers(), marker());
+    assert!(!w.filters());
+    w.os.get().files.remove(DELEGATE);
+    w.point();
+    assert_eq!(w.servers(), Some(lo()));
+    assert!(w.filters());
 }
 
 /// On the bus, but it doesn't answer: judged by its files, not an error at

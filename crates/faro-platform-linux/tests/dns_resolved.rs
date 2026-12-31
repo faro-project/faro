@@ -88,6 +88,37 @@ impl World {
         let path = "etc/systemd/resolved.conf.d/zz-faro.conf";
         std::fs::read_to_string(self.dir.path().join(path)).ok()
     }
+
+    /// `systemctl`, and systemd's own socket: it says the same as over the bus.
+    fn systemctl(&self) {
+        let at = |p: &str| self.dir.path().join(p);
+        let script = r#"#!/bin/sh
+cd "${0%/usr/bin/systemctl}"
+case "$*" in
+*show*)
+    echo ActiveState=active
+    echo InvocationID=$(readlink run/systemd/units/invocation:systemd-resolved.service)
+    echo StateChangeTimestampMonotonic=$(cat since) ;;
+*restart*)
+    echo "$*" >> calls
+    [ -e refuses ] && { echo "Operation refused" >&2; exit 4; }
+    echo $$ > since
+    ln -sfn $$ run/systemd/units/invocation:systemd-resolved.service ;;
+esac
+"#;
+        std::fs::create_dir_all(at("usr/bin")).unwrap();
+        std::fs::write(at("run/systemd/private"), "").unwrap();
+        std::fs::write(at("since"), self.resolved.state().since.to_string()).unwrap();
+        // Written by another process, or one that another test starts meanwhile
+        // would hold it open.
+        let wrote = std::process::Command::new("/bin/sh")
+            .args(["-c", "printf %s \"$1\" > \"$2\" && chmod 755 \"$2\"", "-"])
+            .arg(script)
+            .arg(at("usr/bin/systemctl"))
+            .status()
+            .unwrap();
+        assert!(wrote.success());
+    }
 }
 
 const LO: &str = "127.0.0.1 ::1";
@@ -245,7 +276,9 @@ async fn looking_starts_nothing() {
     symlink("4567", &note).unwrap();
     let look = w.dns.look().unwrap();
     assert!(look.services.resolved);
-    assert_eq!(look.in_place, InPlace::Whole);
+    assert_eq!(look.in_place, InPlace::NotWhole, "what did it read?");
+    w.resolved.begin().await;
+    assert_eq!(w.dns.look().unwrap().in_place, InPlace::Whole);
     let e = socket.accept().unwrap_err();
     assert_eq!(e.kind(), std::io::ErrorKind::WouldBlock, "nobody connected");
     // Where there is no systemd nothing is started by it.
@@ -319,6 +352,7 @@ async fn it_runs_and_is_not_on_the_bus() {
     w.set(Some(LO)).await.unwrap();
     w.resolved.loses_the_bus().await;
     w.resolved.calls();
+    w.systemctl();
     for bus in [true, false] {
         if !bus {
             w.bus.stop();
@@ -363,6 +397,9 @@ async fn without_a_bus_it_is_told_by_systemd_itself() {
     w.resolved.loses_the_bus().await;
     w.bus.stop();
     w.resolved.calls();
+    // Nobody can say that it wasn't told to read its files again.
+    assert_eq!(w.servers(), Some(vec![NOT_WHOLE_MARKER]));
+    w.systemctl();
     assert_eq!(w.servers(), Some(ips(LO)));
 
     // Its note of a link that takes every name: this computer's loopback
@@ -379,6 +416,7 @@ async fn without_a_bus_it_is_told_by_systemd_itself() {
 
     // Its drop-in goes: it must be told, and first nobody can.
     std::fs::remove_file(at("etc/systemd/resolved.conf.d/zz-faro.conf")).unwrap();
+    std::fs::remove_file(at("run/systemd/private")).unwrap();
     for _ in 0..2 {
         assert_eq!(w.servers(), Some(vec![NOT_WHOLE_MARKER]));
         let e = w.set(Some(LO)).await.unwrap_err();
@@ -390,26 +428,8 @@ async fn without_a_bus_it_is_told_by_systemd_itself() {
         Some(vec![NOT_WHOLE_MARKER]),
         "it hasn't read it"
     );
-    // Now `systemctl` is there. (Written by another process, or one that
-    // another test starts meanwhile would hold it open.)
-    let script = r#"#!/bin/sh
-cd "${0%/usr/bin/systemctl}"
-case "$*" in
-*show*) echo ActiveState=active ;;
-*restart*)
-    echo "$*" >> calls
-    ln -sfn $$ run/systemd/units/invocation:systemd-resolved.service ;;
-esac
-"#;
-    std::fs::create_dir_all(at("usr/bin")).unwrap();
+    // Now it can be reached.
     std::fs::write(at("run/systemd/private"), "").unwrap();
-    let wrote = std::process::Command::new("/bin/sh")
-        .args(["-c", "printf %s \"$1\" > \"$2\" && chmod 755 \"$2\"", "-"])
-        .arg(script)
-        .arg(at("usr/bin/systemctl"))
-        .status()
-        .unwrap();
-    assert!(wrote.success());
     let restarts = || {
         let calls = std::fs::read_to_string(at("calls")).unwrap_or_default();
         calls.lines().count()
@@ -418,11 +438,25 @@ esac
     assert_eq!((w.servers(), restarts()), (Some(ips(LO)), 1));
     w.set(Some(LO)).await.unwrap();
     assert_eq!(restarts(), 1);
-    // Back, and the first pointing, the same way.
-    w.set(None).await.unwrap();
-    assert_eq!((w.servers(), restarts()), (None, 2));
+    // Another run, of which nobody knows what it read, and systemd refuses to
+    // restart it.
+    let run = at("run/systemd/units/invocation:systemd-resolved.service");
+    std::fs::remove_file(&run).unwrap();
+    symlink("another", &run).unwrap();
+    std::fs::write(at("refuses"), "").unwrap();
+    assert_eq!(w.servers(), Some(vec![NOT_WHOLE_MARKER]));
+    let e = w.set(Some(LO)).await.unwrap_err();
+    assert!(e.contains("Operation refused"), "{e}");
+    assert_eq!(w.servers(), Some(vec![NOT_WHOLE_MARKER]));
+    std::fs::remove_file(at("refuses")).unwrap();
+    w.dns.os().ahead().store(30_000, Ordering::Relaxed);
     w.set(Some(LO)).await.unwrap();
     assert_eq!((w.servers(), restarts()), (Some(ips(LO)), 3));
+    // Back, and the first pointing, the same way.
+    w.set(None).await.unwrap();
+    assert_eq!((w.servers(), restarts()), (None, 4));
+    w.set(Some(LO)).await.unwrap();
+    assert_eq!((w.servers(), restarts()), (Some(ips(LO)), 5));
     assert_eq!(w.resolved.calls(), Vec::<String>::new());
 }
 

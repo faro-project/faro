@@ -5,7 +5,7 @@ use super::listeners::{self, TABLES};
 use super::plan::Services;
 use super::resolved::{Domain, Link, State, Told};
 use super::resolved_bus::{self, BusWatch};
-use super::unheard::Run;
+use super::unheard::{Run, RUNS};
 use super::watch::FileWatch;
 use super::{bus, nscd, DnsOs, Entry, LinuxSystemDns, What, WhatToWatch};
 use faro_platform::dns::{DnsChanged, DnsWatch};
@@ -27,10 +27,6 @@ use std::time::Instant;
 /// No file read here is longer. (A hosts file may be a long block list of its
 /// owner's.)
 const MOST_BYTES: u64 = 32 * 1024 * 1024;
-
-/// systemd's own note of the unit: a link to the number of this run, made anew
-/// before each start of the program and gone when it has stopped.
-const RESOLVED_RUNS: &str = "/run/systemd/units/invocation:systemd-resolved.service";
 
 /// It runs as the user that this belongs to.
 const RESOLVEDS_FOLDER: &str = "/run/systemd/resolve";
@@ -340,7 +336,7 @@ impl DnsOs for RealOs {
         services.resolved |= if self.at(SYSTEMD_RUNS).is_dir() {
             // Not by connecting to it: systemd 258 and later would start it
             // for that. This link is there while the unit runs.
-            std::fs::symlink_metadata(self.at(RESOLVED_RUNS)).is_ok()
+            std::fs::symlink_metadata(self.at(RUNS)).is_ok()
         } else {
             UnixStream::connect(self.at(RESOLVEDS_SOCKET)).is_ok()
         };
@@ -376,11 +372,7 @@ impl DnsOs for RealOs {
     fn resolveds_run(&self) -> io::Result<Option<Run>> {
         // Without systemd: when it made its socket.
         let by_systemd = self.at(SYSTEMD_RUNS).is_dir();
-        let note = if by_systemd {
-            RESOLVED_RUNS
-        } else {
-            RESOLVEDS_SOCKET
-        };
+        let note = if by_systemd { RUNS } else { RESOLVEDS_SOCKET };
         let Some(since) = self.changed_at(note)? else {
             return Ok(None);
         };
@@ -390,6 +382,17 @@ impl DnsOs for RealOs {
             Err(_) => since.to_string(),
         };
         Ok(Some(Run { id, since }))
+    }
+
+    fn resolveds_state_since(&self) -> io::Result<Option<u64>> {
+        if !self.at(SYSTEMD_RUNS).is_dir() {
+            return Ok(None);
+        }
+        resolved_bus::state_since(self.maybe_bus(), &self.root)
+    }
+
+    fn resolved_comes(&self) -> io::Result<bool> {
+        self.bus().map_or(Ok(false), resolved_bus::comes)
     }
 
     fn link_name(&self, index: u32) -> Option<String> {

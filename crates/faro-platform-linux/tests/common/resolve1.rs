@@ -51,6 +51,9 @@ pub struct State {
     pub stopping: bool,
     /// Every call to systemd, and what was called of the others.
     pub calls: Vec<String>,
+    /// The number of its run, and since when it is as it is.
+    pub run: u8,
+    pub since: u64,
     folder: PathBuf,
     active: &'static str,
     job: bool,
@@ -61,6 +64,7 @@ pub struct State {
 
 impl State {
     fn read(&mut self) {
+        self.since += 1;
         self.servers.clear();
         self.domains.clear();
         self.over_tls = "no".into();
@@ -119,6 +123,8 @@ impl State {
         HashMap::from([
             ("ActiveState", owned(self.active)),
             ("CanReload", owned(self.reload)),
+            ("InvocationID", owned(vec![self.run])),
+            ("StateChangeTimestampMonotonic", owned(self.since)),
             ("Job", owned((u32::from(self.job), path))),
         ])
     }
@@ -231,6 +237,7 @@ impl Me {
         tokio::time::sleep(Duration::from_millis(150)).await;
         let dead = {
             let mut s = self.state.lock().unwrap();
+            s.run += 1;
             let dead = s.failing > 0;
             s.failing = s.failing.saturating_sub(1);
             dead

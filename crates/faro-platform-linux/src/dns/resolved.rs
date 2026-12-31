@@ -155,6 +155,8 @@ pub struct State {
     pub links: Vec<Link>,
     /// The user it runs as.
     pub user: Option<u32>,
+    /// It said that it doesn't know delegates (before systemd 258).
+    pub no_delegates: bool,
 }
 
 /// What came of telling resolved to read its files again.
@@ -192,6 +194,12 @@ impl State {
             // Faro's resolver doesn't speak it. (Opportunistic is only a
             // detour.)
             && self.over_tls != OverTls::Yes
+    }
+
+    /// The same, and no file gives every name to another server besides.
+    pub fn own_is_faros(&self, faros: &[IpAddr]) -> bool {
+        let mut delegates = self.links.iter().filter(|l| l.delegate);
+        self.is_faros(faros) && !delegates.any(Link::takes_all)
     }
 
     fn only_faros_servers(&self, faros: &[IpAddr]) -> bool {
@@ -247,9 +255,12 @@ pub struct Note {
     pub made_folder: bool,
     /// The links whose `~.` Faro took away, since this start of the computer.
     pub links: Vec<Changed>,
-    /// Which run of resolved Faro had read the drop-in last. Not known while
-    /// it must still be told.
+    /// Which run of resolved is known to have read the drop-in, and what else
+    /// there was then. Nothing while it must still be told.
     pub read: Option<Reading>,
+    /// The program that said that it doesn't know delegates
+    /// ([`super::unheard::program`]).
+    pub no_delegates: Option<String>,
 }
 
 /// A link that Faro changed.
@@ -288,6 +299,7 @@ impl Note {
             made_folder: false,
             links: Vec::new(),
             read: None,
+            no_delegates: None,
         }
     }
 
@@ -311,8 +323,15 @@ impl Note {
                 domains.join(" ")
             );
         }
-        if let Some(r) = &self.read {
-            text += &format!("read={} {}\n", r.settings, r.run);
+        if let Some(Reading {
+            run: Some(run),
+            settings,
+        }) = &self.read
+        {
+            text += &format!("read={settings} {run}\n");
+        }
+        if let Some(program) = &self.no_delegates {
+            text += &format!("no-delegates={program}\n");
         }
         text
     }
@@ -343,10 +362,11 @@ impl Note {
             read: value("read").and_then(|v| {
                 let (settings, run) = v.split_once(' ')?;
                 Some(Reading {
-                    run: run.to_owned(),
-                    settings: settings.parse().ok()?,
+                    run: Some(run.to_owned()),
+                    settings: settings.to_owned(),
                 })
             }),
+            no_delegates: value("no-delegates").map(str::to_owned),
         })
     }
 
@@ -522,6 +542,7 @@ mod tests {
             fallback: servers("9.9.9.9 1.1.1.1"),
             links: links.to_vec(),
             user: None,
+            no_delegates: false,
         }
     }
 
@@ -898,9 +919,10 @@ mod tests {
             before: domains("home.example ~. ~lab"),
         });
         n.read = Some(Reading {
-            run: "0123abcd".into(),
-            settings: 1_798_743_582_647_399_616,
+            run: Some("0123abcd/17".into()),
+            settings: "89ef".into(),
         });
+        n.no_delegates = Some("4567".into());
         assert!(Note::read(&n.text()).unwrap() == n);
         let text = n.dropin();
         assert!(conf::is_faros(&text));

@@ -30,43 +30,76 @@ const PROGRAMS: [&str; 3] = [
 
 /// Restart systemd-resolved if it runs, and wait until it has read its files.
 /// As over the bus (`resolved_bus::read_again`): one that systemd gave up is
-/// started once more, one that was stopped stays so. `root`: `/`, or a test's
+/// started once more, one that was stopped stays so, and one that goes on as
+/// it was, because systemd refuses to restart it, is an error. `root`: `/`, or a test's
 /// folder.
 pub fn restart(root: &Path) -> io::Result<Told> {
-    let program = PROGRAMS.iter().map(|p| root.join(p)).find(|p| p.exists());
-    let Some(systemctl) = program.map(Systemctl) else {
+    let Some(systemctl) = reachable(root) else {
         return Ok(Told::NoWay);
     };
-    if !root.join(SYSTEMDS_SOCKET).exists() {
-        return Ok(Told::NoWay);
-    }
     // (It says so, and ends as if it had failed, for all but `running`.)
     if systemctl.say(&["is-system-running"], ANSWER_LIMIT)?.words == "stopping" {
         return Ok(Told::ShuttingDown);
     }
-    match systemctl.settled()?.as_str() {
-        "active" => {
-            // Not `restart`: it may be stopped just now. How it went is asked
-            // below.
-            systemctl.say(&["try-restart", UNIT], START_LIMIT)?;
-        }
+    let before = systemctl.settled()?;
+    let mut refused = String::new();
+    match before.state.as_str() {
+        // Not `restart`: it may be stopped just now.
+        "active" => refused = systemctl.say(&["try-restart", UNIT], START_LIMIT)?.errors,
         "failed" => {}
         _ => return Ok(Told::NotRunning),
     }
-    let mut state = systemctl.settled()?;
-    if state == "failed" {
+    let mut unit = systemctl.settled()?;
+    if unit.state == "failed" {
         tracing::warn!("dns: systemd-resolved didn't come back; starting it once more");
         systemctl.say(&["reset-failed", UNIT], ANSWER_LIMIT)?;
         systemctl.say(&["start", UNIT], START_LIMIT)?;
-        state = systemctl.settled()?;
+        unit = systemctl.settled()?;
     }
-    match state.as_str() {
+    match unit.state.as_str() {
+        // The one that ran before goes on with what it read.
+        "active" if unit.run == before.run => Err(io::Error::other(format!(
+            "systemd-resolved wasn't restarted: {refused}"
+        ))),
         "active" => Ok(Told::Yes),
         "inactive" => Ok(Told::NotRunning),
-        _ => Err(io::Error::other(format!(
+        state => Err(io::Error::other(format!(
             "systemd-resolved doesn't start (it is {state})"
         ))),
     }
+}
+
+/// Since when systemd-resolved is in the state it is in now, once nothing is
+/// being done to it, by systemd's clock that never goes back. `None` where
+/// systemd can't be reached.
+pub fn state_since(root: &Path) -> io::Result<Option<u64>> {
+    let Some(systemctl) = reachable(root) else {
+        return Ok(None);
+    };
+    Ok(systemctl.settled()?.since)
+}
+
+fn reachable(root: &Path) -> Option<Systemctl> {
+    let program = PROGRAMS.iter().map(|p| root.join(p)).find(|p| p.exists())?;
+    let there = root.join(SYSTEMDS_SOCKET).exists();
+    there.then_some(Systemctl(program))
+}
+
+/// What systemd says of the unit.
+#[derive(Default)]
+struct Unit {
+    state: String,
+    /// The number of its run, another one at each start.
+    run: String,
+    since: Option<u64>,
+}
+
+/// Something is being done to a unit in this state.
+pub fn is_moving(state: &str) -> bool {
+    matches!(
+        state,
+        "activating" | "deactivating" | "reloading" | "refreshing"
+    )
 }
 
 struct Systemctl(PathBuf);
@@ -77,24 +110,30 @@ struct Said {
 }
 
 impl Systemctl {
-    /// The unit's state once nothing is being done to it, or as it is after
+    /// The unit once nothing is being done to it, or as it is after
     /// [`START_LIMIT`].
-    fn settled(&self) -> io::Result<String> {
+    fn settled(&self) -> io::Result<Unit> {
+        const WHAT: &str = "--property=ActiveState,InvocationID,StateChangeTimestampMonotonic";
         let end = Instant::now() + START_LIMIT;
         loop {
-            let said = self.say(&["show", "--property=ActiveState", UNIT], ANSWER_LIMIT)?;
-            let Some(state) = said.words.strip_prefix("ActiveState=") else {
+            let said = self.say(&["show", WHAT, UNIT], ANSWER_LIMIT)?;
+            let mut unit = Unit::default();
+            for (key, value) in said.words.lines().filter_map(|l| l.split_once('=')) {
+                match key {
+                    "ActiveState" => unit.state = value.to_owned(),
+                    "InvocationID" => unit.run = value.to_owned(),
+                    "StateChangeTimestampMonotonic" => unit.since = value.parse().ok(),
+                    _ => {}
+                }
+            }
+            if unit.state.is_empty() {
                 return Err(io::Error::other(format!(
                     "systemctl doesn't say how systemd-resolved is: {}",
                     said.errors
                 )));
-            };
-            let moving = matches!(
-                state,
-                "activating" | "deactivating" | "reloading" | "refreshing"
-            );
-            if !moving || Instant::now() >= end {
-                return Ok(state.to_owned());
+            }
+            if !is_moving(&unit.state) || Instant::now() >= end {
+                return Ok(unit);
             }
             std::thread::sleep(POLL);
         }
@@ -176,21 +215,34 @@ mod tests {
 
     #[test]
     fn it_is_restarted_by_the_word_of_systemctl() {
-        const FINE: &str = "*show*) echo ActiveState=$(cat state 2>/dev/null || echo active) ;;\n";
+        const FINE: &str = "*show*) echo ActiveState=$(cat state 2>/dev/null || echo active)
+            echo InvocationID=$(cat number 2>/dev/null)
+            echo StateChangeTimestampMonotonic=17 ;;\n";
         let restarted = || vec![format!("try-restart {UNIT}")];
         let again = || vec![format!("reset-failed {UNIT}"), format!("start {UNIT}")];
 
         let c = computer(&format!(
-            "*is-system-running) echo degraded; exit 1 ;;\n{FINE}"
+            "*is-system-running) echo degraded; exit 1 ;;\n{FINE}*try-restart*) echo 1 > number ;;"
         ));
         assert_eq!(restart(c.path()).unwrap(), Told::Yes);
         assert_eq!(calls(&c), restarted());
         // Too many restarts.
         let c = computer(&format!(
-            "{FINE}*try-restart*) echo failed > state; exit 1 ;;\n*start*) echo active > state ;;"
+            "{FINE}*try-restart*) echo failed > state; exit 1 ;;\n*start*) echo active > state; echo 1 > number ;;"
         ));
         assert_eq!(restart(c.path()).unwrap(), Told::Yes);
         assert_eq!(calls(&c), [restarted(), again()].concat());
+        assert_eq!(state_since(c.path()).unwrap(), Some(17));
+        // systemd refuses: the one that runs has read nothing.
+        let c = computer(&format!(
+            "{FINE}*try-restart*) echo 'Operation refused' >&2; exit 4 ;;"
+        ));
+        let e = restart(c.path()).unwrap_err();
+        assert!(
+            e.to_string().ends_with("restarted: Operation refused"),
+            "{e}"
+        );
+        assert_eq!(calls(&c), restarted());
         // It doesn't start at all.
         let c = computer("*show*) echo ActiveState=failed ;;");
         let e = restart(c.path()).unwrap_err();
@@ -217,6 +269,7 @@ mod tests {
         // Not systemd's computer.
         std::fs::remove_file(c.path().join(SYSTEMDS_SOCKET)).unwrap();
         assert_eq!(restart(c.path()).unwrap(), Told::NoWay);
+        assert_eq!(state_since(c.path()).unwrap(), None);
         assert_eq!(restart(Path::new("/nonexistent")).unwrap(), Told::NoWay);
     }
 

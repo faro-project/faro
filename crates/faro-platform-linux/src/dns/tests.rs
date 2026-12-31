@@ -50,14 +50,27 @@ struct Computer {
     silent: bool,
     /// There is none: a restart doesn't bring it back.
     no_bus: bool,
+    /// It comes to the bus once it is waited for: it has just started.
+    comes: bool,
+    waits: u32,
     /// It can read its files without a restart (systemd 257).
     reloads: bool,
+    /// It doesn't know delegates (before systemd 258).
+    no_delegates: bool,
+    /// It is said to have been restarted, and goes on as before.
+    lies: bool,
+    /// Since when systemd has it as it is; an error if that can't be told.
+    state_since: u64,
+    state_fails: bool,
+    /// Done to the files while it is being restarted.
+    meanwhile: Option<fn(&mut Computer)>,
     /// systemd-networkd manages the links, not NetworkManager.
     networkds: bool,
     /// The computer's clock, which goes on by one at every change that is
     /// noticed; what was there then; and when what changed.
     clock: u64,
     noticed: BTreeMap<String, Entry>,
+    noticed_folders: BTreeSet<String>,
     changed_at: BTreeMap<String, u64>,
     /// systemd-resolved's runs so far, when this one began, and when it wrote
     /// its list.
@@ -74,21 +87,41 @@ struct Computer {
 }
 
 impl Computer {
-    /// Give the files that changed, by whatever hand, their time.
-    fn notice(&mut self) {
-        let paths: BTreeSet<&String> = self.files.keys().chain(self.noticed.keys()).collect();
-        for path in paths {
-            let (now, before) = (self.files.get(path), self.noticed.get(path));
-            if now == before {
-                continue;
+    /// The folders that are there: those that something is in, and those that
+    /// were made.
+    fn folders_of(&self, files: &BTreeMap<String, Entry>) -> BTreeSet<String> {
+        let made = self.folders.iter().map(|(p, _)| p.as_str());
+        let mut all = BTreeSet::new();
+        for path in files.keys().map(|p| folder_of(p)).chain(made) {
+            for at in std::iter::successors(Some(path), |p| Some(folder_of(p))) {
+                if at.is_empty() || at == "/" || !all.insert(at.to_owned()) {
+                    break;
+                }
             }
-            self.clock += 1;
-            self.changed_at.insert(path.clone(), self.clock);
-            // Replaced or removed: that changes the folder, too.
-            self.changed_at
-                .insert(folder_of(path).to_owned(), self.clock);
         }
-        self.noticed = self.files.clone();
+        all
+    }
+
+    /// Give the files and folders that changed, by whatever hand, their time.
+    /// Of what is gone nothing is left, but a change of the folder it was in.
+    fn notice(&mut self) {
+        let mut changed = BTreeSet::new();
+        for path in self.files.keys().chain(self.noticed.keys()) {
+            if self.files.get(path) != self.noticed.get(path) {
+                changed.extend([path.clone(), folder_of(path).to_owned()]);
+            }
+        }
+        let there = self.folders_of(&self.files);
+        for path in there.symmetric_difference(&self.noticed_folders) {
+            changed.extend([path.clone(), folder_of(path).to_owned()]);
+        }
+        self.clock += u64::from(!changed.is_empty());
+        for path in changed {
+            self.changed_at.insert(path, self.clock);
+        }
+        self.changed_at
+            .retain(|p, _| self.files.contains_key(p) || there.contains(p));
+        (self.noticed, self.noticed_folders) = (self.files.clone(), there);
     }
 
     /// Its list of its servers and the links'.
@@ -167,20 +200,72 @@ impl Computer {
         self.reads_its_files();
     }
 
+    /// By name: what the files with this ending say. One in `/etc` stands for
+    /// those of the same name elsewhere.
+    fn files_named(&self, folder: &str, ending: &str) -> BTreeMap<String, String> {
+        let mut all = BTreeMap::new();
+        for root in ["/usr/lib", "/usr/local/lib", "/run", "/etc"] {
+            let folder = format!("{root}/systemd/{folder}/");
+            for (path, entry) in &self.files {
+                let Some(name) = path.strip_prefix(&folder) else {
+                    continue;
+                };
+                if name.contains('/') || !name.ends_with(ending) {
+                    continue;
+                }
+                let mut entry = Some(entry);
+                while let Some(What::Link(to)) = entry.map(|e| &e.what) {
+                    entry = self.files.get(to);
+                }
+                all.insert(
+                    name.to_owned(),
+                    entry.and_then(entry_text).unwrap_or_default(),
+                );
+            }
+        }
+        all
+    }
+
     fn reads_its_files(&mut self) {
         self.notice();
         let before = self.list();
+        self.state_since += 1;
+        let its = self.files_named("resolved.conf.d", ".conf");
+        let mut delegates = Vec::new();
+        for (name, text) in self.files_named("dns-delegate.d", ".dns-delegate") {
+            let more = self.files_named(&format!("dns-delegate.d/{name}.d"), ".conf");
+            let mut l = Link {
+                delegate: true,
+                name,
+                ..Link::default()
+            };
+            for text in [&text].into_iter().chain(more.values()) {
+                for (key, value) in text.lines().filter_map(|l| l.split_once('=')) {
+                    match key {
+                        "DNS" => {
+                            l.servers = conf::addresses(value)
+                                .into_iter()
+                                .map(Server::from)
+                                .collect()
+                        }
+                        "Domains" => {
+                            l.domains = value.split_whitespace().map(Domain::read).collect()
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            delegates.push(l);
+        }
         let s = &mut self.resolved;
         (s.servers, s.domains, s.over_tls) = Default::default();
-        for (path, entry) in &self.files {
-            if !path.starts_with("/etc/systemd/resolved.conf.d/") {
-                continue;
-            }
-            for (key, value) in entry_text(entry)
-                .unwrap()
-                .lines()
-                .filter_map(|l| l.split_once('='))
-            {
+        s.links.retain(|l| !l.delegate);
+        s.no_delegates = self.no_delegates;
+        if !self.no_delegates {
+            s.links.extend(delegates);
+        }
+        for text in its.values() {
+            for (key, value) in text.lines().filter_map(|l| l.split_once('=')) {
                 match (key, value) {
                     ("DNS", "") => s.servers.clear(),
                     ("DNS", v) => s
@@ -285,12 +370,7 @@ impl DnsOs for Fake {
         if path == RESOLVEDS_FILES[1] && !c.files.contains_key(path) {
             return Ok((c.list_at > 0).then_some(c.list_at));
         }
-        // (A folder is there for as long as anything ever was in it.)
-        let gone = c.changed_at.contains_key(path)
-            && !c.files.contains_key(path)
-            && path.rsplit('/').next().unwrap().contains(".conf")
-            && !path.ends_with(".d");
-        Ok(c.changed_at.get(path).copied().filter(|_| !gone))
+        Ok(c.changed_at.get(path).copied())
     }
     fn services(&self) -> io::Result<Services> {
         let c = self.get();
@@ -316,6 +396,21 @@ impl DnsOs for Fake {
             id: format!("run{}", c.runs),
             since: c.since,
         }))
+    }
+    fn resolveds_state_since(&self) -> io::Result<Option<u64>> {
+        let c = self.get();
+        if c.state_fails {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        Ok(Some(c.state_since))
+    }
+    fn resolved_comes(&self) -> io::Result<bool> {
+        let mut c = self.get();
+        c.waits += 1;
+        if c.comes {
+            c.off_the_bus = false;
+        }
+        Ok(c.comes)
     }
     fn link_name(&self, index: u32) -> Option<String> {
         let c = self.get();
@@ -352,6 +447,10 @@ impl DnsOs for Fake {
             return Ok(Told::NotRunning);
         }
         match c.told {
+            None | Some(Ok(Told::Yes)) if c.lies => {
+                c.reads += 1;
+                Ok(Told::Yes)
+            }
             None | Some(Ok(Told::Yes)) => {
                 assert!(anew || !c.off_the_bus, "it would never be heard");
                 c.off_the_bus = c.no_bus;
@@ -363,6 +462,9 @@ impl DnsOs for Fake {
                     c.reads_its_files();
                 } else {
                     c.resolved_starts();
+                }
+                if let Some(change) = c.meanwhile {
+                    change(&mut c);
                 }
                 if !anew && c.resolved.domains.is_empty() {
                     c.resolved.domains = domains;
