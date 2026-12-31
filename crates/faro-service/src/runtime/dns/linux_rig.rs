@@ -42,10 +42,11 @@ const RESOLV: &str = "/etc/resolv.conf";
 const STATE: &str = "/var/lib/faro";
 const BLOCKED: &str = "blocked.example";
 const ALLOWED: &str = "allowed.example";
-/// This computer, the network's two DNS servers, and the web page.
+/// This computer, the network's DNS servers, and the web page.
 const HERE: &str = "192.168.77.2";
 const FIRST: &str = "192.168.77.1";
 const SECOND: &str = "192.168.77.3";
+const THIRD: &str = "192.168.77.4";
 const PAGE: &str = "192.168.77.80";
 
 fn ip(s: &str) -> IpAddr {
@@ -112,6 +113,8 @@ type Log = Arc<Mutex<Vec<Asked>>>;
 static SILENT: Mutex<BTreeSet<IpAddr>> = Mutex::new(BTreeSet::new());
 /// Those that refuse whatever they are asked.
 static REFUSING: Mutex<BTreeSet<IpAddr>> = Mutex::new(BTreeSet::new());
+/// How many milliseconds a server takes for its answer.
+static LATENCY: AtomicU32 = AtomicU32::new(0);
 
 /// Whether the UDP socket on this port of this computer (not of the
 /// network, whose thread asks) is this process's.
@@ -171,7 +174,7 @@ fn error(question: &[u8], code: u8) -> Vec<u8> {
 /// Answer names at `at`, on this thread's network, until the process ends.
 /// [`FIRST`] says nothing to a name that begins with `slow`, and fails one that
 /// begins with `broken`, as for a name whose own servers are down. Nobody says
-/// anything to one that begins with `slower`.
+/// anything to one that begins with `slower`, but who refuses everything.
 fn dns_server(at: IpAddr, page: Ipv4Addr, log: Log) {
     let s = UdpSocket::bind((at, 53)).unwrap();
     std::thread::spawn(move || {
@@ -195,12 +198,21 @@ fn dns_server(at: IpAddr, page: Ipv4Addr, log: Log) {
                 name,
                 by_faro: ours(from.port()),
             });
-            if !slow {
+            if !slow || code == 5 {
                 let a = match code {
                     0 => answer(&buf[..n], page),
                     code => error(&buf[..n], code),
                 };
-                let _ = s.send_to(&a, from);
+                let (s, ms) = (s.try_clone().unwrap(), LATENCY.load(Ordering::Relaxed));
+                let send = move || _ = s.send_to(&a, from);
+                if ms == 0 {
+                    send();
+                } else {
+                    std::thread::spawn(move || {
+                        std::thread::sleep(Duration::from_millis(ms.into()));
+                        send();
+                    });
+                }
             }
         }
     });
@@ -304,7 +316,7 @@ impl Rig {
     fn new() -> Rig {
         only_in_the_sandbox();
         let rig = Rig::unplugged();
-        network("eth0", &[FIRST, SECOND], PAGE, &rig.log, || {});
+        network("eth0", &[FIRST, SECOND, THIRD], PAGE, &rig.log, || {});
         net::address("eth0", ip(HERE), 24).unwrap();
         net::default_route(ip(FIRST)).unwrap();
         rig
@@ -854,6 +866,118 @@ fn one_slow_name_moves_nobody_for_good() {
         std::thread::sleep(Duration::from_millis(1_100));
         r.quick(1);
         r.filtered(FIRST);
+    }
+    r.end(f);
+}
+
+/// A laptop that has moved: its old router is gone, its old provider's server
+/// refuses outsiders, and a program that doesn't say who it is names the new
+/// network's, which works. Without Faro each name is found.
+#[test]
+#[ignore = "run by rigs/dns.sh"]
+fn a_silent_server_and_one_that_refuses_stop_no_lookup() {
+    let r = Rig::new();
+    write(
+        RESOLV,
+        &format!("# by hand\nnameserver {FIRST}\nnameserver {SECOND}\n"),
+    );
+    let f = r.pointed();
+    f.time_passes();
+    r.quick(3);
+    SILENT.lock().unwrap().insert(ip(FIRST));
+    REFUSING.lock().unwrap().insert(ip(SECOND));
+    write(RESOLV, &format!("nameserver {THIRD}\n"));
+    until("put right", faros_file);
+    until("known", || f.asks() == [ip(FIRST), ip(SECOND), ip(THIRD)]);
+    let start = Instant::now();
+    until("found again", || {
+        !user(&format!("getent hosts wait.{ALLOWED}")).is_empty()
+    });
+    println!("found again after {:?}", start.elapsed());
+    r.quick(10);
+    for i in 0..3 {
+        user(&format!("getent hosts slower{i}.{ALLOWED}"));
+        r.quick(10);
+    }
+    std::thread::sleep(Duration::from_secs(60));
+    r.quick(10);
+    r.end(f);
+}
+
+/// The first server refuses everybody, and the one that works leaves names
+/// unanswered, or is gone for some seconds.
+#[test]
+#[ignore = "run by rigs/dns.sh"]
+fn after_a_server_that_refuses_the_next_is_never_given_up() {
+    let r = Rig::new();
+    REFUSING.lock().unwrap().insert(ip(FIRST));
+    for (i, others) in [vec![SECOND], vec![THIRD, SECOND], vec![SECOND, THIRD]]
+        .iter()
+        .enumerate()
+    {
+        SILENT.lock().unwrap().insert(ip(THIRD));
+        let all: Vec<&str> = [FIRST].iter().chain(others).copied().collect();
+        let lines: String = all.iter().map(|a| format!("nameserver {a}\n")).collect();
+        write(RESOLV, &format!("# by hand\n{lines}"));
+        let f = r.pointed();
+        f.time_passes();
+        until("known", || {
+            f.asks() == all.iter().map(|a| ip(a)).collect::<Vec<_>>()
+        });
+        // Until a silent one in between is given up, each lookup has half a
+        // second there first.
+        for n in 0..5 {
+            let start = Instant::now();
+            let found = user(&format!("getent hosts first{i}{n}.{ALLOWED}"));
+            let took = start.elapsed();
+            println!("{all:?}: {took:?} at first");
+            assert!(found.contains(PAGE) && took < Duration::from_secs(2));
+            std::thread::sleep(Duration::from_secs(1));
+        }
+        r.quick(5);
+        for n in 0..3 {
+            user(&format!("getent ahosts slower{i}{n}.{ALLOWED}"));
+            r.quick(10);
+        }
+        SILENT.lock().unwrap().insert(ip(SECOND));
+        user(&format!("getent hosts away{i}.{ALLOWED}"));
+        SILENT.lock().unwrap().remove(&ip(SECOND));
+        r.quick(10);
+        println!("{all:?}: found all the while");
+        r.end(f);
+    }
+}
+
+/// A page asks for many names at once, and each answer takes its time. The
+/// second server is dead, and a name before it that nobody answers was looked up
+/// as a browser does it (`getent ahosts`: A and AAAA, twice).
+#[test]
+#[ignore = "run by rigs/dns.sh"]
+fn a_page_after_a_slow_name_is_found_at_once() {
+    let r = Rig::new();
+    write(
+        RESOLV,
+        &format!("# by hand\nnameserver {FIRST}\nnameserver {SECOND}\n"),
+    );
+    let f = r.pointed();
+    f.time_passes();
+    SILENT.lock().unwrap().insert(ip(SECOND));
+    LATENCY.store(40, Ordering::Relaxed);
+    r.quick(3);
+    for round in 0..4 {
+        user(&format!("getent ahosts slower{round}.{ALLOWED}"));
+        let page: String = (0..12)
+            .map(|i| {
+                format!(
+                    "(s=$(date +%s%N); getent ahosts p{round}x{i}.{ALLOWED} > /dev/null && echo $((($(date +%s%N) - s) / 1000000))) & "
+                )
+            })
+            .collect();
+        let took = user(&format!("{page} wait"));
+        let mut took: Vec<u32> = took.lines().map(|l| l.trim().parse().unwrap()).collect();
+        took.sort_unstable();
+        println!("round {round}: 12 names in {took:?} ms");
+        assert!(took.len() == 12 && took[11] < 1_000, "{took:?}\n{}", now());
     }
     r.end(f);
 }
