@@ -640,11 +640,10 @@ fn its_run() -> std::path::PathBuf {
 /// is left to have it read a file.
 fn without_a_bus(r: &Rig) {
     let before = status();
-    let bus = |what| ok("systemctl", &[what, "dbus.socket", "dbus.service"]);
     let f = r.pointed_with_resolved();
     r.filtered(FIRST);
     let whole_file = std::fs::read(DROPIN).unwrap();
-    bus("stop");
+    the_bus("stop");
     f.quiet();
     r.filtered(FIRST);
     // Faro's file goes, and it is started again without it: a real way past
@@ -679,7 +678,7 @@ fn without_a_bus(r: &Rig) {
     f.later(60_000);
     std::thread::sleep(Duration::from_secs(4));
     assert_eq!(this, its_run(), "not again for nothing");
-    bus("start");
+    the_bus("start");
     std::thread::sleep(Duration::from_secs(4));
     assert!(whole());
     r.filtered(FIRST);
@@ -688,7 +687,7 @@ fn without_a_bus(r: &Rig) {
     r.unfiltered(FIRST);
 
     // The first pointing, and the end, without one.
-    bus("stop");
+    the_bus("stop");
     let f = r.pointed_with_resolved();
     r.filtered(FIRST);
     assert_eq!(f.asks(), [ip(FIRST)]);
@@ -696,7 +695,7 @@ fn without_a_bus(r: &Rig) {
     r.end(f);
     assert!(!Path::new(DROPIN).exists());
     r.unfiltered(FIRST);
-    bus("start");
+    the_bus("start");
     // (Also of what it has kept in its cache.)
     restart_resolved();
     until("as before", || status() == before);
@@ -713,6 +712,211 @@ fn its_file_goes_while_there_is_no_bus() {
 #[ignore = "run by rigs/dns.sh"]
 fn nm_its_file_goes_while_there_is_no_bus() {
     without_a_bus(&network_manager(FIRST));
+}
+
+/// The bus, stopped or started.
+fn the_bus(what: &str) {
+    ok("systemctl", &[what, "dbus.socket", "dbus.service"]);
+}
+
+/// It can be told to read its files without a restart (257 and later).
+fn reloads() -> bool {
+    let can = ok(
+        "systemctl",
+        &["show", "-P", "CanReload", "systemd-resolved"],
+    );
+    can.trim() == "yes"
+}
+
+/// This systemd-resolved reads the delegates' files (258 and later).
+fn knows_delegates() -> bool {
+    std::process::Command::new("busctl")
+        .args([
+            "call",
+            "org.freedesktop.resolve1",
+            "/org/freedesktop/resolve1",
+        ])
+        .args(["org.freedesktop.resolve1.Manager", "ListDelegates"])
+        .output()
+        .unwrap()
+        .status
+        .success()
+}
+
+/// What a member had systemd-resolved read and then took away without a trace
+/// among the files: the folder went as well, or the file is a link and what it
+/// leads to changed. No file and no time says it, only that another run is
+/// under way, or the same was told to read them again.
+#[test]
+#[ignore = "run by rigs/dns.sh"]
+fn settings_that_came_and_went_with_their_folder() {
+    let r = networkd(FIRST);
+    let f = r.pointed_with_resolved();
+    r.filtered(FIRST);
+    let reloads = reloads();
+    let all = format!("[Delegate]\nDNS={SECOND}\nDomains=~.\n");
+    let some = format!("[Delegate]\nDNS={SECOND}\nDomains=~corp.example\n");
+    let nothing = "[Resolve]\nDomains=\n";
+    let mine = "/etc/mine.conf";
+    let link = format!("{FOLDER}/zzz-mine.conf");
+    write(mine, "[Resolve]\n");
+    std::os::unix::fs::symlink(mine, &link).unwrap();
+    restart_resolved();
+    f.quiet();
+    r.filtered(FIRST);
+    let run = "/run/systemd/resolved.conf.d";
+    let delegates = "/etc/systemd/dns-delegate.d";
+    let dropin = format!("{delegates}/mine.dns-delegate.d");
+    for bus in [true, false] {
+        if !bus {
+            the_bus("stop");
+        }
+        for (n, files) in [
+            vec![(run, "zzz.conf", nothing)],
+            vec![(delegates, "mine.dns-delegate", &*all)],
+            vec![
+                (delegates, "mine.dns-delegate", &*some),
+                (&dropin, "zzz.conf", "[Delegate]\nDomains=~.\n"),
+            ],
+            vec![("", mine, nothing)],
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            for how in ["restart", "reload"] {
+                if how == "reload" && !reloads {
+                    continue;
+                }
+                println!("bus: {bus}, {n}, {how}");
+                for (folder, name, text) in &files {
+                    if !folder.is_empty() {
+                        std::fs::create_dir_all(folder).unwrap();
+                    }
+                    write(Path::new(folder).join(name).to_str().unwrap(), text);
+                }
+                systemctl("reset-failed", "systemd-resolved");
+                systemctl(how, "systemd-resolved");
+                match files[0].0 {
+                    "" => write(mine, "[Resolve]\n"),
+                    folder => std::fs::remove_dir_all(folder).unwrap(),
+                }
+                until("put right", || whole() && f.asks() == [ip(FIRST)]);
+                assert_eq!(user(&format!("getent hosts {BLOCKED}")), "");
+                // Long ago, so that each is the first.
+                f.later(700_000);
+                f.quiet();
+                r.filtered(FIRST);
+            }
+        }
+    }
+    let this = its_run();
+    f.later(60_000);
+    f.quiet();
+    assert_eq!(this, its_run(), "not again for nothing");
+    std::fs::remove_file(&link).unwrap();
+    the_bus("start");
+    r.end(f);
+    r.unfiltered(FIRST);
+}
+
+/// systemd refuses the restart: the one that runs goes on with what it read.
+#[test]
+#[ignore = "run by rigs/dns.sh"]
+fn a_restart_that_systemd_refuses() {
+    let r = networkd(FIRST);
+    let f = r.pointed_with_resolved();
+    let units = "/run/systemd/system/systemd-resolved.service.d";
+    std::fs::create_dir_all(units).unwrap();
+    let refuses = format!("{units}/zz-refuses.conf");
+    let theirs = format!("{FOLDER}/zzz.conf");
+    for bus in [true, false] {
+        if !bus {
+            the_bus("stop");
+        }
+        write(&theirs, "[Resolve]\nDomains=\n");
+        restart_resolved();
+        until("reported", || {
+            f.later(1_000);
+            f.said().iter().any(|s| s.contains("DnsChanged"))
+        });
+        write(&refuses, "[Unit]\nRefuseManualStop=yes\n");
+        ok("systemctl", &["daemon-reload"]);
+        let refused = its_run();
+        std::fs::remove_file(&theirs).unwrap();
+        if bus && reloads() {
+            // That isn't refused, and is enough.
+            until("on again", || {
+                f.later(100_000);
+                whole() && f.running()
+            });
+            assert_eq!(refused, its_run());
+            r.filtered(FIRST);
+            std::fs::remove_file(&refuses).unwrap();
+            ok("systemctl", &["daemon-reload"]);
+            f.said.lock().unwrap().clear();
+            continue;
+        }
+        for _ in 0..8 {
+            f.later(100_000);
+            std::thread::sleep(Duration::from_secs(1));
+            assert!(!whole() && !f.running());
+        }
+        assert_eq!((f.said().len(), refused), (1, its_run()), "{:?}", f.said());
+        assert!(user(&format!("getent hosts {BLOCKED}")).contains(PAGE));
+        std::fs::remove_file(&refuses).unwrap();
+        ok("systemctl", &["daemon-reload"]);
+        until("on again", || {
+            f.later(100_000);
+            whole() && f.running()
+        });
+        r.filtered(FIRST);
+        assert_eq!(f.said().len(), 2, "{:?}", f.said());
+        f.said.lock().unwrap().clear();
+    }
+    the_bus("start");
+    r.end(f);
+    r.unfiltered(FIRST);
+}
+
+/// A delegate's file that stays, while there is no bus: it counts for a
+/// systemd-resolved that reads such files, and for no other.
+#[test]
+#[ignore = "run by rigs/dns.sh"]
+fn a_delegate_while_there_is_no_bus() {
+    let r = networkd(FIRST);
+    let f = r.pointed_with_resolved();
+    let knows = knows_delegates();
+    println!("it knows delegates: {knows}");
+    the_bus("stop");
+    let folder = "/etc/systemd/dns-delegate.d";
+    std::fs::create_dir_all(folder).unwrap();
+    write(
+        &format!("{folder}/mine.dns-delegate"),
+        &format!("[Delegate]\nDNS={SECOND}\nDomains=~.\n"),
+    );
+    restart_resolved();
+    if knows {
+        until("reported", || !f.said().is_empty());
+        assert_eq!(dns_changed(&f), 1, "{:?}", f.said());
+        assert!(!whole());
+    } else {
+        until("known", whole);
+        r.filtered(FIRST);
+        assert_eq!(f.asks(), [ip(FIRST)]);
+        f.later(700_000);
+        f.quiet();
+    }
+    std::fs::remove_dir_all(folder).unwrap();
+    until("put right", whole);
+    until("on", || {
+        f.later(60_000);
+        f.running()
+    });
+    std::thread::sleep(Duration::from_secs(4));
+    r.filtered(FIRST);
+    the_bus("start");
+    r.end(f);
+    r.unfiltered(FIRST);
 }
 
 /// What systemd-resolved did last is over, and it can't be asked.
@@ -919,17 +1123,7 @@ fn a_delegate_that_takes_every_name() {
     f.quiet();
     write(&theirs, &format!("[Delegate]\nDNS={SECOND}\nDomains=~.\n"));
     restart_resolved();
-    let knows = std::process::Command::new("busctl")
-        .args([
-            "call",
-            "org.freedesktop.resolve1",
-            "/org/freedesktop/resolve1",
-        ])
-        .args(["org.freedesktop.resolve1.Manager", "ListDelegates"])
-        .output()
-        .unwrap()
-        .status
-        .success();
+    let knows = knows_delegates();
     if !knows {
         r.filtered(FIRST);
         f.quiet();
