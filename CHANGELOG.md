@@ -2,6 +2,14 @@
 
 What changed in each version, for the people who use and run Faro. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). No signed release exists yet, so these are versions of the code, not downloads. Before the first one, the releases page may have unsigned development builds for testers ([BETA.md](docs/BETA.md#if-you-were-given-a-test-build)). The full history is in the pull requests.
 
+## Unreleased
+
+Website blocking on Linux is being built. Nothing is blocked there yet.
+
+### Added
+
+- **Linux: the firewall that stops browsers from going around the web filter with DNS of their own** ([BLOCKING.md §10a](docs/BLOCKING.md)). An nftables table that belongs to the service, that ufw and firewalld leave alone, and that is gone when the service is. The service doesn't switch it on before it can also point the computer's DNS at its filter. Tested on Linux 6.18 and on Ubuntu 22.04's and 24.04's kernels; not yet beside Docker, nor on Fedora or Arch.
+
 ## 0.9.0-beta.1 (in preparation)
 
 Monitoring on Linux. The same protocol version as `0.8.2-beta.1`, which was never published, and no database migration. The Linux computer app's service and agent change most. The web app, and so the page an instance serves, knows the new alerts and the new line in the daily report; an older page says of an alert it doesn't know that it is too old to know it. On a Mac and on Windows the only change you can see is that one monitor that can't be seen is told from the whole screen; enrolling again after an enrollment that wasn't cleared whole also works there now. All of the Linux work was built and run on headless desktops in a container, not yet on a real desktop: [LINUX.md §19](docs/LINUX.md) lists what was run. Blocking, the block screen and Faro's own windows on Linux are not built, and no Linux package is published.

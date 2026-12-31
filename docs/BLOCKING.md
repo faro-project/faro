@@ -296,7 +296,7 @@ Android gets both layers, as the iPhone's tunnel and the computer's block screen
 
 ## 10a. On Linux
 
-*Design, not built, and nothing here has run (2026-12-09). Numbered 10a so that the sections after it keep the numbers other documents cite. The rest of the Linux client (processes, capture, the GNOME Shell extension, AT-SPI, the spikes L1 to L23 and the tasks) is [LINUX.md](LINUX.md); its P14, signed off on 2026-12-12, is this section.*
+*Being built (2026-12-31), and nothing is blocked on Linux yet. Built so far: the encrypted-DNS firewall (`nft.rs`), tried on real kernels ([LINUX.md §19](LINUX.md#19-phases-and-tasks)), which the service doesn't start yet. The rest is the design of 2026-12-09. Numbered 10a so that the sections after it keep the numbers other documents cite. The rest of the Linux client (processes, capture, the GNOME Shell extension, AT-SPI, the spikes L1 to L23 and the tasks) is [LINUX.md](LINUX.md); its P14, signed off on 2026-12-12, is this section.*
 
 Linux gets both layers, like a Mac and a Windows PC. The list, its delivery, the unblock delay, the resolver (§8.1), the keeper's rules (re-apply once, report the second change within 10 minutes, restore on stop, Leave and uninstall) and the bypass check are the shared code, unchanged. What differs is how the computer is pointed at the resolver, the firewall, and how the block screen is drawn. Linux's boot clock for the delay is `CLOCK_BOOTTIME` with the kernel's `boot_id` (LINUX.md §8.5).
 
@@ -320,12 +320,14 @@ As on a Mac (§8.2, spike K2's simple option), a crash leaves the computer point
 
 ### Layer 1: the encrypted-DNS firewall, on nftables
 
-A table of Faro's own, `inet faro`, with sets of the addresses in `faro_dnsfilter::RESOLVER_ADDRS`, and on the `output` and `forward` hooks a rule that counts and drops TCP and UDP to ports 443 and 853 on them (`forward` covers containers and virtual machines on the computer). It is added from the service over netlink, with no `nft` program needed:
+A table of Faro's own, `inet faro`, with sets of the addresses in `faro_dnsfilter::RESOLVER_ADDRS`, and on the `output` and `forward` hooks a rule that counts and drops TCP and UDP to ports 443 and 853 on them (`forward` covers containers and virtual machines on the computer). It is added from the service over netlink, in one transaction, with no `nft` program and no library (`crates/faro-platform-linux/src/nft.rs`):
 
 - **Its own table,** so ufw and firewalld, which flush and rebuild only their own tables, leave it alone. In nftables a drop in any table's chain is final, so another table's accept doesn't undo it.
-- **Owned by the service's netlink socket** (nftables' table owner flag, Linux 5.12 and later; to be confirmed on each target's kernel, K10). The kernel removes the table when the service's process ends, like the dynamic WFP session on Windows. So a crash removes the firewall while DNS stays pointed at the resolver.
-- **Removed by someone** (`nft flush ruleset`, a firewall that flushes everything on reload): `DohFirewall::dropped` returns `None`, and the keeper adds it again at the next check, as on a Mac.
-- The counters give `DohDropped` (context), as on the other computers.
+- **Owned by the service's netlink socket** (nftables' table owner flag, Linux 5.12 and later; seen on Ubuntu 22.04's 5.15 and 24.04's 6.8, K10). The kernel removes the table when the service's process ends, like the dynamic WFP session on Windows. So a crash removes the firewall while DNS stays pointed at the resolver, and the service adds it again when it starts. While the service runs nobody else can change or delete the table, root included: `nft flush ruleset` says that it is done and leaves it, and `nft delete table inet faro` is refused.
+- **Without the owner flag** (an older kernel) it is the same table, which anyone with root can change and which outlives a crash. It is removed at start, at stop and by `faro-service restore-dns`.
+- **Removed or changed by someone,** which only a table without the owner flag can be (`nft flush ruleset`, a firewall that flushes everything on reload, a rule put before Faro's): `DohFirewall::dropped` returns `None`, and the keeper adds it again at the next check, as on a Mac.
+- **No nftables in the kernel** (also on Arch between a kernel update and the restart, when the running kernel's modules are gone): installing it fails and is logged, DNS is filtered all the same, and removing it succeeds.
+- The counter gives `DohDropped` (context), as on the other computers. It counts packets, so one connection that is tried again counts more than once. Another program may set it back to 0 (`nft reset counters`), which is no signal.
 
 ### What gets around layer 1 on Linux
 
@@ -382,7 +384,7 @@ These join §16's list for the Linux phase. LINUX.md's L6, L7 and L9 cover the b
 | # | Question | If the answer is bad |
 |---|---|---|
 | K9 | Ubuntu 22.04 and 24.04 (NetworkManager and resolved), Fedora (the same), Arch (NetworkManager writing `resolv.conf`; systemd-networkd with resolved): with Faro's NetworkManager or resolved drop-in, does every lookup reach `127.0.0.1` (glibc through `nss-resolve`, `resolvectl query`, Firefox and Chrome with their own secure DNS in automatic mode)? Does binding `127.0.0.1:53` conflict with resolved's stub? What do NetworkManager's WireGuard, `wg-quick`, Tailscale and OpenVPN do, and are a work VPN's own names still resolvable? | Set each link's DNS through resolved's D-Bus instead and re-apply on every change; say in the member guide which VPNs break blocking |
-| K10 | With an owned `inet faro` table: does it work beside firewalld (Fedora), ufw (Ubuntu, on iptables-nft) and Docker's rules? Are the counters right? Does the table go when the service is killed? Do Ubuntu 22.04's 5.15 kernel and the others have the owner flag? | A table without the flag, removed at start and stop; or no encrypted-DNS firewall on Linux, leaning on layer 2 and the bypass check |
+| K10 | With an owned `inet faro` table: does it work beside firewalld (Fedora), ufw (Ubuntu, on iptables-nft) and Docker's rules? Are the counters right? Does the table go when the service is killed? Do Ubuntu 22.04's 5.15 kernel and the others have the owner flag? **Yes, as far as it could be run (2026-12-31, LINUX.md §19):** beside ufw 0.36.2 and firewalld 2.1.1 through their reloads, the counter right, gone when killed, the flag there on 5.15, 6.8 and 6.18. **Open:** Docker's rules, Fedora's and Arch's kernels | A table without the flag, removed at start and stop; or no encrypted-DNS firewall on Linux, leaning on layer 2 and the bypass check |
 
 ### Where the code goes
 
