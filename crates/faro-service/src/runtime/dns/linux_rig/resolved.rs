@@ -514,6 +514,116 @@ fn a_server_written_into_its_file() {
     r.unfiltered(FIRST);
 }
 
+/// systemd-resolved isn't always on the bus while it runs: for a moment at
+/// each start, and after a restart of the bus until it is restarted itself.
+#[test]
+#[ignore = "run by rigs/dns.sh"]
+fn it_runs_and_is_not_on_the_bus() {
+    let r = networkd(FIRST);
+    let before = status();
+    // Looks from another process, as fast as they come, at each start of it.
+    let f = r.pointed_with_resolved();
+    let done = AtomicBool::new(false);
+    std::thread::scope(|s| {
+        let looks: Vec<_> = (0..3)
+            .map(|_| {
+                s.spawn(|| {
+                    let dns = LinuxSystemDns::of_this_computer(Path::new(STATE));
+                    let (mut all, mut wrong) = (0, Vec::new());
+                    while !done.load(Ordering::SeqCst) {
+                        all += 1;
+                        match dns.look() {
+                            Ok(l) if l.in_place == InPlace::Whole && !l.address_taken => {}
+                            Ok(l) => wrong.push(l.to_string()),
+                            Err(e) => wrong.push(e.to_string()),
+                        }
+                    }
+                    (all, wrong)
+                })
+            })
+            .collect();
+        for _ in 0..20 {
+            restart_resolved();
+            std::thread::sleep(Duration::from_millis(300));
+        }
+        done.store(true, Ordering::SeqCst);
+        for l in looks {
+            let (all, wrong) = l.join().unwrap();
+            println!("{all} looks, {} of them wrong", wrong.len());
+            assert!(wrong.is_empty(), "{}", wrong[0]);
+        }
+    });
+    f.quiet();
+
+    let link = || std::fs::read_link(RESOLV).is_ok_and(|l| l == Path::new(STUB));
+    let deaf = || {
+        !run("busctl", &["--system", "--no-legend", "list", "--unique"]).contains("systemd-resolve")
+    };
+    assert!(!deaf());
+    systemctl("restart", "dbus.service");
+    f.quiet();
+    assert!(deaf(), "or this shows nothing");
+    assert!(link() && whole(), "{}", now());
+    r.filtered(FIRST);
+    // What is written by hand is still seen.
+    write(RESOLV, &format!("nameserver {SECOND}\n"));
+    until("put right", || faros_file() && whole());
+    r.filtered(FIRST);
+    f.quiet();
+    assert!(deaf());
+    replace(RESOLV, &format!("nameserver {SECOND}\n"));
+    until("reported", || !f.said().is_empty());
+    until("put right again", || faros_file() && whole());
+    assert_eq!((f.said().len(), dns_changed(&f)), (1, 1), "{:?}", f.said());
+    r.filtered(FIRST);
+    // Another network, and this one again: it hears of that from networkd,
+    // and Faro reads it in its file.
+    for server in [SECOND, FIRST] {
+        networkd_says(server);
+        systemctl("restart", "systemd-networkd");
+        // (Then the one that was written by hand.)
+        until("known", || f.asks().first() == Some(&ip(server)));
+        until("asked", || {
+            user(&format!("getent hosts wait.{ALLOWED}"));
+            r.asked()
+                .last()
+                .is_some_and(|a| a.server == ip(server) && a.by_faro)
+        });
+        r.filtered(server);
+    }
+    assert_eq!(f.said().len(), 1, "{:?}", f.said());
+    assert!(deaf());
+    // The end restarts it, so it is back.
+    r.end_with_resolved(f, &before);
+    r.unfiltered(FIRST);
+
+    // A start of the computer on which Faro was at work: it is there before
+    // the bus, and Faro before both have met.
+    let mut first = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "runtime::dns::linux_rig::resolved::to_be_killed"])
+        .args(["--ignored", "--nocapture"])
+        .spawn()
+        .unwrap();
+    until("pointed", || Path::new("/run/faro-rig-pointed").exists());
+    first.kill().unwrap();
+    first.wait().unwrap();
+    ok("systemctl", &["stop", "dbus.socket", "dbus.service"]);
+    restart_resolved();
+    let f = r.faro();
+    f.filter.send(list(&[BLOCKED])).unwrap();
+    until("running", || f.running());
+    f.quiet();
+    assert!(link() && whole());
+    ok("systemctl", &["start", "dbus.socket", "dbus.service"]);
+    f.quiet();
+    assert!(link() && whole());
+    r.filtered(FIRST);
+    restart_resolved();
+    f.quiet();
+    r.end_with_resolved(f, &before);
+    r.unfiltered(FIRST);
+}
+
 /// Started by the next one, in a process of its own.
 #[test]
 #[ignore = "started by the_service_is_killed"]
@@ -804,4 +914,28 @@ fn nm_a_connection_that_takes_every_name() {
     f.quiet();
     r.end_with_resolved(f, &before);
     r.unfiltered(FIRST);
+}
+
+/// systemd-resolved isn't heard any more, and NetworkManager may have to find
+/// its way back: nobody changed anything.
+#[test]
+#[ignore = "run by rigs/dns.sh"]
+fn nm_the_bus_is_restarted() {
+    let r = network_manager(FIRST);
+    let f = r.pointed_with_resolved();
+    systemctl("restart", "dbus.service");
+    f.quiet();
+    f.quiet();
+    println!(
+        "NetworkManager is {}",
+        run("systemctl", &["is-active", "NetworkManager"])
+    );
+    assert_eq!(std::fs::read_link(RESOLV).unwrap(), Path::new(STUB));
+    assert!(whole());
+    r.filtered(FIRST);
+    restart_resolved();
+    f.quiet();
+    r.filtered(FIRST);
+    r.end(f);
+    assert_eq!(std::fs::read_link(RESOLV).unwrap(), Path::new(STUB));
 }
