@@ -1481,7 +1481,7 @@ Stand-ins: the test wrote what openresolv, `resolvconf` and Tailscale write; the
 | The rules over a fake computer; `tests/dns_resolved.rs` (6), against a stand-in for systemd-resolved, systemd and systemd-networkd on a private bus | As `nobody`, eight times | All passed each time |
 | `rigs/dns.sh resolved`: thirteen tests | systemd-resolved 255.4, systemd-networkd | All passed |
 | `rigs/dns.sh nm-resolved`: five tests | The same with NetworkManager 1.46.0 | All passed |
-| `rigs/dns.sh resolved` with `RIG_RESOLVED` | Ubuntu 26.04's systemd-resolved 259.9 in the place of 255.4's, with its own C library: all thirteen. Ubuntu 22.04's 249.11 in the same way: twelve, all but the one for delegates, which it doesn't have | All passed, 259.9 after a repair (below), 249.11 after one line of a test was put right |
+| `rigs/dns.sh resolved` with `RIG_RESOLVED` | Ubuntu 26.04's systemd-resolved 259.9 in the place of 255.4's, with its own C library, and Ubuntu 22.04's 249.11 in the same way: thirteen each. (Only 259.9 knows delegates; with the other two the file does nothing) | All passed, 259.9 after a repair (below), 249.11 after one line of a test was put right |
 | `rigs/dns.sh`: the fifteen tests for the plain file | As before | All passed |
 
 What they show:
