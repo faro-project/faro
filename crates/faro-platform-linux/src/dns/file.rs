@@ -7,7 +7,7 @@
 //! |---|---|
 //! | `about` | What `/etc/resolv.conf` was: `kind=file`, `kind=link` (with `target=`, its own words) or `kind=none`, and `mode=` (octal), `uid=`, `gid=` |
 //! | `resolv.conf` | Its content, byte for byte, if it was a file |
-//! | `pointed` | Faro's own note: `servers=`, the addresses this computer was pointed at, and `network=`, the servers the network had |
+//! | `pointed` | Faro's own note: `servers=`, the addresses this computer was pointed at, `network=`, the servers the network had, and `since=`, those that a rewrite nobody signed named since |
 //!
 //! `about` is written after `resolv.conf`, so an `about` that is there speaks
 //! of something whole.
@@ -42,6 +42,9 @@ impl<T> Kept<T> {
 pub struct Pointed {
     pub servers: Vec<IpAddr>,
     pub network: Vec<IpAddr>,
+    /// Named since by a rewrite of `/etc/resolv.conf` that no known program
+    /// signed: asked as well, but nobody's original.
+    pub since: Vec<IpAddr>,
 }
 
 /// The folder and its files.
@@ -139,6 +142,7 @@ impl Store {
                     Some(servers) if !servers.is_empty() => Kept::There(Pointed {
                         servers,
                         network: list("network").unwrap_or_default(),
+                        since: list("since").unwrap_or_default(),
                     }),
                     _ => Kept::Broken,
                 }
@@ -152,9 +156,10 @@ impl Store {
     pub fn keep_pointed(&self, os: &dyn DnsOs, pointed: &Pointed) -> io::Result<()> {
         os.make_folder(&self.folder)?;
         let text = format!(
-            "servers={}\nnetwork={}\n",
+            "servers={}\nnetwork={}\nsince={}\n",
             conf::words(&pointed.servers),
-            conf::words(&pointed.network)
+            conf::words(&pointed.network),
+            conf::words(&pointed.since)
         );
         os.put(&self.pointed, &What::File(text.into_bytes()), 0o600, None)
     }

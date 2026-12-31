@@ -5,9 +5,9 @@
 # tests are faro-service's src/runtime/dns/linux_rig.rs, which says what counts
 # as blocked and what is a stand-in.
 #
-#   sudo rigs/dns.sh fetch               once: nscd's and dhcpcd's packages
+#   sudo rigs/dns.sh fetch               once: the packages of nscd, dhcpcd and dhclient
 #   sudo rigs/dns.sh [plain [NAME...]]   all, or those with NAME in their name:
-#                                        about a minute and a half
+#                                        about two minutes
 #   sudo rigs/dns.sh vm [noble]          [::1]:53, in the virtual machine of
 #                                        vm.sh (`vm.sh fetch noble` first)
 #
@@ -21,15 +21,22 @@
 # folder for what each test says (default: shown if it fails).
 set -u
 RIGS=$(cd "$(dirname "$0")" && pwd)
-PACKAGES=(nscd dhcpcd-base)
+PACKAGES=(nscd dhcpcd-base isc-dhcp-client iproute2 libbpf1)
+# What the test called $1 wants of them, in the order to install it.
+packages_for() {
+    case $1 in
+        *nscd*) echo nscd ;;
+        *dhcpcd*) echo dhcpcd-base ;;
+        *dhclient*) echo libbpf1 iproute2 isc-dhcp-client ;;
+    esac
+}
 MODULE=runtime::dns::linux_rig::
 fail() { echo "dns.sh: $*" >&2; exit 1; }
 
 if [ "${1:-}" = --inside ]; then
     . "$RIGS/guard.sh" || exit 1
     test=$2 debs=$3 name=$4
-    for p in "${PACKAGES[@]}"; do
-        case $name in *"${p%-base}"*) ;; *) continue ;; esac
+    for p in $(packages_for "$name"); do
         # (Nothing is started: there is no systemd here. Their own packages may
         # want others that make no difference.)
         dpkg -i --force-depends "$debs/$p"_*.deb > "$R/dpkg.log" 2>&1 || { cat "$R/dpkg.log"; exit 1; }
@@ -79,8 +86,8 @@ for name in $all; do
     wanted=$#
     for w; do case $short in *"$w"*) wanted=0 ;; esac; done
     [ "$wanted" = 0 ] || continue
-    for p in "${PACKAGES[@]}"; do
-        case $short in *"${p%-base}"*) ls "$debs/${p}"_*.deb > /dev/null 2>&1 || fail "no package of $p's: $0 fetch" ;; esac
+    for p in $(packages_for "$short"); do
+        ls "$debs/${p}"_*.deb > /dev/null 2>&1 || fail "no package $p: $0 fetch"
     done
     ran=$((ran + 1))
     if env -u RIG_LOG timeout --kill-after=10 300 "$RIGS/sandbox.sh" \

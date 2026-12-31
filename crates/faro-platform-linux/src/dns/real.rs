@@ -204,6 +204,15 @@ impl DnsOs for RealOs {
         }))
     }
 
+    fn files_in(&self, folder: &str) -> io::Result<Vec<String>> {
+        let all = match std::fs::read_dir(self.at(folder)) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            all => all?,
+        };
+        all.map(|e| Ok(format!("{folder}/{}", e?.file_name().to_string_lossy())))
+            .collect()
+    }
+
     fn put(&self, path: &str, what: &What, mode: u32, owner: Option<(u32, u32)>) -> io::Result<()> {
         let at = self.at(path);
         let (Some(folder), Some(name)) = (at.parent(), at.file_name()) else {

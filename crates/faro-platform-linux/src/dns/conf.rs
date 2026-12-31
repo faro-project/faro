@@ -2,7 +2,7 @@
 //! `hosts:` line of `nsswitch.conf`. What is in them, who wrote them, and
 //! Faro's own version. Pure, on every OS.
 
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv4Addr};
 
 /// The first line of whatever Faro writes into `/etc`. It is how Faro's files
 /// are known again, also by a shell script.
@@ -42,8 +42,8 @@ pub enum Writer {
     /// Debian's older program of the same name.
     Resolvconf,
     Netctl,
-    /// Fedora's `dhclient-script`. (Debian's leaves no word of itself, so
-    /// what it writes can't be told from an edit by hand.)
+    /// Fedora's `dhclient-script`, by its words; Debian's leaves none, and is
+    /// known by its lease ([`is_the_leases`]).
     Dhclient,
     NetworkManager,
     Resolved,
@@ -134,16 +134,93 @@ pub fn parse(text: &str) -> ResolvConf {
         let mut words = line.split_whitespace();
         match words.next() {
             Some("nameserver") => {
-                // An fe80:: address comes with its interface.
-                let address = words.next().and_then(|w| w.split('%').next());
-                conf.servers
-                    .extend(address.and_then(|a| a.parse::<IpAddr>().ok()));
+                conf.servers.extend(words.next().and_then(address));
             }
             Some("search" | "domain" | "options" | "sortlist") => conf.kept.push(line.to_owned()),
             _ => {}
         }
     }
     conf
+}
+
+/// An address as glibc takes it: also an IPv4 one in the old ways of writing
+/// it (`inet_aton`), `192.168.257`, `0xC0A80101` or `3232235777`. An `fe80::`
+/// one comes with its interface, which is left out.
+fn address(word: &str) -> Option<IpAddr> {
+    let plain = word.split('%').next().unwrap_or_default();
+    plain
+        .parse()
+        .ok()
+        .or_else(|| inet_aton(word).map(IpAddr::V4))
+}
+
+/// One to four numbers with dots between, each decimal, octal (`0…`) or
+/// hexadecimal (`0x…`); the last fills all the bytes that are left.
+fn inet_aton(word: &str) -> Option<Ipv4Addr> {
+    let number = |s: &str| {
+        let (digits, radix) = match s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
+            Some(hex) => (hex, 16),
+            None if s.len() > 1 && s.starts_with('0') => (&s[1..], 8),
+            None => (s, 10),
+        };
+        let all = digits.chars().all(|c| c.is_digit(radix));
+        u32::from_str_radix(digits, radix).ok().filter(|_| all)
+    };
+    let numbers: Vec<u32> = word.split('.').map(number).collect::<Option<_>>()?;
+    let (last, first) = numbers.split_last()?;
+    if first.len() > 3 || first.iter().any(|n| *n > 255) {
+        return None;
+    }
+    let left = 32 - 8 * first.len() as u32;
+    if left < 32 && *last >> left != 0 {
+        return None;
+    }
+    let high = (0u32..)
+        .zip(first)
+        .fold(0, |all, (i, n)| all | n << (24 - 8 * i));
+    Some((high | last).into())
+}
+
+/// Whether the lines about servers are the ones Faro writes for `servers`,
+/// letter for letter. What a line in another form says is up to each program
+/// that reads it, so none is let through.
+pub fn names_exactly(text: &str, servers: &[IpAddr]) -> bool {
+    text.lines()
+        .filter(|l| l.trim_start().starts_with("nameserver"))
+        .map(str::to_owned)
+        .eq(servers.iter().map(|ip| format!("nameserver {ip}")))
+}
+
+/// Whether Debian's `dhclient-script` wrote this `resolv.conf`, which has no
+/// comment then: it says nothing that the script doesn't write, and names the
+/// servers of the last lease in `leases`, one of dhclient's own files.
+pub fn is_the_leases(text: &str, leases: &str) -> bool {
+    let conf = parse(text);
+    let scripts = |l: &str| {
+        ["domain ", "search ", "nameserver "]
+            .iter()
+            .any(|w| l.starts_with(w))
+    };
+    !conf.servers.is_empty()
+        && text.lines().all(scripts)
+        && conf.servers == servers_of_last_lease(leases)
+}
+
+fn servers_of_last_lease(leases: &str) -> Vec<IpAddr> {
+    let mut servers = Vec::new();
+    for line in leases.lines().map(str::trim) {
+        // `lease {`, and `lease6 {` of an IPv6 one.
+        if line.starts_with("lease") && line.ends_with('{') {
+            servers.clear();
+        }
+        let list = ["option domain-name-servers ", "option dhcp6.name-servers "]
+            .iter()
+            .find_map(|option| line.strip_prefix(option)?.strip_suffix(';'));
+        if let Some(list) = list {
+            servers = list.split(',').filter_map(|a| address(a.trim())).collect();
+        }
+    }
+    servers
 }
 
 /// Of these, the ones a resolver can ask: not this computer itself, and none
@@ -304,6 +381,96 @@ mod tests {
             ),
             ips("192.0.2.1")
         );
+    }
+
+    #[test]
+    fn an_address_is_read_as_glibc_reads_it() {
+        for (word, is) in [
+            ("192.168.77.3", "192.168.77.3"),
+            ("3232255235", "192.168.77.3"),
+            ("192.168.19715", "192.168.77.3"),
+            ("192.11029763", "192.168.77.3"),
+            ("0xC0A84D03", "192.168.77.3"),
+            ("192.0xa8.0115.03", "192.168.77.3"),
+            ("127.77.3", "127.77.0.3"),
+            ("0", "0.0.0.0"),
+            ("4294967295", "255.255.255.255"),
+            ("fe80::1%eth0", "fe80::1"),
+        ] {
+            assert_eq!(address(word), Some(is.parse().unwrap()), "{word}");
+        }
+        for word in [
+            "",
+            ".",
+            "1.",
+            "1..2",
+            "0x",
+            "08",
+            "+1",
+            "1.+2",
+            "256.1",
+            "1.2.3.256",
+            "1.2.65536",
+            "4294967296",
+            "1.2.3.4.5",
+            "1.2.3.4;",
+            "one",
+        ] {
+            assert_eq!(address(word), None, "{word}");
+        }
+    }
+
+    #[test]
+    fn only_faros_own_lines_are_faros() {
+        let text = faros_version("search a\n", &ips("127.0.0.1 ::1"), &[]);
+        assert!(names_exactly(&text, &ips("127.0.0.1 ::1")));
+        assert!(!names_exactly(&text, &ips("127.0.0.1")));
+        assert!(!names_exactly(&text, &ips("127.0.0.1 ::1 ::2")));
+        for line in [
+            "nameserver 1",
+            "nameserver x",
+            " nameserver\t::1",
+            "nameserver",
+        ] {
+            for more in [format!("{line}\n{text}"), format!("{text}{line}")] {
+                assert!(!names_exactly(&more, &ips("127.0.0.1 ::1")), "{more}");
+            }
+        }
+    }
+
+    #[test]
+    fn debians_dhclient_is_known_by_its_lease() {
+        let leases = "default-duid \"\\000\";\nlease {\n  interface \"eth0\";\n  option domain-name-servers 192.168.1.1;\n}\n\
+                      lease {\n  interface \"eth0\";\n  fixed-address 10.0.0.9;\n  option routers 10.0.0.254;\n  option domain-name-servers 10.0.0.1,10.0.0.2;\n  renew 4 2026/12/31 05:00:00;\n}\n";
+        let wrote = |text: &str| is_the_leases(text, leases);
+        assert!(wrote(
+            "domain a.example\nsearch a.example\nnameserver 10.0.0.1\nnameserver 10.0.0.2\n"
+        ));
+        assert!(wrote("nameserver 10.0.0.1\nnameserver 10.0.0.2\n"));
+        for text in [
+            "",
+            "search a.example\n",
+            // The lease before, one fewer, one more, another order.
+            "nameserver 192.168.1.1\n",
+            "nameserver 10.0.0.1\n",
+            "nameserver 10.0.0.1\nnameserver 10.0.0.2\nnameserver 8.8.8.8\n",
+            "nameserver 10.0.0.2\nnameserver 10.0.0.1\n",
+            // Lines that the script never writes.
+            "# mine\nnameserver 10.0.0.1\nnameserver 10.0.0.2\n",
+            "nameserver 10.0.0.1\nnameserver 10.0.0.2\noptions edns0\n",
+        ] {
+            assert!(!wrote(text), "{text}");
+        }
+        assert!(is_the_leases(
+            "search a.example\nnameserver 2001:db8::1\nnameserver fe80::1%eth0\n",
+            "lease6 {\n  interface \"eth0\";\n  ia-na 01:02 {\n    starts 1;\n  }\n  option dhcp6.name-servers 2001:db8::1,fe80::1;\n}\n"
+        ));
+        // A last lease that names no server.
+        assert!(!is_the_leases(
+            "nameserver 10.0.0.1\n",
+            &format!("{leases}lease {{\n}}\n")
+        ));
+        assert!(!is_the_leases("search a.example\n", ""));
     }
 
     #[test]

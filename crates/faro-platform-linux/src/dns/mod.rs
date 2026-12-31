@@ -30,9 +30,9 @@
 //! ## Who writes `/etc/resolv.conf` besides Faro
 //!
 //! * **A network program at a new lease** (dhcpcd, netctl, openresolv,
-//!   Debian's `resolvconf`): nobody's edit. What it wrote becomes the new
-//!   original and the new upstreams, and Faro's version goes back in. The same
-//!   for a VPN's script that goes through openresolv or `resolvconf`
+//!   Debian's `resolvconf`, `dhclient`): nobody's edit. What it wrote becomes
+//!   the new original and the new upstreams, and Faro's version goes back in.
+//!   The same for a VPN's script that goes through openresolv or `resolvconf`
 //!   (`wg-quick`, OpenVPN): the VPN's servers become the upstreams, the filter
 //!   stays on, and when the VPN ends the next rewrite brings the network's
 //!   back. More than [`MOST_REWRITES`] in [`REWRITE_WINDOW_MS`] count as a
@@ -43,8 +43,14 @@
 //!   an upstream, lookups would go round in a circle. When it ends it puts
 //!   Faro's file back by itself. If Faro ends first, the *kept* file is what
 //!   must be put right.
-//! * **Anybody else:** a change. Also a VPN client that leaves no word of
-//!   itself, and Debian's `dhclient`, which doesn't either.
+//! * **Anybody else:** a change, and never the new original. Also a VPN client
+//!   that leaves no word of itself. The servers it names are asked all the
+//!   same, before the ones known until then (after them where the original is a
+//!   link, whose program goes on saying what holds): the old ones may be out of
+//!   reach now, and then no name at all would be found.
+//!
+//! They are known by their words in the file. Debian's `dhclient` leaves none;
+//! it is known by its lease, which names the same servers.
 //!
 //! ## Threads
 //!
@@ -102,6 +108,8 @@ const NM_FILE: (&str, &str) = (
     "/run/NetworkManager/resolv.conf",
     "../run/NetworkManager/resolv.conf",
 );
+/// Where dhclient keeps its leases: Debian and Ubuntu, Fedora.
+const LEASE_FOLDERS: [&str; 2] = ["/var/lib/dhcp", "/var/lib/dhclient"];
 const HOSTS_FILE: &str = "/etc/hosts";
 /// As many links one after another are followed.
 const MOST_LINKS: usize = 16;
@@ -150,6 +158,8 @@ pub type WhatToWatch = Box<dyn Fn() -> Watched + Send>;
 pub trait DnsOs: Send + Sync + 'static {
     /// What is at `path`, a link not followed; `None` if nothing.
     fn entry(&self, path: &str) -> io::Result<Option<Entry>>;
+    /// The paths of what is in `folder`; it needn't be there.
+    fn files_in(&self, folder: &str) -> io::Result<Vec<String>>;
     /// Put a file or a link at `path` in one step, in place of what is there.
     /// `owner`: user and group, else whoever this is.
     fn put(&self, path: &str, what: &What, mode: u32, owner: Option<(u32, u32)>) -> io::Result<()>;
@@ -359,6 +369,35 @@ impl Seen {
         }
     }
 
+    /// The servers that a rewrite names which isn't taken in: the one that is
+    /// there now, else the last one.
+    fn since(&self, faros: &[IpAddr]) -> Vec<IpAddr> {
+        let unsigned = matches!(
+            self.writer,
+            None | Some(Writer::NetworkManager | Writer::Resolved)
+        );
+        if self.engaged() && unsigned {
+            let named = conf::usable(&conf::parse(&self.text).servers, faros);
+            if !named.is_empty() {
+                return named;
+            }
+        }
+        self.pointed
+            .there()
+            .map_or_else(Vec::new, |p| p.since.clone())
+    }
+
+    /// The servers for Faro to ask. See the module docs.
+    fn to_ask(&self, origin: &Origin, faros: &[IpAddr]) -> Vec<IpAddr> {
+        let since = self.since(faros);
+        let both = if origin.target.is_some() {
+            [&origin.servers[..], &since]
+        } else {
+            [&since, &origin.servers[..]]
+        };
+        conf::usable(&both.concat(), faros)
+    }
+
     /// The network's servers as last noted, for a computer whose original is
     /// lost.
     fn noted_network(&self) -> Vec<IpAddr> {
@@ -393,11 +432,6 @@ fn entry_text(e: &Entry) -> Option<String> {
         What::File(bytes) => Some(String::from_utf8_lossy(bytes).into_owned()),
         What::Link(_) => None,
     }
-}
-
-/// The same servers, in any order.
-fn same(a: &[IpAddr], b: &[IpAddr]) -> bool {
-    a.iter().collect::<BTreeSet<_>>() == b.iter().collect()
 }
 
 /// Where a link at `from` that says `target` leads.
@@ -465,8 +499,12 @@ impl<O: DnsOs> LinuxSystemDns<O> {
             .as_ref()
             .and_then(|e| follow(&*self.os, RESOLV_CONF, e))
             .unwrap_or_default();
+        let writer = writer_of(current.as_ref(), RESOLV_CONF, &text).or_else(|| {
+            let file = matches!(current.as_ref()?.what, What::File(_));
+            (file && self.is_dhclients(&text)).then_some(Writer::Dhclient)
+        });
         Ok(Seen {
-            writer: writer_of(current.as_ref(), RESOLV_CONF, &text),
+            writer,
             text,
             current,
             backup: self.read(TAILSCALE_BACKUP)?,
@@ -477,6 +515,21 @@ impl<O: DnsOs> LinuxSystemDns<O> {
                 .and_then(|e| follow(&*self.os, NSSWITCH_CONF, &e))
                 .and_then(|t| conf::lookup_modules(&t)),
         })
+    }
+
+    /// Debian's `dhclient-script` wrote this. One of its files that can't be
+    /// read says nothing.
+    fn is_dhclients(&self, text: &str) -> bool {
+        let leases = |path: &String| {
+            let name = path.rsplit('/').next().unwrap_or_default();
+            name.starts_with("dhclient") && name.contains(".lease")
+        };
+        LEASE_FOLDERS
+            .iter()
+            .flat_map(|folder| self.os.files_in(folder).unwrap_or_default())
+            .filter(leases)
+            .filter_map(|path| entry_text(&self.os.entry(&path).ok()??))
+            .any(|l| conf::is_the_leases(text, &l))
     }
 
     /// What `/etc/resolv.conf` is without Faro, and its lines that aren't
@@ -559,14 +612,14 @@ impl<O: DnsOs> LinuxSystemDns<O> {
         } else if !faros.is_empty()
             && modules_acceptable
             && mechanisms == [Mechanism::File]
-            && (tailscales || (seen.faros_file() && same(&named, &faros)))
+            && (tailscales || (seen.faros_file() && conf::names_exactly(&seen.text, &faros)))
         {
             InPlace::Whole
         } else {
             InPlace::NotWhole
         };
         Ok(Look {
-            automatic: conf::usable(&origin.servers, &faros),
+            automatic: seen.to_ask(&origin, &faros),
             writer: seen.writer,
             other_vpn: tailscales,
             modules: seen.modules.clone(),
@@ -619,7 +672,7 @@ impl<O: DnsOs> LinuxSystemDns<O> {
             let now = conf::parse(&seen.text);
             if origin.servers.is_empty()
                 || kept == now.kept
-                || !same(&now.servers, &pointed.servers)
+                || !conf::names_exactly(&seen.text, &pointed.servers)
             {
                 return Ok(false);
             }
@@ -680,6 +733,11 @@ impl<O: DnsOs> LinuxSystemDns<O> {
         let note = Pointed {
             servers: addrs.to_vec(),
             network: conf::usable(&self.origin(&after).0.servers, addrs),
+            since: if news.is_some() && program {
+                Vec::new()
+            } else {
+                seen.since(addrs)
+            },
         };
         if seen.pointed.there() != Some(&note) {
             self.store
@@ -697,7 +755,7 @@ impl<O: DnsOs> LinuxSystemDns<O> {
     /// Faro's version of the original into `/etc/resolv.conf`, unless it is
     /// there. `refresh`: also if only the other lines differ.
     fn put_faros(&self, seen: &Seen, addrs: &[IpAddr], refresh: bool) -> Result<(), DnsError> {
-        if !refresh && seen.faros_file() && same(&conf::parse(&seen.text).servers, addrs) {
+        if !refresh && seen.faros_file() && conf::names_exactly(&seen.text, addrs) {
             return Ok(());
         }
         let (origin, kept) = self.origin(seen);
