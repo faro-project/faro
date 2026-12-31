@@ -25,7 +25,9 @@
 #
 # RIG_RESOLVED: a folder with another systemd-resolved, from another release's
 # packages, to try that one: it is put at /usr/lib/faro-rig-resolved, and
-# `unit.conf` in it is the drop-in for the unit that starts it from there.
+# `unit.conf` in it is the drop-in for the unit that starts it from there. Its
+# socket units (`*.socket`, systemd 258 and later), if they are there too, are
+# started: whoever connects to one of those starts systemd-resolved.
 #
 # CARGO: the command to build the tests with (default: cargo). RIG_LOG: a
 # folder for what each test says (default: shown if it fails).
@@ -70,6 +72,13 @@ if [ "${1:-}" = --inside ]; then
         mkdir -p /etc/systemd/system/systemd-resolved.service.d
         cp "$RIG_RESOLVED/unit.conf" /etc/systemd/system/systemd-resolved.service.d/
         systemctl daemon-reload
+        sockets=("$RIG_RESOLVED"/*.socket)
+        if [ -e "${sockets[0]}" ]; then
+            cp "${sockets[@]}" /etc/systemd/system/
+            systemctl daemon-reload
+            systemctl stop systemd-resolved
+            systemctl start "${sockets[@]##*/}" || exit 1
+        fi
         echo "systemd-resolved is another: $(cat "$RIG_RESOLVED/unit.conf")"
     fi
     exec "$test" --exact "$name" --ignored --nocapture

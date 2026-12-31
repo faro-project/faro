@@ -4,7 +4,8 @@
 #
 #   rigs/dns-packages.sh DIR
 #
-# From the computer's own package sources (Debian, Ubuntu).
+# From the computer's own package sources (Debian, Ubuntu). Other versions of
+# the same packages in DIR are removed, and nothing else.
 set -eu
 [ $# = 1 ] || { sed -n '2,/^set -eu/p' "$0" | grep '^#'; exit 2; }
 PACKAGES=(
@@ -19,5 +20,5 @@ PACKAGES=(
 ! apt-cache show libnetplan1 > /dev/null 2>&1 || PACKAGES+=(libnetplan1)
 mkdir -p "$1"
 cd "$1"
-rm -f ./*.deb
+for p in "${PACKAGES[@]}"; do rm -f "./${p}"_*.deb; done
 apt-get -o APT::Sandbox::User=root download "${PACKAGES[@]}"

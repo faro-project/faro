@@ -406,8 +406,8 @@ fn a_file_of_the_members_after_faros() {
         std::thread::sleep(Duration::from_secs(1));
     }
     assert_eq!(since(), this);
+    // Nobody tells resolved that the file is gone, so Faro does.
     std::fs::remove_file(&theirs).unwrap();
-    restart_resolved();
     until("on again", || {
         f.later(60_000);
         f.running() && whole()
@@ -443,6 +443,73 @@ fn others_restart_stop_and_start_it() {
     for _ in 0..4 {
         systemctl("restart", "systemd-resolved");
     }
+    r.end_with_resolved(f, &before);
+    r.unfiltered(FIRST);
+}
+
+/// While resolved is stopped, another program answers at its address, which
+/// `resolv.conf` goes on naming. Then resolved is back, and can't listen there.
+#[test]
+#[ignore = "run by rigs/dns.sh"]
+fn another_program_at_its_address() {
+    let r = networkd(FIRST);
+    let before = status();
+    let f = r.pointed_with_resolved();
+    r.filtered(FIRST);
+    systemctl("stop", "systemd-resolved");
+    f.quiet();
+    assert!(!faros_file(), "nobody answers there, so it is left alone");
+    dns_server(ip("127.0.0.53"), PAGE.parse().unwrap(), r.log.clone());
+    assert!(user(&format!("getent hosts {BLOCKED}")).contains(PAGE));
+    until("put right", || faros_file() && whole());
+    r.filtered(FIRST);
+    f.quiet();
+    // The member makes it as it was, so back to that program.
+    let link_again = || {
+        std::fs::remove_file(RESOLV).unwrap();
+        std::os::unix::fs::symlink(STUB, RESOLV).unwrap();
+    };
+    link_again();
+    until("reported", || !f.said().is_empty());
+    until("put right", || faros_file() && whole());
+    assert_eq!((f.said().len(), dns_changed(&f)), (1, 1), "{:?}", f.said());
+    systemctl("start", "systemd-resolved");
+    link_again();
+    until("put right", || faros_file() && whole());
+    r.filtered(FIRST);
+    r.end_with_resolved(f, &before);
+    // It runs, and its address is still the other's.
+    assert!(user(&format!("getent hosts {BLOCKED}")).contains(PAGE));
+    let f = r.pointed_with_resolved();
+    assert!(faros_file());
+    r.filtered(FIRST);
+    f.quiet();
+    r.end_with_resolved(f, &before);
+}
+
+/// `/etc/resolv.conf` written by hand as people do it, so through the link
+/// into resolved's own file.
+#[test]
+#[ignore = "run by rigs/dns.sh"]
+fn a_server_written_into_its_file() {
+    let r = networkd(FIRST);
+    let before = status();
+    let f = r.pointed_with_resolved();
+    r.filtered(FIRST);
+    write(RESOLV, &format!("nameserver {SECOND}\n"));
+    assert_eq!(std::fs::read_link(RESOLV).unwrap(), Path::new(STUB));
+    r.unfiltered(SECOND);
+    until("put right", || faros_file() && whole());
+    r.filtered(FIRST);
+    f.quiet();
+    r.end_with_resolved(f, &before);
+    r.unfiltered(FIRST);
+    // And before Faro.
+    write(RESOLV, &format!("nameserver {SECOND}\n"));
+    r.unfiltered(SECOND);
+    let f = r.pointed_with_resolved();
+    r.filtered(FIRST);
+    f.quiet();
     r.end_with_resolved(f, &before);
     r.unfiltered(FIRST);
 }
