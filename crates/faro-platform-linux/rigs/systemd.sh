@@ -47,7 +47,8 @@ if [ "${1:-}" != --boot ]; then
     printf '[Journal]\nStorage=volatile\nRateLimitBurst=0\nForwardToConsole=no\n' > /etc/systemd/journald.conf.d/faro-rig.conf
     {
         echo '#!/bin/bash'
-        for v in RIGS R RIG_USER RIG_UID RIG_PYTHON FARO_RIG_SANDBOX ${RIG_PASS:-}; do
+        for v in RIGS R RIG_USER RIG_UID RIG_PYTHON FARO_RIG_SANDBOX \
+            FARO_RIG_OUTER_NET FARO_RIG_OUTER_MNT FARO_RIG_OUTER_RESOLV ${RIG_PASS:-}; do
             printf 'export %s=%q\n' "$v" "${!v-}"
         done
         echo "$(printf '%q ' "$@")"

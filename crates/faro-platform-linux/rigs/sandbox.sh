@@ -29,7 +29,10 @@
 #              the end is copied to it (default: not kept)
 #
 # For the command: R=/tmp/faro-rig (its place for scripts and logs, the
-# user's own), RIG_USER, RIG_UID, RIGS (this folder), FARO_RIG_SANDBOX=1.
+# user's own), RIG_USER, RIG_UID, RIGS (this folder), FARO_RIG_SANDBOX=1. And
+# what this computer has outside, for guard.sh, which tells a script that would
+# harm it whether it is really inside: FARO_RIG_OUTER_NET, FARO_RIG_OUTER_MNT
+# and FARO_RIG_OUTER_RESOLV.
 #
 # Only one at a time on a computer, whichever checkout it is from: two
 # desktops drawn in software slow each other until waits run out. A second
@@ -60,6 +63,10 @@ if [ "${1:-}" != --inside ]; then
     find "$unified" -mindepth 1 -depth -type d -path "$unified/faro-rig-*" -exec rmdir {} + 2> /dev/null
     group=$unified/faro-rig-$$
     mkdir "$group" || fail "cannot make a control group"
+    # (Of /etc/resolv.conf where it is a link: the link's own number.)
+    export FARO_RIG_OUTER_NET=$(readlink /proc/self/ns/net) \
+        FARO_RIG_OUTER_MNT=$(readlink /proc/self/ns/mnt) \
+        FARO_RIG_OUTER_RESOLV=$(stat -c %d:%i /etc/resolv.conf 2> /dev/null)
     child=
     down() {
         trap - EXIT
