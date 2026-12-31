@@ -2,7 +2,8 @@
 //! to the addresses and ports that the service will pass, dropped and counted;
 //! who can take the table away; and what is left when its process is killed.
 //!
-//! Needs root, `unshare` and the `nft` program, else each test says why it is
+//! Needs root that may make a network namespace (in a container it often may
+//! not), `unshare` and the `nft` program, else each test says why it is
 //! skipped. With `FARO_TEST_ROOT=1` that is a failure instead.
 //!
 //! **Nothing here touches this computer's own firewall.** Cargo's tests are
@@ -124,6 +125,16 @@ fn possible() -> Result<(), String> {
         if Command::new(program).arg("--version").output().is_err() {
             return Err(format!("no {program} program"));
         }
+    }
+    // Root in a container often may not (it takes CAP_SYS_ADMIN). What is
+    // started in the new network is only a program that is there for sure.
+    let tried = Command::new("unshare")
+        .args(["--net", "unshare", "--version"])
+        .output()
+        .map_err(|e| e.to_string())?;
+    if !tried.status.success() {
+        let why = String::from_utf8_lossy(&tried.stderr);
+        return Err(format!("no network of its own: {}", why.trim()));
     }
     Ok(())
 }

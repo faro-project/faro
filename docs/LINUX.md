@@ -1439,6 +1439,8 @@ What they show:
 
 After a review the same day two tests were added, so that 9 run on 6.18 and 11 in the virtual machine; all passed again, there and in `rigs/firewall.sh`. If the kernel can't be asked just when the table is to be replaced, the one in force stays (the socket was exchanged for one that nobody answers). If the kernel refuses to delete a table that is there, removing it fails with words and isn't taken for "no nftables" (a stand-in played the kernel; no real one is known to do this). A new table that can't be read back is still removed, and the old one is gone by then: the keeper is to try again a minute later. That was not provoked.
 
+After a second review, still the same day, one more: 10 run on 6.18 and 12 in the virtual machine, and all passed. Removing the table failed with "not permitted" if the program that owned it ended in the same moment, though nothing was left to remove; `restore-dns` could have met that just as the service ends. With one thread that installed and dropped the table over and over and another that removed it, for 20 seconds on 6.18, that was 242 failures beside 14,229 successes, and none beside 14,802 after the repair. The test that stays has a stand-in for the kernel, since the real one does this only now and then. Root that may not make a network namespace, as in many containers, now skips these tests with the reason (tried without `CAP_SYS_ADMIN`).
+
 Not run: the firewall in the service (it isn't started yet), Docker's rules, a kernel that is really older than 5.12, Fedora's and Arch's kernels, SELinux, a real browser falling back to the system's DNS.
 
 ---
