@@ -428,6 +428,10 @@ mod imp {
     }
 
     impl DohFirewall for NftFirewall {
+        /// If the kernel refuses, or can't be asked, the table that this
+        /// object installed before stays in force. Only a new one that was
+        /// made and then can't be read back is removed, and the old one is
+        /// gone by then.
         fn install(&self, addrs: &[IpAddr], ports: &[u16]) -> Result<FirewallState, DnsError> {
             let spec = FirewallSpec::new(addrs, ports, &PROTOCOLS);
             if spec.is_empty() {
@@ -437,31 +441,28 @@ mod imp {
             }
             let mut held = self.held();
             // Its own table is replaced on its own socket: another one may
-            // not touch it.
-            let (mut socket, before) = match held.take() {
-                Some(h) => (h.socket, Some((h.contents, h.sets))),
-                None => (open().map_err(refused)?, None),
+            // not touch it. It stays in `held` until the new one is there, so
+            // whatever fails before that leaves it in force.
+            let mut fresh = None;
+            let socket = match held.as_mut() {
+                Some(h) => &mut h.socket,
+                None => fresh.insert(open().map_err(refused)?),
             };
-            let old = table(&mut socket).map_err(refused)?.is_some();
+            let old = table(socket).map_err(refused)?.is_some();
             let mut orders: Vec<Order> = old.then(delete_table).into_iter().collect();
             let at = orders.len();
             let mut made = Err(Refusal::default());
             for flags in [self.wanted, 0] {
                 orders.truncate(at);
                 orders.extend(make_table(&spec, flags));
-                made = send(&mut socket, &orders);
+                made = send(socket, &orders);
                 // Only the table itself refused, and only for its flags.
                 if !matches!(&made, Err(r) if r.order == Some(at) && no_such_thing(&r.error)) {
                     break;
                 }
             }
             if let Err(r) = made {
-                // Nothing was changed: what was in force stays so.
-                *held = before.map(|(contents, sets)| Held {
-                    socket,
-                    contents,
-                    sets,
-                });
+                // Nothing was changed.
                 if old && r.order == Some(0) && is(&r.error, libc::EPERM) {
                     return Err(DnsError::NotPermitted(
                         "the nftables table inet faro belongs to another running program".into(),
@@ -477,11 +478,14 @@ mod imp {
             .into_iter()
             .filter_map(|(name, empty)| (!empty).then_some(name))
             .collect();
-            let contents = match contents(&mut socket, &sets) {
+            let contents = match contents(socket, &sets) {
                 Ok(Some(c)) if c.is_all_of(&spec) => c,
                 other => {
-                    // An unowned one would stay.
-                    let _ = send(&mut socket, &[delete_table()]);
+                    // The old table is gone, and nobody can say what the new
+                    // one does. The keeper tries again. (An unowned one would
+                    // stay when the socket is closed.)
+                    let _ = send(socket, &[delete_table()]);
+                    *held = None;
                     return Err(match other {
                         Err(e) => refused(e),
                         Ok(_) => DnsError::Os("the nftables table is not as it was made".into()),
@@ -494,7 +498,8 @@ mod imp {
                 rules = contents.rules.len(),
                 "the encrypted-DNS firewall is in place"
             );
-            *held = Some(Held {
+            let socket = held.take().map(|h| h.socket).or(fresh);
+            *held = socket.map(|socket| Held {
                 socket,
                 contents,
                 sets,
@@ -511,36 +516,43 @@ mod imp {
             let mut held = self.held();
             let ours = held.is_some();
             let left_behind = state.is_some_and(|s| s.0 == UNOWNED);
-            let gone = (|| {
-                let mut socket = match held.take() {
-                    Some(h) => h.socket,
-                    None => open()?,
-                };
-                if table(&mut socket)?.is_none() {
+            let opened = match held.take() {
+                Some(h) => Ok(h.socket),
+                None => open(),
+            };
+            let found = opened.and_then(|mut socket| {
+                let there = table(&mut socket)?.is_some();
+                Ok(there.then_some(socket))
+            });
+            let mut socket = match found {
+                Ok(Some(socket)) => socket,
+                Ok(None) => return Ok(()),
+                Err(e) if no_such_thing(&e) => return Ok(()),
+                Err(e) if is(&e, libc::EPERM) && !ours && !left_behind => return Ok(()),
+                Err(e) => return Err(refused(e)),
+            };
+            // There is a table, so from here on no error says that there is
+            // nothing to remove, but the one that says just that.
+            let Err(Refusal { error, .. }) = send(&mut socket, &[delete_table()]) else {
+                return Ok(());
+            };
+            if is(&error, libc::ENOENT) {
+                // Somebody else was quicker.
+                return Ok(());
+            }
+            if is(&error, libc::EPERM) {
+                let left = table(&mut socket).map_err(refused)?;
+                if left.is_some_and(|t| t.flags & OWNER_FLAG != 0) {
+                    tracing::warn!(
+                        "the nftables table inet faro belongs to another running program"
+                    );
                     return Ok(());
                 }
-                match send(&mut socket, &[delete_table()]) {
-                    Ok(()) => Ok(()),
-                    // Somebody else was quicker.
-                    Err(r) if is(&r.error, libc::ENOENT) => Ok(()),
-                    Err(r) if is(&r.error, libc::EPERM) => {
-                        let owner = table(&mut socket)?.is_some_and(|t| t.flags & OWNER_FLAG != 0);
-                        if owner {
-                            tracing::warn!(
-                                "the nftables table inet faro belongs to another running program"
-                            );
-                            return Ok(());
-                        }
-                        Err(r.error)
-                    }
-                    Err(r) => Err(r.error),
-                }
-            })();
-            match gone {
-                Err(e) if no_such_thing(&e) => Ok(()),
-                Err(e) if is(&e, libc::EPERM) && !ours && !left_behind => Ok(()),
-                other => other.map_err(refused),
+                return Err(refused(error));
             }
+            Err(DnsError::Os(format!(
+                "the nftables table inet faro is still there: {error}"
+            )))
         }
 
         /// `None` also for a table that this object didn't install: one left
@@ -871,10 +883,16 @@ mod tests {
     #[test]
     fn an_ordinary_user_has_nothing_to_remove_and_can_install_nothing() {
         use faro_platform::dns::{DnsError, DohFirewall, FirewallState};
-        // SAFETY: only a number.
-        if unsafe { libc::geteuid() } == 0 {
-            // As root this would be this computer's own firewall.
-            eprintln!("skipped: for an ordinary user");
+        use std::io::Write as _;
+        // With the right to, whoever has it, this would change the computer's
+        // own firewall. (CAP_NET_ADMIN is number 12.)
+        let status = std::fs::read_to_string("/proc/thread-self/status").unwrap();
+        let effective = status.lines().find_map(|l| l.strip_prefix("CapEff:"));
+        let effective = u64::from_str_radix(effective.unwrap().trim(), 16).unwrap();
+        if effective & (1 << 12) != 0 {
+            // Not `eprintln!`, which cargo keeps to itself.
+            let _ =
+                std::io::stderr().write_all(b"skipped: only for who may not change the firewall\n");
             return;
         }
         let firewall = NftFirewall::new();

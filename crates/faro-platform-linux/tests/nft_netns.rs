@@ -24,13 +24,15 @@ mod net;
 
 use std::io::{BufRead as _, BufReader, Read, Write as _};
 use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream, UdpSocket};
-use std::os::fd::{AsFd as _, OwnedFd};
+use std::os::fd::{AsFd as _, AsRawFd as _, OwnedFd, RawFd};
+use std::os::unix::net::UnixDatagram;
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use faro_dnsfilter::RESOLVER_ADDRS;
 use faro_platform::dns::{DnsError, DohFirewall as _, FirewallState, DOH_PORTS};
+use faro_platform_linux::netlink::{attribute_bytes, message_bytes, u32_at};
 use faro_platform_linux::nft::{NftFirewall, OWNED, UNOWNED};
 
 /// Set in a test's second process.
@@ -700,6 +702,101 @@ fn a_busy_firewall_is_read_all_the_same() {
             }
             drop(stop);
         });
+    });
+}
+
+/// The number of the one socket to nf_tables that this process has.
+fn firewall_socket() -> RawFd {
+    let is_it = |fd: &RawFd| {
+        let mut protocol = 0;
+        let mut len = std::mem::size_of_val(&protocol) as libc::socklen_t;
+        // SAFETY: both point to variables of the sizes they say. Whatever
+        // isn't a socket is refused.
+        let asked = unsafe {
+            libc::getsockopt(
+                *fd,
+                libc::SOL_SOCKET,
+                libc::SO_PROTOCOL,
+                (&raw mut protocol).cast(),
+                &raw mut len,
+            )
+        };
+        asked == 0 && protocol == libc::NETLINK_NETFILTER
+    };
+    let open = std::fs::read_dir("/proc/self/fd").unwrap();
+    let mut found = open
+        .filter_map(|e| e.unwrap().file_name().to_str()?.parse().ok())
+        .filter(is_it);
+    let fd = found.next().expect("the firewall's socket");
+    assert_eq!(found.next(), None, "only one");
+    fd
+}
+
+/// The kernel can't be asked for a moment, just when the service installs its
+/// table again: the one in force stays, and is still known.
+#[test]
+fn a_replacement_that_fails_leaves_the_table() {
+    in_its_own_network("a_replacement_that_fails_leaves_the_table", || {
+        let servers = on_this_computer(&Family::v4());
+        let firewall = NftFirewall::new();
+        assert_eq!(install(&firewall), OWNED);
+        encrypted_dns_dropped(&firewall, &servers);
+        let before = count(&firewall);
+        // Something that nobody can talk to, in the socket's place.
+        let socket = firewall_socket();
+        let nothing = std::fs::File::open("/dev/null").unwrap();
+        // SAFETY: plain system calls on descriptors that are open. The
+        // table's owner is the socket, which the copy keeps open.
+        let copy = unsafe { libc::dup(socket) };
+        assert!(copy >= 0);
+        assert_eq!(unsafe { libc::dup2(nothing.as_raw_fd(), socket) }, socket);
+        let failed = firewall.install(RESOLVER_ADDRS, &DOH_PORTS);
+        assert!(matches!(failed, Err(DnsError::Os(_))), "{failed:?}");
+        // SAFETY: as above.
+        assert_eq!(unsafe { libc::dup3(copy, socket, libc::O_CLOEXEC) }, socket);
+        assert_eq!(unsafe { libc::close(copy) }, 0);
+        assert_eq!(firewall.dropped(), Ok(Some(before)));
+        encrypted_dns_dropped(&firewall, &servers);
+        assert_eq!(install(&firewall), OWNED);
+        firewall.remove(None).unwrap();
+        assert_eq!(tables(), "");
+    });
+}
+
+/// The kernel has the table and refuses to delete it, with the word that a
+/// kernel without nf_tables has for everything. `restore-dns` must not say
+/// that all is well. No kernel is known to do this, so one is played here.
+#[test]
+fn a_table_that_stays_is_no_success() {
+    in_its_own_network("a_table_that_stays_is_no_success", || {
+        let firewall = NftFirewall::new();
+        install(&firewall);
+        let (ours, kernel) = UnixDatagram::pair().unwrap();
+        let limit = Some(Duration::from_secs(5));
+        ours.set_read_timeout(limit).unwrap();
+        kernel.set_read_timeout(limit).unwrap();
+        // SAFETY: both are open. (The table goes with its socket here.)
+        assert!(unsafe { libc::dup2(ours.as_raw_fd(), firewall_socket()) } >= 0);
+        let played = std::thread::spawn(move || {
+            let mut question = [0; 1024];
+            let mut answer = |kind: u16, after: u32, body: &[u8]| {
+                kernel.recv(&mut question).unwrap();
+                let number = u32_at(&question, 8).unwrap() + after;
+                kernel.send(&message_bytes(kind, 0, number, body)).unwrap();
+            };
+            // "Is there a table?" Yes, with no flags.
+            let table = [vec![1, 0, 0, 0], attribute_bytes(2, &[0; 4])].concat();
+            answer(10 << 8, 0, &table);
+            // A batch that deletes it: its first order is refused.
+            let refusal = (-libc::EINVAL).to_ne_bytes();
+            answer(libc::NLMSG_ERROR as u16, 1, &refusal);
+        });
+        let removed = firewall.remove(None);
+        played.join().unwrap();
+        assert!(
+            matches!(&removed, Err(DnsError::Os(why)) if why.contains("still there")),
+            "{removed:?}"
+        );
     });
 }
 
