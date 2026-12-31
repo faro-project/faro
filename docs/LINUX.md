@@ -1510,6 +1510,14 @@ What they show:
 
 Run again after that: `rigs/dns.sh resolved`, now fifteen tests, with 255.4, 259.9 (with its socket units) and 249.11, `nm-resolved` (5) and the plain file's (15): all passed. `tests/dns_resolved.rs` (now 8) as `nobody`, eight times: all passed.
 
+**After a second check (the same day)** one more, a defect of that repair: while systemd-resolved ran but wasn't on the bus, its own socket was taken for another program's. A restart of `dbus.service` made Faro replace `/etc/resolv.conf`; from then on every look failed ("isn't on the bus to be asked"), and a server written there by hand was neither put right nor reported until systemd-resolved was restarted. The user is now also known from the owner of `/run/systemd/resolve`, and what the files say is judged without the bus. A new test, `it_runs_and_is_not_on_the_bus`, failed before with 255.4, 259.9 and 249.11 and passes now with each:
+
+- Looks from three threads during twenty restarts of systemd-resolved: of 6,516 with the three versions none was wrong. Before, 1,061 of 7,708 were (the one that was printed said that another program answers there).
+- The bus restarted: the link stays, nothing is reported, and 40 of 40 lookups are refused. An edit of `/etc/resolv.conf` after that is put right quietly, the next one reported as `dns_changed`, and the servers of another network (systemd-networkd restarted) are asked.
+- The service killed, the bus stopped, systemd-resolved started without it, then the service, then the bus, as may happen at a start of the computer: nothing is replaced or reported. A real start of a computer was not run.
+
+Run again after that: `rigs/dns.sh resolved`, now sixteen tests, with 255.4, 259.9 and 249.11, `nm-resolved`, now six (the bus restarted there, too: nothing is reported), and the plain file's (15): all passed. `tests/dns_resolved.rs` (now 9) as `nobody`, eight times: all passed.
+
 Stand-ins: the VPN is an empty tunnel with nobody at its other end; no server spoke DNS over TLS; the web page and the DNS servers are the test's own. Not run: real VPN programs, Firefox, a browser whose network's DNS server also offers DNS over HTTPS, Fedora's and Arch's own packages, SELinux, IPv6 with systemd-resolved, the installed service.
 
 ---
