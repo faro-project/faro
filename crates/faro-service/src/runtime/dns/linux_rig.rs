@@ -1000,9 +1000,7 @@ fn a_circle_with_a_limit_of_its_own_ends() {
     r.quick(10);
     let rounds = || asked.load(Ordering::Relaxed);
     assert_eq!(rounds(), 0);
-    // An error, which goes on to the next server, and no answer at all. (In this
-    // order: after the second, the circle's own silence is held against it for
-    // a minute, and no error goes there.)
+    // An error, which goes on to the next server, and no answer at all.
     for name in ["broken", "slow"] {
         let before = rounds();
         user(&format!("getent hosts {name}.{ALLOWED}"));
