@@ -106,6 +106,19 @@ pub fn sandboxed() -> bool {
     allowed(Place::here().check())
 }
 
+/// Whether this is the small computer that `rigs/vm.sh` makes, which has a
+/// kernel, a network and files of its own: the only other place for what
+/// [`sandboxed`] is asked about. Its kernel was started with a word for this,
+/// which nothing on a running computer can add.
+pub fn virtual_machine() -> Result<(), String> {
+    let line = std::fs::read_to_string("/proc/cmdline").unwrap_or_default();
+    if line.split_whitespace().any(|w| w == "faro_rig_vm") {
+        Ok(())
+    } else {
+        Err("this isn't the computer that rigs/vm.sh makes".into())
+    }
+}
+
 /// Whether this thread has a network of its own: another one than
 /// [`OUTER_NET`] names. An error where it hasn't, or where nothing says.
 pub fn own_network() -> Result<(), String> {

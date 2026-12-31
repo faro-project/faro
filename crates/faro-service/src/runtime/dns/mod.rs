@@ -39,6 +39,8 @@
 //! a [`DnsSetup`], so tests never touch the computer's DNS.
 
 mod keeper;
+#[cfg(all(test, target_os = "linux"))]
+mod linux_rig;
 mod resolver;
 #[cfg(test)]
 mod tests;

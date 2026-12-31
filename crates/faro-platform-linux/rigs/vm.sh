@@ -159,7 +159,7 @@ accel=(-accel tcg)
 LD_LIBRARY_PATH=$libs timeout --kill-after=5 "${VM_LIMIT:-600}" "$qemu_bin" "${own[@]}" "${accel[@]}" \
     -m 1024 -nic none -display none -monitor none -serial stdio -no-reboot \
     -kernel "$from"/boot/vmlinuz-* -initrd "$work/initrd" \
-    -append "console=ttyS0 quiet loglevel=3 panic=-1" < /dev/null > "$work/said" 2>&1 &
+    -append "console=ttyS0 quiet loglevel=3 panic=-1 faro_rig_vm" < /dev/null > "$work/said" 2>&1 &
 qemu=$!
 # As it comes.
 tail --pid=$qemu -n +1 -f "$work/said" | tr -d '\r'

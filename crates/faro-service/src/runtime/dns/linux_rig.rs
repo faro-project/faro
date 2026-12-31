@@ -1,0 +1,931 @@
+//! Layer 1 joined up on Linux: the real keeper, resolver and
+//! `faro_platform_linux::dns`, a network with DNS servers on it, and an
+//! ordinary user who looks names up.
+//!
+//! These tests write `/etc/resolv.conf` and listen on port 53. They run only
+//! in the throwaway copy of the computer that `rigs/sandbox.sh` makes, one in
+//! each, by `rigs/dns.sh`; anywhere else each fails before it has done
+//! anything. (The last one runs in the small computer of `rigs/vm.sh`.)
+//!
+//! What counts as blocked ([`Rig::filtered`]; a lookup that merely fails
+//! proves nothing): the network's servers answer *every* name with the address
+//! of a web page and write down what they are asked. Before Faro the blocked
+//! name opens that page. With Faro 40 lookups of it are refused, and no server
+//! was asked for it, while an allowed name is answered, asked by a socket of
+//! this process, which is the resolver's.
+//!
+//! Stand-ins: whoever writes `resolv.conf` as openresolv, Debian's
+//! `resolvconf` or Tailscale is this test, with their words. dhcpcd and nscd
+//! are the real ones.
+
+use super::*;
+use faro_core::clock::ManualClock;
+use faro_dnsfilter::FilterConfig;
+use faro_platform_linux::dns::{InPlace, LinuxSystemDns, LINUX_TARGET};
+use std::collections::BTreeSet;
+use std::io::{Read as _, Write as _};
+use std::net::{IpAddr, Ipv4Addr, TcpListener, UdpSocket};
+use std::os::fd::AsFd as _;
+use std::path::Path;
+use std::process::Command;
+use std::time::Instant;
+
+#[path = "../../../../faro-platform-linux/tests/common/guard.rs"]
+mod guard;
+#[path = "../../../../faro-platform-linux/tests/common/net.rs"]
+mod net;
+
+const RESOLV: &str = "/etc/resolv.conf";
+const STATE: &str = "/var/lib/faro";
+const BLOCKED: &str = "blocked.example";
+const ALLOWED: &str = "allowed.example";
+/// This computer, the network's two DNS servers, and the web page.
+const HERE: &str = "192.168.77.2";
+const FIRST: &str = "192.168.77.1";
+const SECOND: &str = "192.168.77.3";
+const PAGE: &str = "192.168.77.80";
+
+fn ip(s: &str) -> IpAddr {
+    s.parse().unwrap()
+}
+
+/// Every test's first line: this isn't the computer itself, or it fails.
+fn only_in_the_sandbox() {
+    if let Err(why) = guard::Place::here().check() {
+        panic!("nothing was done; run rigs/dns.sh: {why}");
+    }
+}
+
+fn until(what: &str, mut is: impl FnMut() -> bool) {
+    let end = Instant::now() + Duration::from_secs(30);
+    while !is() {
+        assert!(Instant::now() < end, "never: {what}. {}", now());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// How it stands, for a failure.
+fn now() -> String {
+    format!(
+        "resolv.conf:\n{}",
+        std::fs::read_to_string(RESOLV).unwrap_or_else(|e| e.to_string())
+    )
+}
+
+fn run(program: &str, args: &[&str]) -> String {
+    let out = Command::new(program)
+        .args(args)
+        .output()
+        .unwrap_or_else(|e| panic!("{program}: {e}"));
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    )
+}
+
+/// What `script` says, run by the ordinary user.
+fn user(script: &str) -> String {
+    let name = std::env::var("RIG_USER").unwrap();
+    assert_ne!(name, "root");
+    run("runuser", &["-u", &name, "--", "sh", "-c", script])
+}
+
+/// A question that a server was asked.
+#[derive(Debug, Clone)]
+struct Asked {
+    server: IpAddr,
+    name: String,
+    /// By a socket of this process, so by the resolver.
+    by_faro: bool,
+}
+
+type Log = Arc<Mutex<Vec<Asked>>>;
+
+/// Whether the UDP socket on this port of this computer (not of the
+/// network, whose thread asks) is this process's.
+fn ours(port: u16) -> bool {
+    // The first thread's network, which is the computer's.
+    let table = std::fs::read_to_string("/proc/self/net/udp").unwrap();
+    let inodes: BTreeSet<&str> = table
+        .lines()
+        .skip(1)
+        .map(|l| l.split_whitespace().collect::<Vec<_>>())
+        .filter(|f| f[1].ends_with(&format!(":{port:04X}")))
+        .map(|f| f[9])
+        .collect();
+    std::fs::read_dir("/proc/self/fd").unwrap().any(|e| {
+        std::fs::read_link(e.unwrap().path()).is_ok_and(|to| {
+            to.to_str()
+                .and_then(|t| t.strip_prefix("socket:[")?.strip_suffix(']'))
+                .is_some_and(|i| inodes.contains(i))
+        })
+    })
+}
+
+fn name_in(question: &[u8]) -> (String, usize) {
+    let (mut at, mut labels) = (12, Vec::new());
+    while question[at] != 0 {
+        let n = question[at] as usize;
+        labels.push(String::from_utf8_lossy(&question[at + 1..=at + n]).into_owned());
+        at += n + 1;
+    }
+    (labels.join(".").to_lowercase(), at + 1)
+}
+
+/// Every name is at `page`, but for those under the network's own suffix:
+/// after a refusal glibc looks there too (`blocked.example.home.example`).
+fn answer(question: &[u8], page: Ipv4Addr) -> Vec<u8> {
+    let (name, end) = name_in(question);
+    let nothing = name.ends_with(".home.example");
+    let for_a = !nothing && question[end..end + 2] == [0, 1];
+    let mut a = question[..end + 4].to_vec();
+    a[2..4].copy_from_slice(&[0x81, if nothing { 0x83 } else { 0x80 }]);
+    a[6..12].copy_from_slice(&[0, u8::from(for_a), 0, 0, 0, 0]);
+    if for_a {
+        a.extend([0xc0, 0x0c, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4]);
+        a.extend(page.octets());
+    }
+    a
+}
+
+/// Answer names at `at`, on this thread's network, until the process ends.
+fn dns_server(at: IpAddr, page: Ipv4Addr, log: Log) {
+    let s = UdpSocket::bind((at, 53)).unwrap();
+    std::thread::spawn(move || {
+        let mut buf = [0u8; 4096];
+        while let Ok((n, from)) = s.recv_from(&mut buf) {
+            log.lock().unwrap().push(Asked {
+                server: at,
+                name: name_in(&buf[..n]).0,
+                by_faro: ours(from.port()),
+            });
+            let _ = s.send_to(&answer(&buf[..n], page), from);
+        }
+    });
+}
+
+fn web_page(at: Ipv4Addr) {
+    let l = TcpListener::bind((at, 80)).unwrap();
+    std::thread::spawn(move || {
+        for c in l.incoming() {
+            let mut c = c.unwrap();
+            let mut asked = [0u8; 2048];
+            let n = c.read(&mut asked).unwrap_or(0);
+            let asked = String::from_utf8_lossy(&asked[..n]).into_owned();
+            let host = asked.lines().find_map(|l| l.strip_prefix("Host: "));
+            let page = format!("the page of {}\n", host.unwrap_or("nobody"));
+            let _ = write!(
+                c,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{page}",
+                page.len()
+            );
+        }
+    });
+}
+
+/// A cable `near` to another computer: `servers` answer names there, with
+/// `page`'s address, and `more` runs there too.
+fn network(
+    near: &'static str,
+    servers: &[&str],
+    page: &str,
+    log: &Log,
+    more: impl FnOnce() + Send + 'static,
+) {
+    let servers: Vec<IpAddr> = servers.iter().map(|s| ip(s)).collect();
+    let page: Ipv4Addr = page.parse().unwrap();
+    let log = log.clone();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let (go, gone) = std::sync::mpsc::channel::<()>();
+    let (ready, is_ready) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        // SAFETY: only this thread moves, and what it starts is there too.
+        assert_eq!(unsafe { libc::unshare(libc::CLONE_NEWNET) }, 0);
+        tx.send(std::fs::File::open("/proc/thread-self/ns/net").unwrap())
+            .unwrap();
+        gone.recv().unwrap();
+        for i in ["lo", "far"] {
+            net::up(i).unwrap();
+        }
+        for a in servers.iter().copied().chain([page.into()]) {
+            net::address("far", a, 24).unwrap();
+        }
+        for s in servers {
+            dns_server(s, page, log.clone());
+        }
+        web_page(page);
+        more();
+        ready.send(()).unwrap();
+        loop {
+            std::thread::park();
+        }
+    });
+    let there = rx.recv().unwrap();
+    net::cable(near, "far", there.as_fd()).unwrap();
+    net::up(near).unwrap();
+    go.send(()).unwrap();
+    is_ready.recv().unwrap();
+}
+
+/// The service's DNS half, as `runtime` starts it.
+struct Faro {
+    stop: watch::Sender<bool>,
+    tasks: tokio::task::JoinSet<()>,
+    filter: watch::Sender<EffectiveFilter>,
+    said: Arc<Mutex<Vec<String>>>,
+    clock: ManualClock,
+    status: watch::Receiver<crate::runtime::status::ServiceStatus>,
+}
+
+fn list(block: &[&str]) -> EffectiveFilter {
+    EffectiveFilter {
+        config: FilterConfig {
+            block: block.iter().map(|s| (*s).to_owned()).collect(),
+            ..FilterConfig::default()
+        },
+        list_version: Some(1),
+    }
+}
+
+struct Rig {
+    log: Log,
+    rt: tokio::runtime::Runtime,
+    asked: std::cell::Cell<u32>,
+}
+
+impl Rig {
+    fn new() -> Rig {
+        only_in_the_sandbox();
+        let rig = Rig::unplugged();
+        network("eth0", &[FIRST, SECOND], PAGE, &rig.log, || {});
+        net::address("eth0", ip(HERE), 24).unwrap();
+        net::default_route(ip(FIRST)).unwrap();
+        rig
+    }
+
+    fn unplugged() -> Rig {
+        // What the backend and the keeper say, for a failure.
+        let _ = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::INFO)
+            .with_test_writer()
+            .with_ansi(false)
+            .try_init();
+        std::fs::create_dir_all(STATE).unwrap();
+        Rig {
+            log: Log::default(),
+            rt: tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(4)
+                .enable_all()
+                .build()
+                .unwrap(),
+            asked: 0.into(),
+        }
+    }
+
+    /// The service starts, with no list yet.
+    fn faro(&self) -> Faro {
+        let _in = self.rt.enter();
+        let system = LinuxSystemDns::of_this_computer(Path::new(STATE));
+        let (stop, stop_rx) = watch::channel(false);
+        let (filter, filter_rx) = watch::channel(EffectiveFilter::default());
+        let (control, mut control_rx) = mpsc::channel(64);
+        let (status_tx, status) = crate::runtime::status::StatusTx::new();
+        let clock = ManualClock::new(1_800_000_000_000, 0);
+        let mut tasks = tokio::task::JoinSet::new();
+        spawn(
+            DnsParts {
+                setup: DnsSetup {
+                    listen: RESOLVER_LISTEN.to_vec(),
+                    system: Some(Arc::new(system)),
+                    firewall: None,
+                    upstreams: Vec::new(),
+                    check_every: Duration::from_secs(2),
+                },
+                dir: StateDir::open(STATE).unwrap(),
+                clock: Arc::new(clock.clone()),
+                filter: filter_rx,
+                swaps: Arc::default(),
+                control,
+                sink: Arc::new(RecordingSink::default()),
+                status: status_tx,
+            },
+            &mut tasks,
+            stop_rx,
+        );
+        let said = Arc::new(Mutex::new(Vec::new()));
+        let theirs = said.clone();
+        self.rt.spawn(async move {
+            while let Some(c) = control_rx.recv().await {
+                match c {
+                    Control::DnsEvents(bodies, done) => {
+                        let _ = done.send(bodies.len());
+                    }
+                    Control::Tamper(s) => theirs.lock().unwrap().push(format!("{s:?}")),
+                    Control::Restored(s) => {
+                        theirs.lock().unwrap().push(format!("restored {s:?}"));
+                    }
+                    _ => {}
+                }
+            }
+        });
+        Faro {
+            stop,
+            tasks,
+            filter,
+            said,
+            clock,
+            status,
+        }
+    }
+
+    /// The service starts and gets a list; the computer is pointed at it.
+    fn pointed(&self) -> Faro {
+        let f = self.faro();
+        f.filter.send(list(&[BLOCKED])).unwrap();
+        until("pointed", || f.running() && faros_file());
+        f
+    }
+
+    fn end(&self, mut f: Faro) {
+        f.stop.send(true).unwrap();
+        let _in = self.rt.enter();
+        let ended = tokio::time::timeout(Duration::from_secs(20), async {
+            while let Some(r) = f.tasks.join_next().await {
+                r.unwrap();
+            }
+        });
+        self.rt.block_on(ended).expect("it ends");
+        assert!(!Path::new(STATE).join("dns-original").exists());
+        assert!(!Path::new(STATE).join(crate::state::DNS_STATE_FILE).exists());
+    }
+
+    fn asked(&self) -> Vec<Asked> {
+        self.log.lock().unwrap().clone()
+    }
+
+    /// The blocked name opens its page.
+    fn unfiltered(&self, server: &str) {
+        self.log.lock().unwrap().clear();
+        let page = user(&format!(
+            "curl -sS --noproxy '*' --max-time 10 http://{BLOCKED}/"
+        ));
+        assert_eq!(page, format!("the page of {BLOCKED}\n"), "{}", now());
+        let all = self.asked();
+        assert!(!all.is_empty());
+        for a in all {
+            assert_eq!((a.server, a.by_faro), (ip(server), false), "{a:?}");
+        }
+    }
+
+    /// The rule in the module's documentation.
+    fn filtered(&self, server: &str) {
+        self.log.lock().unwrap().clear();
+        let found = user(&format!(
+            "for i in $(seq 40); do getent hosts {BLOCKED} && echo FOUND; echo $i; done | sort | uniq -c | sort -rn"
+        ));
+        assert!(!found.contains("FOUND"), "{found}\n{}", now());
+        assert_eq!(found.lines().count(), 40, "it was asked 40 times: {found}");
+        let page = user(&format!(
+            "curl -sS --noproxy '*' --max-time 10 http://{BLOCKED}/"
+        ));
+        assert!(page.contains("Could not resolve host"), "{page}");
+        for a in self.asked() {
+            assert!(!a.name.ends_with(BLOCKED), "{a:?}");
+            assert!(a.by_faro, "{a:?}");
+        }
+        self.log.lock().unwrap().clear();
+        // A name of its own each time, which nothing can have cached.
+        let n = self.asked.get() + 1;
+        self.asked.set(n);
+        let name = format!("n{n}.{ALLOWED}");
+        let page = user(&format!(
+            "curl -sS --noproxy '*' --max-time 10 http://{name}/"
+        ));
+        assert_eq!(page, format!("the page of {name}\n"), "{}", now());
+        let all = self.asked();
+        assert!(!all.is_empty());
+        for a in all {
+            assert_eq!(
+                (a.server, a.by_faro, a.name.as_str()),
+                (ip(server), true, name.as_str()),
+                "{a:?}"
+            );
+        }
+        println!("filtered: 40 of 40 refused, none asked of the network; {name} asked of {server} by the resolver");
+    }
+}
+
+impl Faro {
+    fn running(&self) -> bool {
+        self.status.borrow().dns.running
+    }
+
+    fn said(&self) -> Vec<String> {
+        self.said.lock().unwrap().clone()
+    }
+
+    fn quiet(&self) {
+        // Longer than a notification, the time to settle and a check.
+        std::thread::sleep(Duration::from_secs(4));
+        assert_eq!(self.said(), Vec::<String>::new());
+    }
+}
+
+fn faros_file() -> bool {
+    std::fs::read_to_string(RESOLV).is_ok_and(|t| t.contains("nameserver 127.0.0.1\n"))
+}
+
+/// As a shell script does it: into the file that is there.
+fn write(path: &str, text: &str) {
+    std::fs::write(path, text).unwrap();
+}
+
+/// As a careful program does it.
+fn replace(path: &str, text: &str) {
+    let new = format!("{path}.new");
+    std::fs::write(&new, text).unwrap();
+    std::fs::rename(new, path).unwrap();
+}
+
+fn by(who: &str, server: &str) -> String {
+    format!("# Generated by {who}\nsearch home.example\nnameserver {server}\n")
+}
+
+#[test]
+#[ignore = "run by rigs/dns.sh"]
+fn a_file_is_pointed_and_put_back_byte_for_byte() {
+    let r = Rig::new();
+    let mut original = by("hand", FIRST).into_bytes();
+    original.extend(b"# \xff no newline at the end");
+    std::fs::write(RESOLV, &original).unwrap();
+    r.unfiltered(FIRST);
+    // Without a list nothing is touched.
+    let f = r.faro();
+    until("listening", || UdpSocket::bind("127.0.0.1:53").is_err());
+    f.quiet();
+    assert_eq!(std::fs::read(RESOLV).unwrap(), original);
+    r.unfiltered(FIRST);
+    f.filter.send(list(&[BLOCKED])).unwrap();
+    until("pointed", || f.running() && faros_file());
+    r.filtered(FIRST);
+    assert!(now().contains("search home.example\n"));
+    // Another process that only looks.
+    let look = LinuxSystemDns::of_this_computer(Path::new(STATE))
+        .look()
+        .unwrap();
+    assert_eq!(look.in_place, InPlace::Whole);
+    f.quiet();
+    r.end(f);
+    assert_eq!(std::fs::read(RESOLV).unwrap(), original);
+    r.unfiltered(FIRST);
+}
+
+#[test]
+#[ignore = "run by rigs/dns.sh"]
+fn a_link_is_put_back_and_the_file_behind_it_followed() {
+    let r = Rig::new();
+    let behind = "/run/resolvconf/resolv.conf";
+    std::fs::create_dir(Path::new(behind).parent().unwrap()).unwrap();
+    write(behind, &by("resolvconf", FIRST));
+    std::fs::remove_file(RESOLV).unwrap();
+    std::os::unix::fs::symlink("../run/resolvconf/resolv.conf", RESOLV).unwrap();
+    r.unfiltered(FIRST);
+    let f = r.pointed();
+    r.filtered(FIRST);
+    // The computer comes to another network: written behind Faro's back.
+    replace(behind, &by("resolvconf", SECOND));
+    let asks_second = || {
+        user(&format!("getent hosts wait.{ALLOWED}"));
+        r.asked().last().is_some_and(|a| a.server == ip(SECOND))
+    };
+    until("the new server", asks_second);
+    r.filtered(SECOND);
+    f.quiet();
+    r.end(f);
+    assert_eq!(
+        std::fs::read_link(RESOLV).unwrap(),
+        Path::new("../run/resolvconf/resolv.conf")
+    );
+    r.unfiltered(SECOND);
+}
+
+#[test]
+#[ignore = "run by rigs/dns.sh"]
+fn a_new_lease_is_taken_in_quietly() {
+    let r = Rig::new();
+    write(RESOLV, &by("dhcpcd from eth0.dhcp", FIRST));
+    let f = r.pointed();
+    // Five leases in a few seconds, each way of writing.
+    for (i, server) in [SECOND, FIRST, SECOND, FIRST, SECOND].iter().enumerate() {
+        let text = by("dhcpcd from eth0.dhcp", server);
+        if i % 2 == 0 {
+            write(RESOLV, &text);
+        } else {
+            replace(RESOLV, &text);
+        }
+        until("taken in", faros_file);
+        r.filtered(server);
+    }
+    f.quiet();
+    r.end(f);
+    assert!(std::fs::read_to_string(RESOLV).unwrap() == by("dhcpcd from eth0.dhcp", SECOND));
+    r.unfiltered(SECOND);
+}
+
+#[test]
+#[ignore = "run by rigs/dns.sh"]
+fn an_edit_by_hand_is_put_right_and_the_second_is_reported() {
+    let r = Rig::new();
+    write(RESOLV, &by("hand", FIRST));
+    let f = r.pointed();
+    let edit = || {
+        write(RESOLV, &format!("nameserver {SECOND}\n"));
+        r.unfiltered(SECOND);
+        until("put right", faros_file);
+        r.filtered(FIRST);
+    };
+    edit();
+    f.quiet();
+    // Eleven minutes later it is the first again.
+    f.clock.advance(660_000);
+    edit();
+    f.quiet();
+    f.clock.advance(60_000);
+    edit();
+    until("reported", || !f.said().is_empty());
+    std::thread::sleep(Duration::from_secs(3));
+    let said = f.said();
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(said[0].contains("DnsChanged"), "{said:?}");
+    r.end(f);
+    assert_eq!(std::fs::read_to_string(RESOLV).unwrap(), by("hand", FIRST));
+    r.unfiltered(FIRST);
+}
+
+#[test]
+#[ignore = "run by rigs/dns.sh"]
+fn an_unknown_module_for_names_is_reported_once_pointed() {
+    let r = Rig::new();
+    write(RESOLV, &by("hand", FIRST));
+    write(
+        "/etc/nsswitch.conf",
+        "passwd: files\ngroup: files\nhosts: files tricky dns\n",
+    );
+    let f = r.faro();
+    f.quiet();
+    f.filter.send(list(&[BLOCKED])).unwrap();
+    until("pointed all the same", faros_file);
+    until("reported", || !f.said().is_empty());
+    assert!(f.said()[0].contains("DnsChanged"), "{:?}", f.said());
+    // (glibc hasn't got that module, and goes on to the next.)
+    r.filtered(FIRST);
+    // The line is put right: on again, after ten quiet minutes.
+    write(
+        "/etc/nsswitch.conf",
+        "passwd: files\ngroup: files\nhosts: files dns\n",
+    );
+    std::thread::sleep(Duration::from_secs(4));
+    f.clock.advance(660_000);
+    until("on again", || f.running());
+    r.end(f);
+    r.unfiltered(FIRST);
+}
+
+/// `set` fails at each thing it writes: the state folder on a disk with room
+/// for only so many files, then so many bytes; then `resolv.conf` itself.
+#[test]
+#[ignore = "run by rigs/dns.sh"]
+fn a_pointing_that_fails_half_way_leaves_nothing() {
+    only_in_the_sandbox();
+    let r = Rig::unplugged();
+    let _in = r.rt.enter();
+    let original = by("hand", FIRST);
+    write(RESOLV, &original);
+    let servers = Some(vec![ip("127.0.0.1")]);
+    let set = |servers: Option<Vec<IpAddr>>| {
+        LinuxSystemDns::of_this_computer(Path::new(STATE)).set(&[faro_platform::dns::DnsSetting {
+            id: LINUX_TARGET.into(),
+            servers,
+        }])
+    };
+    let as_it_was = |how: &str| {
+        assert_eq!(std::fs::read_to_string(RESOLV).unwrap(), original, "{how}");
+        assert_eq!(std::fs::read_dir(STATE).unwrap().count(), 0, "{how}");
+        let look = LinuxSystemDns::of_this_computer(Path::new(STATE)).look();
+        assert_eq!(look.unwrap().in_place, InPlace::Nothing, "{how}");
+    };
+    for limit in ["nr_inodes", "nr_blocks"] {
+        let mut failed = 0;
+        for n in 1.. {
+            assert!(n < 20, "{limit}: {failed}");
+            let how = format!("{limit}={n}");
+            let said = run("mount", &["-t", "tmpfs", "-o", &how, "tmpfs", STATE]);
+            assert_eq!(said, "");
+            let result = set(servers.clone());
+            if let Err(e) = &result {
+                println!("{how}: {e}");
+                as_it_was(&how);
+                failed += 1;
+            } else {
+                assert!(faros_file());
+                set(None).unwrap();
+                as_it_was(&how);
+            }
+            assert_eq!(run("umount", &[STATE]), "");
+            if result.is_ok() {
+                break;
+            }
+        }
+        assert!(failed >= 2, "{limit}: {failed}");
+    }
+    // As in a container.
+    write("/run/mounted", &original);
+    assert_eq!(run("mount", &["--bind", "/run/mounted", RESOLV]), "");
+    let e = set(servers.clone()).unwrap_err().to_string();
+    assert!(e.contains("mounted"), "{e}");
+    as_it_was("mounted on");
+    assert_eq!(run("umount", &[RESOLV]), "");
+    as_it_was("not any more");
+    // `chattr +i`, where the disk in memory can do it.
+    let said = run("chattr", &["+i", RESOLV]);
+    if said.is_empty() {
+        let e = set(servers).unwrap_err().to_string();
+        assert!(e.contains("immutable"), "{e}");
+        as_it_was("immutable");
+        assert_eq!(run("chattr", &["-i", RESOLV]), "");
+    } else {
+        println!("not tried, an immutable file: {said}");
+    }
+}
+
+const BACKUP: &str = "/etc/resolv.pre-tailscale-backup.conf";
+
+fn tailscale_up() {
+    std::fs::rename(RESOLV, BACKUP).unwrap();
+    replace(
+        RESOLV,
+        "# resolv.conf(5) file generated by tailscale\n# For more info, see https://tailscale.com/s/resolvconf-overwrite\n# DO NOT EDIT THIS FILE BY HAND -- CHANGES WILL BE OVERWRITTEN\n\nnameserver 100.100.100.100\nsearch tail.example\n",
+    );
+}
+
+fn tailscale_down() {
+    std::fs::rename(BACKUP, RESOLV).unwrap();
+}
+
+#[test]
+#[ignore = "run by rigs/dns.sh"]
+fn tailscales_own_file_is_a_vpn_and_not_an_edit() {
+    let r = Rig::new();
+    let original = by("hand", FIRST);
+    write(RESOLV, &original);
+    let f = r.pointed();
+    r.filtered(FIRST);
+    tailscale_up();
+    // The keeper believes it after five seconds of its clock.
+    until("reported", || {
+        f.clock.advance(1_000);
+        !f.said().is_empty()
+    });
+    assert!(f.said()[0].contains("Vpn"), "{:?}", f.said());
+    assert!(now().contains("generated by tailscale"), "left alone");
+    // It ends, and Faro's file is back without Faro.
+    tailscale_down();
+    assert!(faros_file());
+    r.filtered(FIRST);
+    until("on again", || {
+        f.clock.advance(60_000);
+        f.running()
+    });
+    assert!(
+        !f.said().iter().any(|s| s.contains("DnsChanged")),
+        "{:?}",
+        f.said()
+    );
+    // It starts again, and Faro ends first.
+    tailscale_up();
+    std::thread::sleep(Duration::from_secs(4));
+    r.end(f);
+    assert!(now().contains("generated by tailscale"), "left alone");
+    tailscale_down();
+    assert_eq!(std::fs::read_to_string(RESOLV).unwrap(), original);
+    r.unfiltered(FIRST);
+}
+
+#[test]
+#[ignore = "run by rigs/dns.sh"]
+fn a_vpn_through_resolvconf_keeps_the_filter_on() {
+    let r = Rig::new();
+    write(RESOLV, &by("resolvconf", FIRST));
+    let f = r.pointed();
+    r.filtered(FIRST);
+    network("vpn0", &["10.8.0.1"], "10.8.0.80", &r.log, || {});
+    net::address("vpn0", ip("10.8.0.2"), 24).unwrap();
+    write(RESOLV, &by("resolvconf", "10.8.0.1"));
+    until("taken in", faros_file);
+    r.filtered("10.8.0.1");
+    write(RESOLV, &by("resolvconf", FIRST));
+    until("given back", faros_file);
+    r.filtered(FIRST);
+    f.quiet();
+    r.end(f);
+    r.unfiltered(FIRST);
+}
+
+/// The real nscd, told by its own configuration not to look at
+/// `resolv.conf`: what it forgets, it forgets because Faro says so.
+#[test]
+#[ignore = "run by rigs/dns.sh"]
+fn nscd_forgets_what_it_had() {
+    let r = Rig::new();
+    write(RESOLV, &by("hand", FIRST));
+    write(
+        "/etc/nscd.conf",
+        "enable-cache hosts yes\npositive-time-to-live hosts 3600\ncheck-files hosts no\nshared hosts no\npersistent hosts no\n",
+    );
+    std::fs::create_dir_all("/run/nscd").unwrap();
+    assert_eq!(run("nscd", &[]), "");
+    until("nscd", || Path::new("/run/nscd/socket").exists());
+    let times = |name: &str| r.asked().iter().filter(|a| a.name == name).count();
+    let found = |name: &str| !user(&format!("getent ahostsv4 {name}")).is_empty();
+    let later = format!("later.{ALLOWED}");
+    for name in [BLOCKED, &later] {
+        assert!(found(name));
+        let once = times(name);
+        assert!(once > 0 && found(name));
+        assert_eq!(times(name), once, "nscd has it");
+    }
+    let f = r.pointed();
+    until("forgotten", || !found(BLOCKED));
+    assert!(found(&later));
+    // One more site on the list, which nscd has.
+    f.filter.send(list(&[BLOCKED, &later])).unwrap();
+    until("forgotten, too", || !found(&later));
+    r.end(f);
+    until("given back", || found(BLOCKED));
+}
+
+/// A DHCP server that gives this computer its address and says `dns`.
+fn dhcp_server(dns: Arc<Mutex<Ipv4Addr>>) {
+    use std::os::fd::AsRawFd as _;
+    let s = UdpSocket::bind("0.0.0.0:67").unwrap();
+    s.set_broadcast(true).unwrap();
+    // No checksum, which a cable in memory leaves unfinished.
+    let on: libc::c_int = 1;
+    // SAFETY: an option that is a number.
+    let set = unsafe {
+        libc::setsockopt(
+            s.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_NO_CHECK,
+            (&raw const on).cast(),
+            size_of_val(&on) as libc::socklen_t,
+        )
+    };
+    assert_eq!(set, 0);
+    std::thread::spawn(move || {
+        let mut m = [0u8; 1500];
+        while let Ok((n, _)) = s.recv_from(&mut m) {
+            let mut options = &m[240..n];
+            let mut kind = 0;
+            while let [code @ 1..=254, len, rest @ ..] = options {
+                if *code == 53 {
+                    kind = rest[0];
+                }
+                options = &rest[*len as usize..];
+            }
+            // Discover: an offer; request: yes.
+            let answer = match kind {
+                1 => 2,
+                3 => 5,
+                _ => continue,
+            };
+            let quad = |a: &str| a.parse::<Ipv4Addr>().unwrap().octets();
+            let mut a = m[..240].to_vec();
+            a[0] = 2;
+            a[16..20].copy_from_slice(&quad(HERE));
+            a[20..24].copy_from_slice(&quad(FIRST));
+            a.extend([53, 1, answer, 54, 4]);
+            a.extend(quad(FIRST));
+            a.extend([51, 4, 0, 0, 14, 16, 1, 4, 255, 255, 255, 0, 3, 4]);
+            a.extend(quad(FIRST));
+            a.extend([6, 4]);
+            a.extend(dns.lock().unwrap().octets());
+            a.extend([15, 12]);
+            a.extend(b"home.example");
+            a.push(255);
+            a.resize(300, 0);
+            let _ = s.send_to(&a, "255.255.255.255:68");
+        }
+    });
+}
+
+#[test]
+#[ignore = "run by rigs/dns.sh"]
+fn the_real_dhcpcd() {
+    only_in_the_sandbox();
+    let r = Rig::unplugged();
+    std::fs::remove_file(RESOLV).unwrap();
+    let dns = Arc::new(Mutex::new(FIRST.parse().unwrap()));
+    let theirs = dns.clone();
+    network("eth0", &[FIRST, SECOND], PAGE, &r.log, move || {
+        net::default_route(ip(HERE)).unwrap();
+        dhcp_server(theirs);
+    });
+    let dhcpcd = |args: &[&str]| println!("dhcpcd {args:?}: {}", run("dhcpcd", args));
+    dhcpcd(&["-4", "--noarp", "eth0"]);
+    until("dhcpcd's file", || {
+        std::fs::read_to_string(RESOLV).is_ok_and(|t| t.contains(FIRST))
+    });
+    let original = std::fs::read_to_string(RESOLV).unwrap();
+    println!("{original}");
+    assert!(original.starts_with("# Generated by dhcpcd"));
+    r.unfiltered(FIRST);
+    let f = r.pointed();
+    r.filtered(FIRST);
+    for server in [SECOND, FIRST] {
+        *dns.lock().unwrap() = server.parse().unwrap();
+        dhcpcd(&["-n", "-4", "eth0"]);
+        until("the new server", || {
+            user(&format!("getent hosts wait.{ALLOWED}"));
+            faros_file()
+                && r.asked()
+                    .last()
+                    .is_some_and(|a| a.server == ip(server) && a.by_faro)
+        });
+        r.filtered(server);
+    }
+    f.quiet();
+    r.end(f);
+    assert_eq!(std::fs::read_to_string(RESOLV).unwrap(), original);
+    r.unfiltered(FIRST);
+    dhcpcd(&["-x", "-4", "eth0"]);
+}
+
+/// In the small computer of `rigs/vm.sh`, whose kernel has IPv6: both of the
+/// resolver's addresses are listened on, and each answers.
+#[test]
+#[ignore = "run by rigs/dns.sh vm"]
+fn both_addresses_answer() {
+    if let Err(why) = guard::virtual_machine() {
+        panic!("nothing was done; run rigs/dns.sh vm: {why}");
+    }
+    let server = "192.0.2.1";
+    let r = Rig::unplugged();
+    net::up("lo").unwrap();
+    net::address("lo", ip(server), 32).unwrap();
+    dns_server(ip(server), PAGE.parse().unwrap(), r.log.clone());
+    write(RESOLV, &by("hand", server));
+    write("/etc/nsswitch.conf", "hosts: files dns\n");
+    let getent = |name: &str| run("getent", &["ahostsv4", name]);
+    assert!(getent(BLOCKED).contains(PAGE), "{}", getent(BLOCKED));
+    let f = r.pointed();
+    assert!(
+        now().contains("nameserver 127.0.0.1\nnameserver ::1\n"),
+        "{}",
+        now()
+    );
+    let faros = std::fs::read_to_string(RESOLV).unwrap();
+    f.quiet();
+    // Each alone, as `getent` finds it.
+    for only in ["127.0.0.1", "::1"] {
+        // (Seen as an edit within a second; long enough for these.)
+        let s = UdpSocket::bind(if only == "::1" {
+            "[::1]:0"
+        } else {
+            "127.0.0.1:0"
+        })
+        .unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        for (name, code) in [(BLOCKED, 3), (ALLOWED, 0)] {
+            let mut q = vec![0, 7, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0];
+            for l in name.split('.') {
+                q.push(l.len() as u8);
+                q.extend(l.bytes());
+            }
+            q.extend([0, 0, 1, 0, 1]);
+            s.send_to(&q, (ip(only), 53)).unwrap();
+            let mut buf = [0u8; 512];
+            let (n, from) = s.recv_from(&mut buf).unwrap();
+            assert_eq!((from.ip(), buf[3] & 15), (ip(only), code), "{name}");
+            // The same over TCP.
+            let mut t = std::net::TcpStream::connect((ip(only), 53)).unwrap();
+            t.write_all(&(q.len() as u16).to_be_bytes()).unwrap();
+            t.write_all(&q).unwrap();
+            let mut len = [0u8; 2];
+            t.read_exact(&mut len).unwrap();
+            let mut tcp = vec![0u8; u16::from_be_bytes(len) as usize];
+            t.read_exact(&mut tcp).unwrap();
+            assert_eq!(tcp[3] & 15, code, "{name}");
+            println!("{only}, UDP and TCP: {name}: code {code}, {n} bytes");
+        }
+    }
+    replace(RESOLV, &faros.replace("nameserver 127.0.0.1\n", ""));
+    assert_eq!(getent(BLOCKED), "", "over [::1] alone");
+    assert!(getent(ALLOWED).contains(PAGE), "over [::1] alone");
+    println!("getent over [::1] alone: refused, and answered");
+    until("put right", faros_file);
+    r.end(f);
+    assert_eq!(std::fs::read_to_string(RESOLV).unwrap(), by("hand", server));
+    assert!(getent(BLOCKED).contains(PAGE));
+}
