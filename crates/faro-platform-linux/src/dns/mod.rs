@@ -45,13 +45,18 @@
 //!   must be put right.
 //! * **Anybody else:** a change, and never the new original. Also a VPN client
 //!   that leaves no word of itself. The servers it names are asked all the
-//!   same, but only once the ones known until then fail: those may be out of
-//!   reach now, and then no name at all would be found. Never before them: what
-//!   a stranger names may not work here at all. And never an address of this
-//!   computer itself: such a client's forwarder may well ask whoever
-//!   `resolv.conf` names, so Faro, and lookups would go round in a circle. (One
-//!   whose address no interface has is met by the resolver, which leaves a
-//!   server that fails it: `faro_dnsfilter::session`.)
+//!   same, since the ones known until then may be out of reach now, and then no
+//!   name at all would be found. But they stand behind those in the list, for
+//!   what a stranger names may not work here at all. The resolver keeps to
+//!   the order (`faro_dnsfilter::failover` has the rule): a stranger's server
+//!   gets the lookups that a known one answered with an error, and all of them
+//!   from when a known one left one unanswered (a single slow name is enough)
+//!   until that one answers again, which is tried at once and then every
+//!   second in which something is looked up. An error from the stranger's goes
+//!   back to the known one. Never an address of this computer itself: such a
+//!   client's forwarder may well ask whoever `resolv.conf` names, so Faro, and
+//!   lookups would go round in a circle. One whose address no interface has is
+//!   asked, and the resolver ends the circle.
 //!
 //! They are known by their words in the file. Debian's `dhclient` leaves none;
 //! it is known by its lease, which names the same servers.

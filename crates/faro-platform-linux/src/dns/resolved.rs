@@ -415,12 +415,14 @@ pub struct Around<'a> {
 /// would ask for any name, a VPN's first (only it knows its names); the global
 /// ones; those of a `resolv.conf` of somebody else's.
 ///
-/// Faro's resolver goes on to the next at the first silence and stays there,
-/// so nothing may be in the list that doesn't know every name as well as the
-/// others. The servers of a link that is asked for its own domains only, and
-/// resolved's public ones for want of any, are given only if there is nothing
-/// else; and those last ones not to a computer that is offline, which would
-/// then be pointed before it has a network.
+/// Faro's resolver asks them in this order (`faro_dnsfilter::failover`): one
+/// that is silent is passed over until it answers again, and an error goes on
+/// to the next. "No such name" is the answer, whoever gives it, so nothing may
+/// be in the list that doesn't know every name as well as the others. The
+/// servers of a link that is asked for its own domains only, and resolved's
+/// public ones for want of any, are given only if there is nothing else; and
+/// those last ones not to a computer that is offline, which would then be
+/// pointed before it has a network.
 pub fn upstreams(state: &State, note: Option<&Note>, around: &Around<'_>) -> Vec<IpAddr> {
     let mut links: Vec<&Link> = state.links.iter().collect();
     links.sort_by_key(|l| (!l.takes_all(), !l.vpn, l.index));

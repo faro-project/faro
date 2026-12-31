@@ -44,32 +44,35 @@
 //!   apps fail fast rather than wait. Faro never falls back to a resolver of
 //!   its own choosing.
 //! * **Failover.** When a query sent to the preferred resolver times out,
-//!   the next one becomes preferred. The client retries on its own. A query
-//!   that can't even be sent there ([`FramedSession::failed`]: no route, no
-//!   IPv6) goes to the next one at once, and to each at most once.
-//! * **A resolver that leads back here** (a VPN's forwarder that asks
-//!   whoever the computer asks, so the filter) makes copies of a query
-//!   faster than any of them times out. So one that is given up because
-//!   [`MAX_PENDING`] are in flight counts against its resolver as well.
+//!   the next one becomes preferred, until one sent to it does. The client
+//!   retries on its own. That is [`Failover::Stay`], which every session has
+//!   unless its caller chose [`Failover::InOrder`]
+//!   ([`FramedSession::set_failover`]): there the first resolver is gone back
+//!   to, an error goes on to the next, and a circle ends
+//!   ([`failover`](crate::failover) has the rule).
+//! * **A query that can't be sent** ([`FramedSession::failed`]: no route, no
+//!   IPv6) goes to the next resolver at once, and to each at most once. Which
+//!   one is preferred stays as it is.
 //! * **Upstreams that would loop** are refused ([`Framer::upstream_addr`]):
 //!   loopback (where a computer's resolver itself listens) and the
 //!   tunnel's own addresses, among others.
 //!
 //! **Privacy.** The session holds a forwarded query (and so its name) only
 //! while it is in flight: until its answer comes back, it fails, or it
-//! times out. At most [`MAX_PENDING`] are held, each at most
+//! times out. (Under [`Failover::InOrder`] also up to as many copies,
+//! as briefly.) At most [`MAX_PENDING`] are held, each at most
 //! [`MAX_QUERY`] bytes, so an app flooding the tunnel can't make it hold
 //! more than 2 MiB of them. Its `Debug` output never shows one.
 
 use crate::dns::{self, DnsQuery};
+use crate::failover::{Failover, InOrder, ALIKE_AND_FAILED, MAX_ALIKE, PATIENCE_MS};
 use crate::framer::{Framer, IpFramer, MessageFramer, MessageReply};
 use crate::{Action, AnswerCheck, BurstCandidate, Engine, Reject};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::fmt;
 use std::net::SocketAddr;
 
-/// Most queries in flight. When full, the oldest is given up, as if it were
-/// overdue.
+/// Most queries in flight. When full, the oldest is given up.
 pub const MAX_PENDING: usize = 512;
 /// Largest query forwarded. Real ones are a few hundred bytes, EDNS
 /// padding included; a larger one gets `SERVFAIL`.
@@ -96,6 +99,12 @@ pub enum Skipped {
     WrongQuestion,
     /// A UDP answer to a query that is being fetched over TCP.
     AwaitingTcp,
+    /// The answer to a copy ([`FramedSession::next_step`]) of a query that has
+    /// been answered.
+    Copy,
+    /// Not good enough, and the query's copy is on its way to a resolver that
+    /// may have a better answer.
+    Waits,
     /// The reply could not be built (an answer too large for a datagram).
     Unbuildable,
 }
@@ -177,11 +186,18 @@ struct Pending<R> {
     reply_to: R,
     /// The client's query, with the client's id.
     query: Vec<u8>,
+    question: Question,
     server: SocketAddr,
     sent_ms: i64,
     tcp: bool,
-    /// The resolvers it was sent to, or tried to be.
-    tries: usize,
+    /// The same wherever it is sent.
+    lookup: u64,
+    /// How many had been sent with this one.
+    number: u64,
+    /// The resolvers it was sent to, or tried to be; `server` is the last.
+    tried: Vec<SocketAddr>,
+    /// What an earlier one of them answered, if a later one has nothing better.
+    best: Option<Vec<u8>>,
 }
 
 impl<R> Pending<R> {
@@ -191,8 +207,7 @@ impl<R> Pending<R> {
         } else {
             UDP_TIMEOUT_MS
         };
-        // A clock that jumped back counts as time passing.
-        now_ms.saturating_sub(self.sent_ms).unsigned_abs() > limit.unsigned_abs()
+        overdue(self.sent_ms, now_ms, limit)
     }
 
     /// The parsed query. It parsed when it was stored, so this always
@@ -203,11 +218,7 @@ impl<R> Pending<R> {
 
     /// The query as it goes upstream: the session's id in front.
     fn upstream(&self, id: u16) -> Vec<u8> {
-        let mut q = self.query.clone();
-        if let Some(head) = q.get_mut(..2) {
-            head.copy_from_slice(&id.to_be_bytes());
-        }
-        q
+        with_id(&self.query, id)
     }
 }
 
@@ -219,9 +230,77 @@ impl<R: fmt::Debug> fmt::Debug for Pending<R> {
             .field("server", &self.server)
             .field("sent_ms", &self.sent_ms)
             .field("tcp", &self.tcp)
-            .field("tries", &self.tries)
+            .field("tried", &self.tried)
+            .field("best_bytes", &self.best.as_ref().map(Vec::len))
             .finish()
     }
+}
+
+/// A copy of a query for a resolver that is passed over, to see whether it is
+/// back.
+struct Again {
+    server: SocketAddr,
+    /// The one it is a copy of.
+    lookup: u64,
+    query: Vec<u8>,
+    now_ms: i64,
+    /// Its id and number once [`FramedSession::next_step`] gave it out.
+    sent: Option<(u16, u64)>,
+}
+
+impl Again {
+    fn expired(&self, now_ms: i64) -> bool {
+        overdue(self.now_ms, now_ms, UDP_TIMEOUT_MS)
+    }
+}
+
+/// A clock that jumped back counts as time passing.
+fn overdue(sent_ms: i64, now_ms: i64, limit: i64) -> bool {
+    now_ms.saturating_sub(sent_ms).unsigned_abs() > limit.unsigned_abs()
+}
+
+/// `query` with this id in front.
+fn with_id(query: &[u8], id: u16) -> Vec<u8> {
+    let mut q = query.to_vec();
+    if let Some(head) = q.get_mut(..2) {
+        head.copy_from_slice(&id.to_be_bytes());
+    }
+    q
+}
+
+/// What a query asks, the same for all that ask the same in whatever case.
+#[derive(Clone, PartialEq, Eq)]
+struct Question(Vec<u8>);
+
+impl Question {
+    fn of(query: &[u8]) -> Question {
+        let Ok(q) = dns::parse_query(query) else {
+            return Question(Vec::new());
+        };
+        // (`DnsName` is in lower case.)
+        let mut all = q.name.as_str().as_bytes().to_vec();
+        all.extend(q.qtype.to_be_bytes());
+        all.extend(q.qclass.to_be_bytes());
+        Question(all)
+    }
+}
+
+/// Whether `answer` repeats the question of `query`, byte for byte.
+fn same_question(query: &[u8], answer: &[u8]) -> bool {
+    dns::parse_query(query).is_ok_and(|q| {
+        let q = q.question_bytes();
+        answer.get(4..6) == Some(&[0u8, 1][..]) && answer.get(12..12 + q.len()) == Some(q)
+    })
+}
+
+/// Why a query needs a resolver.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Why {
+    New,
+    /// It couldn't be sent to another.
+    Unsent,
+    /// Another answered this lookup with an error.
+    Error(u64),
 }
 
 /// The session of a packet tunnel (the iPhone, Android): IP packets in,
@@ -239,7 +318,14 @@ pub struct FramedSession<F: Framer> {
     framer: F,
     upstreams: Vec<SocketAddr>,
     preferred: usize,
+    /// With [`Failover::InOrder`], in the place of `preferred`.
+    in_order: Option<InOrder>,
+    /// Queries sent, copies too.
+    sent: u64,
     pending: HashMap<u16, Pending<F::ReplyTo>>,
+    again: Vec<Again>,
+    /// Whom not to ask what, while anything like it is in flight there.
+    shut: Vec<(SocketAddr, Question)>,
     rng: u64,
     bursts: Vec<BurstCandidate>,
 }
@@ -252,7 +338,10 @@ impl<F: Framer> fmt::Debug for FramedSession<F> {
             .field("engine", &self.engine)
             .field("upstreams", &self.upstreams)
             .field("preferred", &self.preferred)
+            .field("in_order", &self.in_order)
             .field("pending", &self.pending)
+            .field("again", &self.again.len())
+            .field("shut", &self.shut.len())
             .field("bursts", &self.bursts)
             .finish()
     }
@@ -321,13 +410,31 @@ impl<F: Framer> FramedSession<F> {
             framer,
             upstreams: Vec::new(),
             preferred: 0,
+            in_order: None,
+            sent: 0,
             pending: HashMap::new(),
+            again: Vec::new(),
+            shut: Vec::new(),
             rng: seed,
             bursts: Vec::new(),
         };
         let r = s.next_random();
         s.framer.seed(r);
         s
+    }
+
+    /// How to go from one resolver to another. A caller that chooses
+    /// [`Failover::InOrder`] calls [`Self::next_step`] after each query, and
+    /// about once a second.
+    pub fn set_failover(&mut self, how: Failover) {
+        self.preferred = 0;
+        self.again.clear();
+        self.shut.clear();
+        self.in_order = (how == Failover::InOrder).then(|| {
+            let mut o = InOrder::default();
+            o.reset(self.upstreams.len());
+            o
+        });
     }
 
     pub fn engine(&self) -> &Engine {
@@ -360,6 +467,11 @@ impl<F: Framer> FramedSession<F> {
         if kept != self.upstreams {
             self.upstreams = kept;
             self.preferred = 0;
+            self.again.clear();
+            self.shut.clear();
+            if let Some(o) = &mut self.in_order {
+                o.reset(self.upstreams.len());
+            }
         }
         &self.upstreams
     }
@@ -371,7 +483,11 @@ impl<F: Framer> FramedSession<F> {
 
     /// The resolver new queries go to.
     pub fn preferred_upstream(&self) -> Option<SocketAddr> {
-        self.upstreams.get(self.preferred).copied()
+        let at = match &self.in_order {
+            Some(o) => o.first(|_| true)?,
+            None => self.preferred,
+        };
+        self.upstreams.get(at).copied()
     }
 
     /// Queries in flight.
@@ -403,53 +519,254 @@ impl<F: Framer> FramedSession<F> {
         if self.upstreams.is_empty() || payload.len() > MAX_QUERY {
             return self.error_reply(&reply_to, payload, Rcode::ServFail);
         }
+        let question = Question::of(payload);
         if self.pending.len() >= MAX_PENDING {
+            if self.in_order.is_some() && self.comes_round(&question) {
+                return self.error_reply(&reply_to, payload, Rcode::ServFail);
+            }
             let oldest = self
                 .pending
                 .iter()
                 .min_by_key(|(_, p)| p.sent_ms)
                 .map(|(id, _)| *id);
-            if let Some(p) = oldest.and_then(|id| self.pending.remove(&id)) {
-                self.move_on_from(p.server);
+            if let Some(id) = oldest {
+                self.pending.remove(&id);
             }
         }
-        self.send(reply_to, payload.to_vec(), 1, now_ms)
-    }
-
-    /// To the preferred resolver, under a new id.
-    fn send(
-        &mut self,
-        reply_to: F::ReplyTo,
-        query: Vec<u8>,
-        tries: usize,
-        now_ms: i64,
-    ) -> FramedStep<F::Reply> {
-        let Some(server) = self.preferred_upstream() else {
-            return self.error_reply(&reply_to, &query, Rcode::ServFail);
+        let Some(server) = self.pick(&question, &[], Why::New) else {
+            return self.error_reply(&reply_to, payload, Rcode::ServFail);
         };
-        let pending = Pending {
+        self.sent += 1;
+        let lookup = self.sent;
+        self.copy_for_those_passed(payload, lookup, server, now_ms);
+        let p = Pending {
             reply_to,
-            query,
+            query: payload.to_vec(),
+            question,
             server,
             sent_ms: now_ms,
             tcp: false,
-            tries,
+            lookup,
+            number: 0,
+            tried: Vec::new(),
+            best: None,
         };
+        self.send(p, server, now_ms)
+    }
+
+    /// To `server`, under a new id.
+    fn send(
+        &mut self,
+        mut p: Pending<F::ReplyTo>,
+        server: SocketAddr,
+        now_ms: i64,
+    ) -> FramedStep<F::Reply> {
+        self.sent += 1;
+        p.number = self.sent;
+        p.server = server;
+        p.sent_ms = now_ms;
+        p.tcp = false;
+        p.tried.push(server);
         let id = self.free_id();
         let step = FramedStep::Send {
             server,
-            payload: pending.upstream(id),
+            payload: p.upstream(id),
         };
-        self.pending.insert(id, pending);
+        self.pending.insert(id, p);
         step
     }
 
-    /// `server` failed a query: if it is the preferred resolver, the next one
-    /// is from now on.
-    fn move_on_from(&mut self, server: SocketAddr) {
-        if self.preferred_upstream() == Some(server) {
-            self.preferred = (self.preferred + 1) % self.upstreams.len();
+    /// The resolver for `question`, which `tried` have had.
+    fn pick(&mut self, question: &Question, tried: &[SocketAddr], why: Why) -> Option<SocketAddr> {
+        self.reopen();
+        loop {
+            let upstreams = &self.upstreams;
+            let open = |i: usize| {
+                let server = upstreams[i];
+                let shut = |(s, q): &(SocketAddr, Question)| (*s, q) == (server, question);
+                !tried.contains(&server) && !self.shut.iter().any(shut)
+            };
+            let Some(o) = &self.in_order else {
+                let n = upstreams.len();
+                let mut next = (0..n).map(|k| (self.preferred + k) % n);
+                return next.find(|i| open(*i)).map(|i| upstreams[i]);
+            };
+            let i = match why {
+                Why::New | Why::Unsent => o.first(open)?,
+                Why::Error(lookup) => {
+                    o.after_error(open, |i| self.copy_of(lookup, upstreams[i]).is_some())?
+                }
+            };
+            let server = upstreams[i];
+            // (The first is spared the count.)
+            if i == 0 || self.alike_at(server, question) < MAX_ALIKE {
+                return Some(server);
+            }
+            self.shut.push((server, question.clone()));
         }
+    }
+
+    /// The copy of this lookup that is on its way to `server`.
+    fn copy_of(&self, lookup: u64, server: SocketAddr) -> Option<usize> {
+        let of_this = |a: &Again| (a.lookup, a.server) == (lookup, server) && a.sent.is_some();
+        self.again.iter().position(of_this)
+    }
+
+    fn alike_at(&self, server: SocketAddr, question: &Question) -> usize {
+        let there = self.pending.values().filter(|p| p.server == server);
+        there.filter(|p| p.question == *question).count()
+    }
+
+    fn shut_out(&mut self, server: SocketAddr, question: &Question) {
+        let it = (server, question.clone());
+        if !self.shut.contains(&it) {
+            self.shut.push(it);
+        }
+    }
+
+    fn reopen(&mut self) {
+        let pending = &self.pending;
+        self.shut.retain(|(server, question)| {
+            let like = |p: &Pending<_>| (p.server, &p.question) == (*server, question);
+            pending.values().any(like)
+        });
+    }
+
+    /// As many as can be are in flight. Whether `question` is one of them,
+    /// come round again; then it isn't asked where they are.
+    fn comes_round(&mut self, question: &Question) -> bool {
+        let like = self.pending.values().filter(|p| p.question == *question);
+        let at: BTreeSet<SocketAddr> = like.map(|p| p.server).collect();
+        for server in &at {
+            self.shut_out(*server, question);
+        }
+        !at.is_empty()
+    }
+
+    /// `query` goes to `server`: those before it that are passed over get a
+    /// copy, if it is time.
+    fn copy_for_those_passed(
+        &mut self,
+        query: &[u8],
+        lookup: u64,
+        server: SocketAddr,
+        now_ms: i64,
+    ) {
+        let at = self.place(server);
+        let (Some(o), Some(at)) = (&mut self.in_order, at) else {
+            return;
+        };
+        for i in o.retry(at, now_ms) {
+            if self.again.len() < MAX_PENDING {
+                self.again.push(Again {
+                    server: self.upstreams[i],
+                    lookup,
+                    query: query.to_vec(),
+                    now_ms,
+                    sent: None,
+                });
+            }
+        }
+    }
+
+    /// With [`Failover::InOrder`]: what else is to be done now. Perform it like
+    /// any other step, until this is `None`; after each query, and about once a
+    /// second. It is a copy of a query for a resolver that is passed over, to
+    /// see whether it is back, or an answer that was kept back for a better one
+    /// long enough.
+    pub fn next_step(&mut self, now_ms: i64) -> Option<FramedStep<F::Reply>> {
+        if let Some(at) = self.again.iter().position(|a| a.sent.is_none()) {
+            let id = self.free_id();
+            self.sent += 1;
+            let a = self.again.get_mut(at)?;
+            a.sent = Some((id, self.sent));
+            return Some(FramedStep::Send {
+                server: a.server,
+                payload: with_id(&a.query, id),
+            });
+        }
+        let late = |p: &Pending<_>| p.best.is_some() && overdue(p.sent_ms, now_ms, PATIENCE_MS);
+        let id = self
+            .pending
+            .iter()
+            .find(|(_, p)| late(p))
+            .map(|(id, _)| *id)?;
+        let p = self.pending.remove(&id)?;
+        let at = self.place(p.server);
+        let o = self.in_order.as_ref();
+        if at.is_some_and(|at| o.is_some_and(|o| o.is_passed_over(at))) {
+            self.miss(p.server, p.number, now_ms);
+        }
+        // What it does with this one still counts.
+        if self.again.len() < MAX_PENDING {
+            self.again.push(Again {
+                server: p.server,
+                lookup: p.lookup,
+                query: p.query.clone(),
+                now_ms: p.sent_ms,
+                sent: Some((id, p.number)),
+            });
+        }
+        let best = p.best.as_deref()?;
+        Some(self.finish(&p, best, now_ms, true))
+    }
+
+    fn place(&self, server: SocketAddr) -> Option<usize> {
+        self.upstreams.iter().position(|s| *s == server)
+    }
+
+    /// On to the next resolver with `p`, else back to the client with the best
+    /// there was.
+    fn pass_on(
+        &mut self,
+        mut p: Pending<F::ReplyTo>,
+        why: Why,
+        now_ms: i64,
+        screen_on: bool,
+    ) -> FramedStep<F::Reply> {
+        if let Some(server) = self.pick(&p.question, &p.tried, why) {
+            if why == Why::Unsent {
+                self.copy_for_those_passed(&p.query, p.lookup, server, now_ms);
+            }
+            if let Some(at) = self.copy_of(p.lookup, server) {
+                let a = self.again.remove(at);
+                if let Some((id, number)) = a.sent {
+                    p.tried.push(server);
+                    let p = Pending {
+                        server,
+                        number,
+                        sent_ms: a.now_ms,
+                        tcp: false,
+                        ..p
+                    };
+                    self.pending.insert(id, p);
+                    return FramedStep::Nothing(Skipped::Waits);
+                }
+            }
+            return self.send(p, server, now_ms);
+        }
+        match &p.best {
+            Some(best) => self.finish(&p, best, now_ms, screen_on),
+            None => self.error_reply(&p.reply_to, &p.query, Rcode::ServFail),
+        }
+    }
+
+    /// What `answer`, a whole one from where `p` went, says of that resolver,
+    /// and where `p` goes instead of back to the client.
+    fn judge(&mut self, p: &Pending<F::ReplyTo>, answer: &[u8], now_ms: i64) -> Option<Why> {
+        let at = self.place(p.server)?;
+        let o = self.in_order.as_mut()?;
+        if !is_proper(answer) {
+            o.bad(at);
+            if self.alike_at(p.server, &p.question) >= ALIKE_AND_FAILED {
+                self.shut_out(p.server, &p.question);
+            }
+            return Some(Why::Error(p.lookup));
+        }
+        o.good(at, now_ms);
+        let untried = |i: usize| !p.tried.contains(&self.upstreams[i]);
+        (rcode(answer) == NO_SUCH_NAME && o.in_doubt(at, untried).is_some())
+            .then_some(Why::Error(p.lookup))
     }
 
     /// An answer from `server` over UDP, or over TCP (`tcp`, without the
@@ -467,6 +784,9 @@ impl<F: Framer> FramedSession<F> {
             return FramedStep::Nothing(Skipped::NotPending);
         };
         let id = u16::from_be_bytes([hi, lo]);
+        if let Some(step) = self.copy_answered(id, server, answer, now_ms, screen_on) {
+            return step;
+        }
         let Some(p) = self.pending.get_mut(&id) else {
             return FramedStep::Nothing(Skipped::NotPending);
         };
@@ -479,12 +799,7 @@ impl<F: Framer> FramedSession<F> {
         if p.tcp && !tcp {
             return FramedStep::Nothing(Skipped::AwaitingTcp);
         }
-        let question = p.parsed().map(|q| q.question_bytes().to_vec());
-        let one_question = answer.get(4..6) == Some(&[0u8, 1][..]);
-        let same = question
-            .as_deref()
-            .is_some_and(|q| one_question && answer.get(12..12 + q.len()) == Some(q));
-        if !same {
+        if !same_question(&p.query, answer) {
             return FramedStep::Nothing(Skipped::WrongQuestion);
         }
         if !tcp && dns::is_truncated(answer) {
@@ -496,9 +811,72 @@ impl<F: Framer> FramedSession<F> {
                 payload: p.upstream(id),
             };
         }
-        let Some(p) = self.pending.remove(&id) else {
+        let Some(mut p) = self.pending.remove(&id) else {
             return FramedStep::Nothing(Skipped::NotPending);
         };
+        if let Some(why) = self.judge(&p, answer, now_ms) {
+            // "No such name" is better than an error, and of two alike the
+            // first is as good.
+            let better = |best: &Vec<u8>| is_proper(answer) && !is_proper(best);
+            if p.best.as_ref().is_none_or(better) {
+                p.best = Some(answer.to_vec());
+            }
+            return self.pass_on(p, why, now_ms, screen_on);
+        }
+        self.finish(&p, answer, now_ms, screen_on)
+    }
+
+    /// An answer to a copy says how its resolver stands, and is the client's if
+    /// the query itself still waits.
+    fn copy_answered(
+        &mut self,
+        id: u16,
+        server: SocketAddr,
+        answer: &[u8],
+        now_ms: i64,
+        screen_on: bool,
+    ) -> Option<FramedStep<F::Reply>> {
+        let of_this = |a: &Again| a.sent.is_some_and(|(its, _)| its == id);
+        let at = self.again.iter().position(of_this)?;
+        let a = &self.again[at];
+        let skipped = if a.server != server {
+            Skipped::WrongServer
+        } else if !dns::is_response_to(answer, id) {
+            Skipped::NotPending
+        } else if !same_question(&a.query, answer) {
+            Skipped::WrongQuestion
+        } else {
+            let a = self.again.remove(at);
+            let at = self.place(server);
+            let (Some(at), Some(o)) = (at, &mut self.in_order) else {
+                return Some(FramedStep::Nothing(Skipped::Copy));
+            };
+            if !is_proper(answer) {
+                o.bad(at);
+                return Some(FramedStep::Nothing(Skipped::Copy));
+            }
+            o.good(at, now_ms);
+            let waits = self.pending.iter().find(|(_, p)| p.lookup == a.lookup);
+            // (One that was cut only says that somebody is there.)
+            let waits = waits
+                .map(|(id, _)| *id)
+                .filter(|_| !dns::is_truncated(answer));
+            if let Some(p) = waits.and_then(|id| self.pending.remove(&id)) {
+                return Some(self.finish(&p, answer, now_ms, screen_on));
+            }
+            Skipped::Copy
+        };
+        Some(FramedStep::Nothing(skipped))
+    }
+
+    /// `answer` to the client of `p`, if the engine lets it through.
+    fn finish(
+        &mut self,
+        p: &Pending<F::ReplyTo>,
+        answer: &[u8],
+        now_ms: i64,
+        screen_on: bool,
+    ) -> FramedStep<F::Reply> {
         let Some(q) = p.parsed() else {
             return FramedStep::Nothing(Skipped::NotPending);
         };
@@ -522,42 +900,80 @@ impl<F: Framer> FramedSession<F> {
     }
 
     /// Sending the query with `id` failed. Over UDP it goes to the next
-    /// resolver now (another [`FramedStep::Send`], with another id), and that
-    /// one is preferred from then on. If each has had it, or the fetch over
-    /// TCP failed, the client gets `SERVFAIL` rather than waiting.
+    /// resolver now (another [`FramedStep::Send`], with another id). If each
+    /// has had it, the client gets `SERVFAIL` rather than waiting. So it does
+    /// if the fetch over TCP failed, but with [`Failover::InOrder`], where that
+    /// is an error like any other.
     pub fn failed(&mut self, id: u16, now_ms: i64) -> FramedStep<F::Reply> {
         self.expire(now_ms);
+        let of_this = |a: &Again| a.sent.is_some_and(|(its, _)| its == id);
+        if let Some(at) = self.again.iter().position(of_this) {
+            let a = self.again.remove(at);
+            self.miss(a.server, self.sent, now_ms);
+            return FramedStep::Nothing(Skipped::Copy);
+        }
         let Some(p) = self.pending.remove(&id) else {
             return FramedStep::Nothing(Skipped::NotPending);
         };
-        if !p.tcp {
-            self.move_on_from(p.server);
-            if p.tries < self.upstreams.len() {
-                return self.send(p.reply_to, p.query, p.tries + 1, now_ms);
-            }
-        }
-        self.error_reply(&p.reply_to, &p.query, Rcode::ServFail)
+        let why = match (p.tcp, self.in_order.is_some()) {
+            (false, _) => Why::Unsent,
+            (true, true) => Why::Error(p.lookup),
+            (true, false) => return self.error_reply(&p.reply_to, &p.query, Rcode::ServFail),
+        };
+        // (Whether the screen is on matters to an answer that is kept, so with
+        // `InOrder` alone: on a computer, where it always counts as on.)
+        self.pass_on(p, why, now_ms, true)
     }
 
     /// Give up on queries whose answer is overdue, and move on from the
-    /// preferred resolver if one of them went there. Every other call does
+    /// preferred resolver if one of them went there (or to another, since it
+    /// couldn't be sent there: then from both). Every other call does
     /// this first; the caller needs no timer for it. Returns how many were
     /// given up.
     pub fn expire(&mut self, now_ms: i64) -> usize {
         let before = self.pending.len();
         let preferred = self.preferred_upstream();
-        let mut overdue = None;
+        let mut missed: Vec<(SocketAddr, u64)> = Vec::new();
+        // How far from the preferred one, itself included, one was left
+        // unanswered that it had, or was to have.
+        let mut left = 0;
+        let (n, first) = (self.upstreams.len(), self.preferred);
         self.pending.retain(|_, p| {
             let keep = !p.expired(now_ms);
-            if !keep && Some(p.server) == preferred {
-                overdue = preferred;
+            if !keep {
+                missed.push((p.server, p.number));
+                if p.tried.iter().any(|s| Some(*s) == preferred) {
+                    let at = self.upstreams.iter().position(|s| *s == p.server);
+                    left = left.max(at.map_or(0, |at| (at + n - first) % n + 1));
+                }
             }
             keep
         });
-        if let Some(server) = overdue {
-            self.move_on_from(server);
+        let given_up = before - self.pending.len();
+        if self.in_order.is_none() {
+            if left > 0 {
+                self.preferred = (first + left) % n;
+            }
+            return given_up;
         }
-        before - self.pending.len()
+        self.again.retain(|a| {
+            let keep = !a.expired(now_ms);
+            if let (false, Some((_, number))) = (keep, a.sent) {
+                missed.push((a.server, number));
+            }
+            keep
+        });
+        for (server, number) in missed {
+            self.miss(server, number, now_ms);
+        }
+        self.reopen();
+        given_up
+    }
+
+    fn miss(&mut self, server: SocketAddr, number: u64, now_ms: i64) {
+        if let (Some(at), Some(o)) = (self.place(server), &mut self.in_order) {
+            o.miss(at, number, self.sent, now_ms);
+        }
     }
 
     fn note_burst(&mut self, burst: Option<BurstCandidate>) {
@@ -585,7 +1001,8 @@ impl<F: Framer> FramedSession<F> {
             let r = self.next_random();
             for shift in [0, 16, 32, 48] {
                 let id = (r >> shift) as u16;
-                if !self.pending.contains_key(&id) {
+                let copy = |a: &Again| a.sent.is_some_and(|(its, _)| its == id);
+                if !self.pending.contains_key(&id) && !self.again.iter().any(copy) {
                     return id;
                 }
             }
@@ -611,6 +1028,18 @@ impl<F: Framer> FramedSession<F> {
             Err(_) => FramedStep::Nothing(Skipped::Unbuildable),
         }
     }
+}
+
+const NO_SUCH_NAME: u8 = 3;
+
+/// The code of an answer, which has a header.
+fn rcode(answer: &[u8]) -> u8 {
+    answer.get(3).map_or(0, |b| b & 0x0f)
+}
+
+/// Not an error: an address, or that there is none.
+fn is_proper(answer: &[u8]) -> bool {
+    matches!(rcode(answer), 0 | NO_SUCH_NAME)
 }
 
 #[derive(Clone, Copy)]

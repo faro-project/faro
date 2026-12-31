@@ -89,6 +89,7 @@ pub mod burst;
 pub mod counters;
 pub mod dev;
 pub mod dns;
+pub mod failover;
 pub mod filter;
 pub mod framer;
 pub mod packet;
@@ -99,6 +100,8 @@ pub mod tunnel;
 #[cfg(test)]
 mod answer_tests;
 #[cfg(test)]
+mod failover_tests;
+#[cfg(test)]
 mod message_tests;
 #[cfg(test)]
 mod privacy_tests;
@@ -108,6 +111,7 @@ mod tests;
 pub use burst::{BurstCandidate, BurstDetector, BurstThresholds};
 pub use counters::{BlockedSummary, Counters, HostCount};
 pub use dns::{DnsError, DnsName, DnsQuery};
+pub use failover::Failover;
 pub use filter::{
     BlockCategory, BlockReason, ConfigError, Filter, FilterConfig, FilterOptions, Verdict,
     ALWAYS_BLOCKED, ALWAYS_BLOCKED_VERSION,

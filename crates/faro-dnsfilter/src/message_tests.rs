@@ -446,7 +446,6 @@ fn a_query_that_cant_be_sent_goes_to_the_next_resolver_at_once() {
     s.set_upstreams(all);
     let id_of = |p: &[u8]| u16::from_be_bytes([p[0], p[1]]);
     let (mut id, first) = forward(&mut s, udp_client(), "a.test");
-    let (other, _) = forward(&mut s, Client::Tcp(3), "b.test");
     for next in &all[1..] {
         let FramedStep::Send { server, payload } = s.failed(id, T0) else {
             panic!("given up");
@@ -457,62 +456,54 @@ fn a_query_that_cant_be_sent_goes_to_the_next_resolver_at_once() {
         assert_eq!(s.failed(id, T0), FramedStep::Nothing(Skipped::NotPending));
         id = id_of(&payload);
     }
-    // The other one, sent before that was known, doesn't push on from the one
-    // that works; new ones go there.
-    let FramedStep::Send { server, .. } = s.failed(other, T0) else {
-        panic!("given up");
-    };
-    assert_eq!(server, all[2]);
-    forward(&mut s, udp_client(), "c.test");
-    assert_eq!(s.preferred_upstream(), Some(all[2]));
-    assert_eq!(s.pending(), 3);
-    // None can be reached: each has it once, and the client hears.
-    let mut s = session();
-    s.set_upstreams(all);
-    let (mut id, _) = forward(&mut s, udp_client(), "a.test");
-    let mut sent = 1;
-    let r = loop {
-        match s.failed(id, T0) {
-            FramedStep::Send { payload, .. } => {
-                sent += 1;
-                id = id_of(&payload);
-            }
-            step => break reply(step),
-        }
-    };
-    assert_eq!((sent, r.message[3] & 0x0f), (3, 2));
-    assert_eq!(&r.message[..2], &[0x77, 0x77]);
+    // None can be reached: each has had it once, and the client hears.
+    let r = reply(s.failed(id, T0));
+    assert_eq!(
+        (&r.message[..2], r.message[3] & 0x0f),
+        (&[0x77, 0x77][..], 2)
+    );
     assert_eq!(s.pending(), 0);
+    // It may be over in a moment, so nobody is left for it.
+    assert_eq!(s.preferred_upstream(), Some(all[0]));
+    // But if the second is silent, the third is asked.
+    let (id, _) = forward(&mut s, udp_client(), "a.test");
+    assert!(matches!(s.failed(id, T0), FramedStep::Send { server, .. } if server == all[1]));
+    s.expire(T0 + UDP_TIMEOUT_MS + 1);
+    assert_eq!(s.preferred_upstream(), Some(all[2]));
+    // A fetch over TCP that fails is over.
+    let (id, p) = forward(&mut s, udp_client(), "b.test");
+    let mut cut = response(&p, &[]);
+    cut[2] |= 0x02;
+    let step = s.answer(all[2], &cut, false, T0, true);
+    assert!(matches!(step, FramedStep::SendTcp { .. }), "{step:?}");
+    assert_eq!(reply(s.failed(id, T0)).message[3] & 0x0f, 2);
 }
 
-/// Each query sent there comes back as a new one, so fast that none is ever
-/// overdue.
+/// What every system but Linux has: an error is an answer, and only silence
+/// moves the session on, not many queries at once.
 #[test]
-fn a_resolver_that_leads_back_here_is_left() {
-    let next = addr(UPSTREAM);
+fn without_an_order_nobody_is_gone_back_to() {
+    let (first, second) = (addr(UPSTREAM), addr("192.168.1.2:53"));
     let mut s = session();
-    s.set_upstreams([addr("100.100.100.100:53"), next]);
-    let mut rounds = 0;
-    // Four a millisecond, so all within a fraction of the time limit.
-    let mut round = |s: &mut MessageSession<Client>| {
-        let step = s.query(udp_client(), &ask("a.test"), T0 + rounds / 4, true);
-        rounds += 1;
-        assert!(matches!(step, FramedStep::Send { .. }), "{step:?}");
-    };
-    for _ in 0..MAX_PENDING {
-        round(&mut s);
-        assert_ne!(s.preferred_upstream(), Some(next));
+    s.set_upstreams([first, second]);
+    let (_, p) = forward(&mut s, udp_client(), "a.test");
+    let mut refused = response(&p, &[]);
+    refused[3] |= 5;
+    assert_eq!(
+        reply(s.answer(first, &refused, false, T0, true)).message[3] & 0x0f,
+        5
+    );
+    for i in 0..MAX_PENDING + 10 {
+        forward(&mut s, udp_client(), &format!("h{i}.test"));
     }
-    // The rest of the circle doesn't push on from the one that works.
-    for _ in 0..MAX_PENDING - 1 {
-        round(&mut s);
-        assert_eq!(s.preferred_upstream(), Some(next));
-    }
-    // With only one there is nowhere to go.
-    let mut s = session();
-    for _ in 0..MAX_PENDING + 10 {
-        round(&mut s);
-        assert_eq!(s.preferred_upstream(), Some(next));
+    assert_eq!(s.pending(), MAX_PENDING);
+    assert_eq!(s.preferred_upstream(), Some(first));
+    s.expire(T0 + UDP_TIMEOUT_MS + 1);
+    for _ in 0..3 {
+        let (_, p) = forward(&mut s, udp_client(), "a.test");
+        assert_eq!(s.next_step(T0), None);
+        reply(s.answer(second, &response(&p, &[]), false, T0, true));
+        assert_eq!(s.preferred_upstream(), Some(second));
     }
 }
 

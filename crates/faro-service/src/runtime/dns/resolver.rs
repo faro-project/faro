@@ -15,6 +15,10 @@
 //! * **Upstreams** come from the keeper (the system's own servers from
 //!   before Faro) and are reached from sockets of the resolver's own, bound
 //!   to the wildcard address, never through `127.0.0.1`.
+//! * **Which upstream is asked** is [`FAILOVER`]: on Linux the first that
+//!   answers, in order, since the last ones may be named by a stranger there
+//!   (`faro_platform_linux::dns`); on a Mac and on Windows one stays until it
+//!   is silent.
 //! * **The filter** is rebuilt with `FilterOptions::EXACT` whenever the
 //!   effective block list or the domain bundle changes: a computer blocks
 //!   exactly what its list says, and only the always-blocked names before
@@ -31,8 +35,8 @@ use faro_core::clock::Clock;
 use faro_detect::{DomainCategorizer, DomainCategorizerBuilder};
 use faro_dnsfilter::session::MessageStep;
 use faro_dnsfilter::{
-    BlockedSummary, BurstCandidate, Engine, Filter, FilterConfig, FilterOptions, FramedStep,
-    MessageFramer, MessageReply, MessageSession,
+    BlockedSummary, BurstCandidate, Engine, Failover, Filter, FilterConfig, FilterOptions,
+    FramedStep, MessageFramer, MessageReply, MessageSession,
 };
 use faro_proto::body::{BlockedHost, EventBody, FlagBody, Rating, Reason, ReasonSource};
 use std::collections::{BTreeMap, HashMap, VecDeque};
@@ -51,6 +55,12 @@ pub const RESOLVER_LISTEN: [SocketAddr; 2] = [
     SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), faro_dnsfilter::DNS_PORT),
     SocketAddr::new(IpAddr::V6(Ipv6Addr::LOCALHOST), faro_dnsfilter::DNS_PORT),
 ];
+/// How the resolver goes from one upstream to another.
+const FAILOVER: Failover = if cfg!(target_os = "linux") {
+    Failover::InOrder
+} else {
+    Failover::Stay
+};
 /// Most TCP connections at once.
 pub const MAX_TCP_CONNS: usize = 64;
 /// A TCP connection with no query for this long is closed.
@@ -473,11 +483,12 @@ impl Resolver {
         .unwrap_or_else(|e| unreachable!("the empty config always builds: {e}"));
         let seed = u64::from_le_bytes(faro_crypto::random_bytes::<8>());
         let engine = Engine::new(filter.clone());
-        let session = if p.loopback_upstreams {
+        let mut session = if p.loopback_upstreams {
             MessageSession::with_framer(engine, MessageFramer::with_loopback_upstreams(), seed)
         } else {
             MessageSession::new(engine, seed)
         };
+        session.set_failover(FAILOVER);
         Resolver {
             session,
             categorizer,
@@ -534,6 +545,33 @@ impl Resolver {
         while self.waiting.len() > MAX_WAITING_EVENTS {
             self.waiting.pop_front();
             tracing::warn!("dropped the oldest blocked-lookup event: the core hasn't taken them");
+        }
+    }
+
+    /// One query from a client.
+    async fn query(
+        &mut self,
+        client: Client,
+        msg: &[u8],
+        listening: Option<&Listening>,
+        upstream: &Upstream,
+        ev: &mpsc::Sender<Ev>,
+    ) {
+        let now = self.clock.wall_ms();
+        let step = self.session.query(client, msg, now, true);
+        self.act(step, Some(msg), listening, upstream, ev).await;
+        self.next_steps(listening, upstream, ev).await;
+    }
+
+    /// What the session wants besides.
+    async fn next_steps(
+        &mut self,
+        listening: Option<&Listening>,
+        upstream: &Upstream,
+        ev: &mpsc::Sender<Ev>,
+    ) {
+        while let Some(step) = self.session.next_step(self.clock.wall_ms()) {
+            self.act(step, None, listening, upstream, ev).await;
         }
     }
 
@@ -723,12 +761,12 @@ pub(crate) async fn run(
                 let now = r.clock.wall_ms();
                 match ev {
                     Ev::UdpQuery { socket, peer, msg } => {
-                        let step = r.session.query(Client::Udp { socket, peer }, &msg, now, true);
-                        r.act(step, Some(&msg), listening.as_ref(), &upstream, &ev_tx).await;
+                        let client = Client::Udp { socket, peer };
+                        r.query(client, &msg, listening.as_ref(), &upstream, &ev_tx).await;
                     }
                     Ev::TcpQuery { conn, msg } => {
-                        let step = r.session.query(Client::Tcp(conn), &msg, now, true);
-                        r.act(step, Some(&msg), listening.as_ref(), &upstream, &ev_tx).await;
+                        let client = Client::Tcp(conn);
+                        r.query(client, &msg, listening.as_ref(), &upstream, &ev_tx).await;
                     }
                     Ev::TcpOpen { conn, tx } => {
                         r.tcp.insert(conn, tx);
@@ -780,6 +818,7 @@ pub(crate) async fn run(
             }
             _ = tick.tick() => {
                 r.session.expire(r.clock.wall_ms());
+                r.next_steps(listening.as_ref(), &upstream, &ev_tx).await;
                 if last_collect.elapsed() >= COLLECT_EVERY {
                     last_collect = tokio::time::Instant::now();
                     r.collect();
