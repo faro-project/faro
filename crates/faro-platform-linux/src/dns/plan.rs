@@ -1,0 +1,338 @@
+//! Which of the computer's programs must be told, so that every lookup comes
+//! to Faro: from who answers lookups there, not from who owns the network.
+//! Pure, on every OS.
+//!
+//! Programs look names up in two ways. Most read `/etc/resolv.conf` and ask
+//! what it names; glibc also asks its module `resolve`, if the `hosts:` line of
+//! `nsswitch.conf` has it, which talks to systemd-resolved and never reads
+//! `resolv.conf`. The two can end in different places, so the answer is a set.
+//!
+//! NetworkManager comes last although it is on most desktops. Its setting for
+//! every network (global DNS) reaches no lookup where it hands DNS over to
+//! systemd-resolved, as on Ubuntu and Fedora: seen with 1.46.0 (BLOCKING.md
+//! §10a).
+
+use super::conf::Writer;
+use std::net::{IpAddr, Ipv4Addr};
+
+/// A way to point the computer at Faro.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Mechanism {
+    /// systemd-resolved's drop-in.
+    Resolved,
+    /// NetworkManager's drop-in with its global DNS.
+    NetworkManager,
+    /// `/etc/resolv.conf` itself.
+    File,
+}
+
+impl Mechanism {
+    pub fn words(self) -> &'static str {
+        match self {
+            Mechanism::Resolved => "systemd-resolved",
+            Mechanism::NetworkManager => "NetworkManager",
+            Mechanism::File => "/etc/resolv.conf",
+        }
+    }
+}
+
+/// NetworkManager's own word on what it does with DNS (`Mode` and
+/// `RcManager` of its `DnsManager`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct NetworkManager {
+    pub mode: String,
+    pub rc_manager: String,
+}
+
+/// The programs that run now.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Services {
+    pub resolved: bool,
+    pub network_manager: Option<NetworkManager>,
+}
+
+/// What `/etc/resolv.conf` is, or was before Faro's.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Origin {
+    /// Where it leads, if it is a link: an absolute path.
+    pub target: Option<String>,
+    pub writer: Option<Writer>,
+    /// Every server it names.
+    pub servers: Vec<IpAddr>,
+}
+
+impl Origin {
+    /// It names systemd-resolved's own address, whoever wrote it.
+    pub fn is_resolveds_stub(&self) -> bool {
+        const STUBS: [IpAddr; 2] = [
+            IpAddr::V4(Ipv4Addr::new(127, 0, 0, 53)),
+            IpAddr::V4(Ipv4Addr::new(127, 0, 0, 54)),
+        ];
+        let target = self.target.as_deref().unwrap_or_default();
+        target.ends_with("/systemd/resolve/stub-resolv.conf")
+            || target.ends_with("/lib/systemd/resolv.conf")
+            || (!self.servers.is_empty() && self.servers.iter().all(|s| STUBS.contains(s)))
+    }
+}
+
+/// The mechanisms that together catch every lookup.
+pub fn mechanisms(
+    services: &Services,
+    origin: &Origin,
+    modules: Option<&[String]>,
+) -> Vec<Mechanism> {
+    let stub = origin.is_resolveds_stub();
+    let module = modules.is_some_and(|m| m.iter().any(|m| m == "resolve"));
+    let mut all = Vec::new();
+    if services.resolved && (stub || module) {
+        all.push(Mechanism::Resolved);
+        if stub {
+            return all;
+        }
+    }
+    // It writes the file only in this mode, and leaves a link of somebody
+    // else's alone in this way of writing.
+    let nm_writes = services.network_manager.as_ref().is_some_and(|nm| {
+        let link_elsewhere =
+            origin.target.is_some() && origin.writer != Some(Writer::NetworkManager);
+        nm.mode == "default"
+            && nm.rc_manager != "unmanaged"
+            && !(link_elsewhere && nm.rc_manager == "symlink")
+    });
+    all.push(if nm_writes {
+        Mechanism::NetworkManager
+    } else {
+        Mechanism::File
+    });
+    all
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::conf;
+    use super::*;
+
+    /// Which computer; resolved runs; NetworkManager's mode and way of
+    /// writing; a link to; the servers named; the hosts line; the answer.
+    type Row = (
+        &'static str,
+        bool,
+        &'static str,
+        &'static str,
+        &'static str,
+        &'static str,
+        &'static [Mechanism],
+    );
+
+    #[test]
+    fn who_answers_lookups_decides() {
+        use Mechanism::{File, NetworkManager as Nm, Resolved};
+        const STUB: &str = "/run/systemd/resolve/stub-resolv.conf";
+        const UPLINKS: &str = "/run/systemd/resolve/resolv.conf";
+        const NMS: &str = "/run/NetworkManager/resolv.conf";
+        let table: &[Row] = &[
+            (
+                "Ubuntu desktop",
+                true,
+                "systemd-resolved symlink",
+                STUB,
+                "127.0.0.53",
+                "files mdns4_minimal dns",
+                &[Resolved],
+            ),
+            (
+                "Fedora workstation",
+                true,
+                "systemd-resolved symlink",
+                STUB,
+                "127.0.0.53",
+                "files myhostname resolve dns",
+                &[Resolved],
+            ),
+            (
+                "Ubuntu server, networkd",
+                true,
+                "",
+                STUB,
+                "127.0.0.53",
+                "files dns",
+                &[Resolved],
+            ),
+            (
+                "Arch, networkd, the stub",
+                true,
+                "",
+                STUB,
+                "127.0.0.53",
+                "mymachines resolve files dns",
+                &[Resolved],
+            ),
+            (
+                "Arch, networkd, the uplinks",
+                true,
+                "",
+                UPLINKS,
+                "192.168.1.1",
+                "mymachines resolve files dns",
+                &[Resolved, File],
+            ),
+            (
+                "the uplinks, no resolve",
+                true,
+                "",
+                UPLINKS,
+                "192.168.1.1",
+                "files dns",
+                &[File],
+            ),
+            (
+                "the stub's address in a plain file",
+                true,
+                "",
+                "",
+                "127.0.0.53",
+                "files dns",
+                &[Resolved],
+            ),
+            (
+                "Arch, NetworkManager alone",
+                false,
+                "default symlink",
+                "",
+                "192.168.1.1",
+                "mymachines resolve files dns",
+                &[Nm],
+            ),
+            (
+                "its file through a link",
+                false,
+                "default symlink",
+                NMS,
+                "192.168.1.1",
+                "files dns",
+                &[Nm],
+            ),
+            (
+                "NetworkManager beside a resolved that glibc asks",
+                true,
+                "default symlink",
+                "",
+                "192.168.1.1",
+                "resolve files dns",
+                &[Resolved, Nm],
+            ),
+            (
+                "NetworkManager told to leave the file",
+                false,
+                "default unmanaged",
+                "",
+                "192.168.1.1",
+                "files dns",
+                &[File],
+            ),
+            (
+                "NetworkManager told to do no DNS",
+                false,
+                "none unmanaged",
+                "",
+                "192.168.1.1",
+                "files dns",
+                &[File],
+            ),
+            (
+                "a link of someone's NetworkManager leaves",
+                false,
+                "default symlink",
+                "/etc/mine",
+                "192.168.1.1",
+                "files dns",
+                &[File],
+            ),
+            (
+                "Ubuntu's NetworkManager with resolved removed",
+                false,
+                "systemd-resolved symlink",
+                "",
+                "192.168.1.1",
+                "files dns",
+                &[File],
+            ),
+            (
+                "Debian, ifupdown",
+                false,
+                "",
+                "",
+                "192.168.1.1",
+                "files mdns4_minimal dns",
+                &[File],
+            ),
+            (
+                "Debian, resolvconf",
+                false,
+                "",
+                "/run/resolvconf/resolv.conf",
+                "192.168.1.1",
+                "files dns",
+                &[File],
+            ),
+            (
+                "Arch, dhcpcd",
+                false,
+                "",
+                "",
+                "192.168.1.1",
+                "mymachines resolve files dns",
+                &[File],
+            ),
+            (
+                "Arch, dhcpcd, resolved runs for glibc",
+                true,
+                "",
+                "",
+                "192.168.1.1",
+                "mymachines resolve files dns",
+                &[Resolved, File],
+            ),
+            (
+                "a container",
+                false,
+                "",
+                "",
+                "192.168.65.7",
+                "files dns",
+                &[File],
+            ),
+            (
+                "a link to a resolved that is gone",
+                false,
+                "",
+                STUB,
+                "",
+                "files dns",
+                &[File],
+            ),
+            ("no file at all", false, "", "", "", "files dns", &[File]),
+        ];
+        for (computer, resolved, nm, target, servers, modules, want) in table {
+            let services = Services {
+                resolved: *resolved,
+                network_manager: nm.split_once(' ').map(|(mode, rc)| NetworkManager {
+                    mode: mode.into(),
+                    rc_manager: rc.into(),
+                }),
+            };
+            let target = (!target.is_empty()).then(|| (*target).to_owned());
+            let origin = Origin {
+                writer: target.as_deref().and_then(Writer::of_target),
+                target,
+                servers: conf::addresses(servers),
+            };
+            let modules = conf::lookup_modules(&format!("hosts: {modules}")).unwrap();
+            assert_eq!(
+                &mechanisms(&services, &origin, Some(&modules)),
+                want,
+                "{computer}"
+            );
+        }
+    }
+}

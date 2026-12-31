@@ -95,6 +95,19 @@ pub const RUNTIME_DIR: &str = "/run/faro";
 /// The base agent socket; each account's is `agent.<uid>.sock` beside it.
 pub const AGENT_SOCKET: &str = "/run/faro/agent.sock";
 
+/// Which servers programs ask for names. Faro's own version takes its place
+/// where no other program answers lookups (`crate::dns`, BLOCKING.md §10a).
+pub const RESOLV_CONF: &str = "/etc/resolv.conf";
+/// Which modules glibc asks for a name, before and beside `resolv.conf`.
+pub const NSSWITCH_CONF: &str = "/etc/nsswitch.conf";
+/// Faro's drop-in for NetworkManager. Neither of the two is written yet.
+pub const NM_DROPIN: &str = "/etc/NetworkManager/conf.d/90-faro.conf";
+/// Faro's drop-in for systemd-resolved.
+pub const RESOLVED_DROPIN: &str = "/etc/systemd/resolved.conf.d/90-faro.conf";
+/// In [`STATE_DIR`]: what `/etc/resolv.conf` was before Faro, as plain files
+/// that a shell script can put back (`crate::dns::file`).
+pub const DNS_ORIGINAL_DIR: &str = "dns-original";
+
 /// Each account's agent log, relative to the home directory (§11).
 pub const AGENT_LOG_IN_HOME: &str = ".local/state/faro/faro-agent.log";
 /// A log is rotated before it grows past this.

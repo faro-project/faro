@@ -29,6 +29,7 @@
 //! | The session's own programs | [`session_programs`]: which files the bus, the portal, the desktop and PipeWire must be, and whether they are | both |
 //! | Virtual machine, VPN, remote desktop | [`tamper`], asking the kernel over [`netlink`] | service |
 //! | The encrypted-DNS firewall | [`nft`]: one nftables table that belongs to the service, over [`netlink`]; not switched on yet | service |
+//! | The DNS filter | [`dns`]: which program answers lookups, `/etc/resolv.conf` pointed at Faro's resolver and put back, who else writes it, changes noticed; not switched on yet | service |
 //! | Enrollment approval | [`polkit`]: `org.faro-project.enroll`, the agent's process as the subject | service |
 //! | Clock set | [`clock_change`]: a `timerfd` cancelled when the clock is set | service |
 //! | The journal | [`journal`]: whether stderr is systemd's journal stream | service |
@@ -64,6 +65,7 @@ mod child;
 pub mod clock_change;
 pub mod desktop;
 pub mod display_server;
+pub mod dns;
 pub mod front;
 pub mod gnome;
 pub mod gnome_install;

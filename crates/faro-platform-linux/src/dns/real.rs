@@ -1,0 +1,286 @@
+//! [`DnsOs`] on the computer itself: its files under a root folder, and the
+//! programs that answer on its bus.
+
+use super::plan::Services;
+use super::watch::FileWatch;
+use super::{bus, nscd, DnsOs, Entry, LinuxSystemDns, What, WhatToWatch};
+use faro_platform::dns::{DnsChanged, DnsWatch};
+use std::ffi::{CStr, CString};
+use std::io::{self, Read as _, Write as _};
+use std::os::fd::AsRawFd as _;
+use std::os::unix::ffi::OsStrExt as _;
+use std::os::unix::fs::{
+    DirBuilderExt as _, MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _,
+};
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+
+/// No file read here is longer. (A hosts file may be a long block list of its
+/// owner's.)
+const MOST_BYTES: u64 = 32 * 1024 * 1024;
+
+/// Which bus is asked.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum BusAt {
+    /// None: only files and sockets say which programs run.
+    #[default]
+    Nowhere,
+    /// The system bus.
+    System,
+    Address(String),
+}
+
+/// See [`DnsOs`].
+#[derive(Debug)]
+pub struct RealOs {
+    root: PathBuf,
+    bus: BusAt,
+    started: Instant,
+}
+
+impl RealOs {
+    /// This computer.
+    pub fn new() -> RealOs {
+        RealOs {
+            root: "/".into(),
+            bus: BusAt::System,
+            started: Instant::now(),
+        }
+    }
+
+    /// The files under `root`, and another bus: for tests, which never touch
+    /// the computer's own.
+    pub fn under(root: impl Into<PathBuf>, bus: BusAt) -> RealOs {
+        RealOs {
+            root: root.into(),
+            bus,
+            started: Instant::now(),
+        }
+    }
+
+    fn at(&self, path: &str) -> PathBuf {
+        self.root.join(path.trim_start_matches('/'))
+    }
+}
+
+impl Default for RealOs {
+    fn default() -> Self {
+        RealOs::new()
+    }
+}
+
+impl LinuxSystemDns<RealOs> {
+    /// This computer's DNS, with the service's state folder. Nothing is read
+    /// or written yet.
+    pub fn of_this_computer(state: &Path) -> Self {
+        LinuxSystemDns::over(RealOs::new(), &state.to_string_lossy())
+    }
+}
+
+fn gone_is_fine(r: io::Result<()>) -> io::Result<()> {
+    match r {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        r => r,
+    }
+}
+
+fn c_path(path: &Path) -> io::Result<CString> {
+    Ok(CString::new(path.as_os_str().as_bytes())?)
+}
+
+/// `chattr +i` is on it.
+fn immutable(path: &Path) -> bool {
+    const IMMUTABLE: libc::c_long = 0x10;
+    let Ok(f) = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+    else {
+        return false;
+    };
+    let mut flags: libc::c_long = 0;
+    // SAFETY: the kernel writes no more than a long.
+    let asked = unsafe { libc::ioctl(f.as_raw_fd(), libc::FS_IOC_GETFLAGS, &mut flags) };
+    asked == 0 && flags & IMMUTABLE != 0
+}
+
+const LABEL: &CStr = c"security.selinux";
+
+/// Give `to` the SELinux label of `from`, where there is one: a file made
+/// under another name would get the label of any file in `/etc`, and the
+/// network programs may not replace such a one. Best effort.
+fn copy_label(from: &Path, to: &Path) {
+    let (Ok(from), Ok(to)) = (c_path(from), c_path(to)) else {
+        return;
+    };
+    let mut label = [0u8; 512];
+    // SAFETY: strings that end with 0, and a buffer with its length.
+    unsafe {
+        let n = libc::lgetxattr(
+            from.as_ptr(),
+            LABEL.as_ptr(),
+            label.as_mut_ptr().cast(),
+            label.len(),
+        );
+        if let Ok(n @ 1..) = usize::try_from(n) {
+            libc::lsetxattr(to.as_ptr(), LABEL.as_ptr(), label.as_ptr().cast(), n, 0);
+        }
+    }
+}
+
+/// Write the new one beside `path`, complete and on the disk.
+fn make(new: &Path, what: &What, mode: u32, owner: Option<(u32, u32)>) -> io::Result<()> {
+    match what {
+        What::File(bytes) => {
+            let mut f = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(new)?;
+            f.write_all(bytes)?;
+            give(new, owner);
+            // After the owner, whose change takes some bits away.
+            f.set_permissions(std::fs::Permissions::from_mode(mode & 0o7777))?;
+        }
+        What::Link(target) => {
+            std::os::unix::fs::symlink(target, new)?;
+            give(new, owner);
+        }
+    }
+    Ok(())
+}
+
+/// The content matters more than whose it is: a failure is only noted.
+fn give(path: &Path, owner: Option<(u32, u32)>) {
+    let Some((uid, gid)) = owner else { return };
+    if let Err(e) = std::os::unix::fs::lchown(path, Some(uid), Some(gid)) {
+        tracing::warn!(error = %e, "dns: cannot give a file back to its owner");
+    }
+}
+
+impl DnsOs for RealOs {
+    fn entry(&self, path: &str) -> io::Result<Option<Entry>> {
+        let at = self.at(path);
+        let meta = match std::fs::symlink_metadata(&at) {
+            Ok(m) => m,
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                ) =>
+            {
+                return Ok(None)
+            }
+            Err(e) => return Err(e),
+        };
+        let what = if meta.is_symlink() {
+            let target = std::fs::read_link(&at)?;
+            What::Link(target.into_os_string().into_string().map_err(|_| {
+                io::Error::new(io::ErrorKind::InvalidData, "a link that isn't text")
+            })?)
+        } else if meta.is_file() {
+            let f = std::fs::OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+                .open(&at)?;
+            let mut bytes = Vec::new();
+            f.take(MOST_BYTES + 1).read_to_end(&mut bytes)?;
+            if bytes.len() as u64 > MOST_BYTES {
+                return Err(io::ErrorKind::FileTooLarge.into());
+            }
+            What::File(bytes)
+        } else if meta.is_dir() {
+            return Err(io::ErrorKind::IsADirectory.into());
+        } else {
+            // A link to /dev/null says that nothing is wanted there.
+            What::File(Vec::new())
+        };
+        Ok(Some(Entry {
+            what,
+            mode: meta.mode() & 0o7777,
+            uid: meta.uid(),
+            gid: meta.gid(),
+        }))
+    }
+
+    fn put(&self, path: &str, what: &What, mode: u32, owner: Option<(u32, u32)>) -> io::Result<()> {
+        let at = self.at(path);
+        let (Some(folder), Some(name)) = (at.parent(), at.file_name()) else {
+            return Err(io::ErrorKind::InvalidInput.into());
+        };
+        let new = folder.join(format!(".{}.faro-new", name.to_string_lossy()));
+        // From a run that ended just here.
+        gone_is_fine(std::fs::remove_file(&new))?;
+        let made = make(&new, what, mode, owner).and_then(|()| {
+            copy_label(&at, &new);
+            if matches!(what, What::File(_)) {
+                std::fs::File::open(&new)?.sync_all()?;
+            }
+            std::fs::rename(&new, &at)
+        });
+        if let Err(e) = made {
+            let _ = std::fs::remove_file(&new);
+            return Err(
+                if e.kind() == io::ErrorKind::PermissionDenied && immutable(&at) {
+                    io::Error::new(
+                        e.kind(),
+                        format!("{e}: it is marked immutable (`chattr -i` allows changes again)"),
+                    )
+                } else {
+                    e
+                },
+            );
+        }
+        // The new name, too; without it only a power cut could bring the old
+        // one back.
+        let _ = std::fs::File::open(folder).and_then(|f| f.sync_all());
+        Ok(())
+    }
+
+    fn remove(&self, path: &str) -> io::Result<()> {
+        gone_is_fine(std::fs::remove_file(self.at(path)))
+    }
+
+    fn make_folder(&self, path: &str) -> io::Result<()> {
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(self.at(path))
+    }
+
+    fn remove_folder(&self, path: &str) -> io::Result<()> {
+        match std::fs::remove_dir(self.at(path)) {
+            Err(e) if e.kind() == io::ErrorKind::DirectoryNotEmpty => Ok(()),
+            r => gone_is_fine(r),
+        }
+    }
+
+    fn services(&self) -> io::Result<Services> {
+        let mut services = match &self.bus {
+            BusAt::Nowhere => Services::default(),
+            BusAt::System => bus::services(None)?,
+            BusAt::Address(a) => bus::services(Some(a))?,
+        };
+        // glibc asks it here, with or without a bus.
+        services.resolved |=
+            UnixStream::connect(self.at("/run/systemd/resolve/io.systemd.Resolve")).is_ok();
+        Ok(services)
+    }
+
+    fn flush_nscd(&self) -> io::Result<()> {
+        nscd::flush_names(&self.at(nscd::SOCKET))
+    }
+
+    fn watch(&self, what: WhatToWatch, changed: DnsChanged) -> io::Result<Box<dyn DnsWatch>> {
+        Ok(Box::new(FileWatch::start(
+            self.root.clone(),
+            what,
+            changed,
+        )?))
+    }
+
+    fn now_ms(&self) -> u64 {
+        self.started.elapsed().as_millis() as u64
+    }
+}

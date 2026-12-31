@@ -8,18 +8,17 @@
 //! `faro-service` (`runtime::dns`) and is the same on every OS. An OS crate
 //! only reads and writes its settings:
 //!
-//! | | macOS (`faro_platform_macos::dns`) | Windows (`faro_platform_windows::dns`) |
-//! |---|---|---|
-//! | [`DnsTarget`] | a network service in `SCPreferences` | the NRPT rule for `.` (one target), or each adapter (fallback, spike K3) |
-//! | [`DnsTarget::servers`] | its manual DNS servers | the rule's servers, or the adapter's static ones |
-//! | [`DnsTarget::automatic`] | DHCP's servers, from the dynamic store | the adapters' DNS, in metric order |
-//! | [`SystemDns::set`] | `SCPreferences` commit and apply | write or delete the NRPT rule, or `SetInterfaceDnsSettings` |
-//! | [`SystemDns::watch`] | an `SCDynamicStore` notification | `RegNotifyChangeKeyValue` and `NotifyIpInterfaceChange` |
-//! | [`SystemDns::flush_cache`] | `dscacheutil -flushcache`, `killall -HUP mDNSResponder` | `DnsFlushResolverCache` |
-//! | [`DohFirewall`] | a `pf` anchor under `com.apple/faro` | WFP filters in a dynamic session |
+//! | | macOS (`faro_platform_macos::dns`) | Windows (`faro_platform_windows::dns`) | Linux (`faro_platform_linux::dns`, `::nft`) |
+//! |---|---|---|---|
+//! | [`DnsTarget`] | a network service in `SCPreferences` | the NRPT rule for `.` (one target), or each adapter (fallback, spike K3) | always one, `linux-dns`, whichever program answers lookups |
+//! | [`DnsTarget::servers`] | its manual DNS servers | the rule's servers, or the adapter's static ones | the resolver's addresses while pointed, else none |
+//! | [`DnsTarget::automatic`] | DHCP's servers, from the dynamic store | the adapters' DNS, in metric order | the network's, as `/etc/resolv.conf` had them before Faro or has them behind its link |
+//! | [`SystemDns::set`] | `SCPreferences` commit and apply | write or delete the NRPT rule, or `SetInterfaceDnsSettings` | replace `/etc/resolv.conf`, or put it back (systemd-resolved and NetworkManager are not built yet) |
+//! | [`SystemDns::watch`] | an `SCDynamicStore` notification | `RegNotifyChangeKeyValue` and `NotifyIpInterfaceChange` | inotify on the files' folders |
+//! | [`SystemDns::flush_cache`] | `dscacheutil -flushcache`, `killall -HUP mDNSResponder` | `DnsFlushResolverCache` | nscd's cache, where it runs |
+//! | [`DohFirewall`] | a `pf` anchor under `com.apple/faro` | WFP filters in a dynamic session | an nftables table that the service owns |
 //!
-//! On Linux only [`DohFirewall`] exists yet: an nftables table owned by the
-//! service (`faro_platform_linux::nft`).
+//! The Linux parts exist, and the installed service doesn't use them yet.
 //!
 //! [`fake`] has in-memory versions for tests. Nothing here may be called
 //! with effect outside the installed, root (or `LocalSystem`) service.
@@ -110,7 +109,14 @@ pub trait DnsWatch: Send {}
 /// the settings, a short command); the service calls them off its async
 /// threads.
 pub trait SystemDns: Send + Sync {
-    /// Read the settings. Read-only.
+    /// Read the settings. Read-only, with one exception: on Linux a network
+    /// program (dhcpcd, resolvconf) may itself write the file that points at
+    /// Faro, at every new lease. That is nobody's edit. In the process that
+    /// pointed the computer, this then takes what it wrote as the new original
+    /// and the new [`DnsTarget::automatic`] and points the file again; any
+    /// other process only sees that the file isn't whole. Whoever wants to
+    /// look and nothing else (`status`, `diagnose`) asks the Linux backend's
+    /// own `look`.
     fn snapshot(&self) -> Result<DnsSnapshot, DnsError>;
     /// Set these targets' servers, all at once where the OS allows
     /// (one commit on a Mac). Targets that no longer exist are skipped.
