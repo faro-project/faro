@@ -170,7 +170,8 @@ fn error(question: &[u8], code: u8) -> Vec<u8> {
 
 /// Answer names at `at`, on this thread's network, until the process ends.
 /// [`FIRST`] says nothing to a name that begins with `slow`, and fails one that
-/// begins with `broken`, as for a name whose own servers are down.
+/// begins with `broken`, as for a name whose own servers are down. Nobody says
+/// anything to one that begins with `slower`.
 fn dns_server(at: IpAddr, page: Ipv4Addr, log: Log) {
     let s = UdpSocket::bind((at, 53)).unwrap();
     std::thread::spawn(move || {
@@ -181,7 +182,7 @@ fn dns_server(at: IpAddr, page: Ipv4Addr, log: Log) {
             }
             let name = name_in(&buf[..n]).0;
             let first = at == ip(FIRST);
-            let slow = first && name.starts_with("slow");
+            let slow = first && name.starts_with("slow") || name.starts_with("slower");
             let code = if REFUSING.lock().unwrap().contains(&at) {
                 5
             } else if first && name.starts_with("broken") {
@@ -671,8 +672,21 @@ fn a_new_network_is_asked_when_the_old_server_is_silent() {
         !user(&format!("getent hosts wait.{ALLOWED}")).is_empty()
     });
     println!("found again after {:?}", start.elapsed());
-    // And from then on at once.
+    // And from then on at once, also after a name that the new server leaves
+    // unanswered: once for glibc's two tries with nothing else looked up, and
+    // then with other names beside it.
     r.quick(10);
+    for i in 0..3 {
+        user(&format!("getent hosts slower{i}.{ALLOWED}"));
+        r.quick(10);
+        let name = format!("slower{i}b.{ALLOWED}");
+        let slow = std::thread::spawn(move || user(&format!("getent hosts {name}")));
+        while !slow.is_finished() {
+            r.quick(1);
+            std::thread::sleep(Duration::from_millis(230));
+        }
+        r.quick(10);
+    }
     r.filtered(SECOND);
     f.quiet();
     r.end(f);
