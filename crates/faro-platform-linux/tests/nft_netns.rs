@@ -22,12 +22,12 @@ mod guard;
 #[path = "common/net.rs"]
 mod net;
 
-use std::io::{BufRead as _, BufReader, Write as _};
+use std::io::{BufRead as _, BufReader, Read, Write as _};
 use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream, UdpSocket};
 use std::os::fd::{AsFd as _, OwnedFd};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use faro_dnsfilter::RESOLVER_ADDRS;
 use faro_platform::dns::{DnsError, DohFirewall as _, FirewallState, DOH_PORTS};
@@ -35,6 +35,11 @@ use faro_platform_linux::nft::{NftFirewall, OWNED, UNOWNED};
 
 /// Set in a test's second process.
 const INSIDE: &str = "FARO_NFT_INSIDE";
+
+/// How long a test's second process may take, many times what the slowest one
+/// needs in a virtual machine without KVM. A test that waits for something
+/// that never comes must fail and show what it said, not hold up the job.
+const LIMIT: Duration = Duration::from_secs(120);
 
 /// Run `test`, the body of the test called `name`, in a network of its own.
 fn in_its_own_network(name: &str, test: impl FnOnce()) {
@@ -49,7 +54,7 @@ fn in_its_own_network(name: &str, test: impl FnOnce()) {
         return;
     }
     let outside = guard::namespace("net").expect("this thread's network");
-    let out = Command::new("unshare")
+    let mut child = Command::new("unshare")
         .arg("--net")
         .arg(std::env::current_exe().unwrap())
         .args([
@@ -61,21 +66,50 @@ fn in_its_own_network(name: &str, test: impl FnOnce()) {
         ])
         .env(INSIDE, "1")
         .env(guard::OUTER_NET, outside)
-        .output()
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
         .unwrap();
-    let said = String::from_utf8_lossy(&out.stdout);
+    let said = read_all(child.stdout.take().unwrap());
+    let complained = read_all(child.stderr.take().unwrap());
+    let started = Instant::now();
+    let ended = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break Some(status);
+        }
+        if started.elapsed() > LIMIT {
+            // `unshare` has become the test itself. What that started ends
+            // when its input does.
+            child.kill().unwrap();
+            child.wait().unwrap();
+            break None;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let (said, complained) = (said.join().unwrap(), complained.join().unwrap());
+    let how = match ended {
+        Some(status) => status.to_string(),
+        None => format!("stopped, not done after {LIMIT:?}"),
+    };
     // A name that matches no test would pass too.
     assert!(
-        out.status.success() && said.contains(&format!("done: {name}")),
-        "{said}\n{}",
-        String::from_utf8_lossy(&out.stderr)
+        ended.is_some_and(|s| s.success()) && said.contains(&format!("done: {name}")),
+        "{how}\n{said}\n{complained}"
     );
     // Why something in it was skipped.
-    for line in String::from_utf8_lossy(&out.stderr).lines() {
-        if line.starts_with("skipped") {
-            eprintln!("{line}");
-        }
+    for line in complained.lines().filter(|l| l.starts_with("skipped")) {
+        guard::say(&format!("{name}: {line}"));
     }
+}
+
+/// All that comes, read as it comes: a full pipe would stop the other end.
+fn read_all(mut from: impl Read + Send + 'static) -> std::thread::JoinHandle<String> {
+    std::thread::spawn(move || {
+        let mut all = Vec::new();
+        let _ = from.read_to_end(&mut all);
+        String::from_utf8_lossy(&all).into_owned()
+    })
 }
 
 fn possible() -> Result<(), String> {
@@ -508,8 +542,13 @@ impl Holder {
             .spawn()
             .unwrap();
         let said = BufReader::new(child.stdout.take().unwrap());
-        let mut lines = said.lines().map_while(Result::ok);
-        assert!(lines.any(|l| l.ends_with(&format!("holding: {kind}"))));
+        // It says it once, and then nothing more: a line of the wrong kind
+        // must be taken too, or this would wait for ever.
+        let holding = said
+            .lines()
+            .map_while(Result::ok)
+            .find_map(|l| Some(l.split_once("holding: ")?.1.to_owned()));
+        assert_eq!(holding.as_deref(), Some(kind), "the other process's table");
         Holder(child)
     }
 
@@ -636,8 +675,10 @@ fn a_busy_firewall_is_read_all_the_same() {
     in_its_own_network("a_busy_firewall_is_read_all_the_same", || {
         let firewall = NftFirewall::new();
         install(&firewall);
-        let (stop, stopped) = mpsc::channel::<()>();
         std::thread::scope(|s| {
+            // In here, so that it is dropped when a check below fails: the
+            // scope waits for its threads before it passes that on.
+            let (stop, stopped) = mpsc::channel::<()>();
             // `nft` itself, with one change after another.
             s.spawn(move || {
                 let mut nft = Command::new("nft")
@@ -647,7 +688,7 @@ fn a_busy_firewall_is_read_all_the_same() {
                     .spawn()
                     .unwrap();
                 let mut to = nft.stdin.take().unwrap();
-                while stopped.try_recv().is_err() {
+                while stopped.try_recv() == Err(mpsc::TryRecvError::Empty) {
                     to.write_all(b"add table inet busy\ndelete table inet busy\n")
                         .unwrap();
                 }
@@ -657,7 +698,7 @@ fn a_busy_firewall_is_read_all_the_same() {
             for n in 0..200 {
                 assert_eq!(firewall.dropped(), Ok(Some(0)), "the {n}th time");
             }
-            stop.send(()).unwrap();
+            drop(stop);
         });
     });
 }

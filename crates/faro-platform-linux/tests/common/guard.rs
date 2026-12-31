@@ -21,6 +21,7 @@
 
 #![allow(dead_code)] // each test file uses its own part
 
+use std::io::Write as _;
 use std::os::unix::fs::MetadataExt as _;
 
 /// The network namespace a test was started in, for the child it made with
@@ -129,8 +130,15 @@ pub fn allowed(check: Result<(), String>) -> bool {
                 std::env::var_os("FARO_TEST_ROOT").is_none_or(|v| v != "1"),
                 "FARO_TEST_ROOT=1, but this test can't run: {why}"
             );
-            eprintln!("skipped, nothing was done: {why}");
+            say(&format!("skipped, nothing was done: {why}"));
             false
         }
     }
+}
+
+/// Tell whoever runs the tests. What `eprintln!` says in a test that passes
+/// is shown only with `--nocapture`, and a skipped test passes.
+pub fn say(line: &str) {
+    // In one piece, so that nothing of another test's comes in between.
+    let _ = std::io::stderr().write_all(format!("{line}\n").as_bytes());
 }
