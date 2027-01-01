@@ -97,6 +97,15 @@ pub struct Reading {
     pub settings: String,
 }
 
+/// What is under way and there at one moment.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Now {
+    /// The run's own word ([`Run::id`]), also if it can't be told since when
+    /// systemd has it so. `None` between two runs.
+    pub id: Option<String>,
+    pub reading: Reading,
+}
+
 /// The files with this ending in `folders`, in the order they are read.
 fn files(os: &dyn DnsOs, folders: &[&str], ending: &str) -> io::Result<Vec<String>> {
     let mut by_name = BTreeMap::new();
@@ -191,54 +200,61 @@ fn dropins_of(path: &str) -> [String; 4] {
 
 /// The run that is under way, and the settings that are there. `delegates`: it
 /// may know those.
-pub fn now(os: &dyn DnsOs, delegates: bool) -> io::Result<Reading> {
+pub fn now(os: &dyn DnsOs, delegates: bool) -> io::Result<Now> {
     let id = || Ok::<_, io::Error>(os.resolveds_run()?.map(|run| run.id));
-    let mut run = None;
+    let (mut its, mut run) = (None, None);
     // Between two runs there is none for a moment.
     for _ in 0..3 {
         let Some(before) = id()? else { continue };
         // One that can't be told isn't "the same as before".
-        let Ok(since) = os.resolveds_state_since() else {
-            break;
-        };
+        let since = os.resolveds_state_since();
         if id()?.as_ref() == Some(&before) {
-            run = Some(match since {
+            run = since.ok().map(|since| match since {
                 Some(since) => format!("{before}/{since}"),
-                None => before,
+                None => before.clone(),
             });
+            its = Some(before);
             break;
         }
     }
-    Ok(Reading {
-        run,
-        settings: settings_now(os, delegates)?,
+    let settings = settings_now(os, delegates)?;
+    Ok(Now {
+        id: its,
+        reading: Reading { run, settings },
     })
 }
 
 /// Whether the systemd-resolved that runs has read the settings that are there
-/// now, Faro's among them. `known`: what is known to have been read.
+/// now, Faro's among them. `known`: what is known to have been read. `None` if
+/// the run that is under way isn't the one in `now`, of which alone anything is
+/// known: look again. That is so when it is restarted between the two
+/// questions, which a computer where all is well does too.
 pub fn has_read(
     os: &dyn DnsOs,
     faros: &[IpAddr],
-    now: &Reading,
+    now: &Now,
     known: &[Option<&Reading>],
-) -> io::Result<bool> {
+) -> io::Result<Option<bool>> {
     let Some(run) = os.resolveds_run()? else {
-        // It has gone since it was looked for: it reads them when it starts.
-        return Ok(!os.services()?.resolved);
+        // Gone: the next one reads them when it starts. Unless that has
+        // happened by now.
+        return Ok((!os.services()?.resolved).then_some(true));
     };
-    if now.run.is_none() || !known.contains(&Some(now)) {
-        return Ok(false);
+    if now.id.as_ref() != Some(&run.id) {
+        return Ok(None);
+    }
+    if now.reading.run.is_none() || !known.contains(&Some(&now.reading)) {
+        return Ok(Some(false));
     }
     let list = RESOLVEDS_FILES[1];
     // One from before is of another run, or what this one would write is the
     // same: systemd 259 leaves the file then.
     if os.changed_at(list)?.is_none_or(|at| at < run.since) {
-        return Ok(true);
+        return Ok(Some(true));
     }
     let asked = conf::parse(&read(os, list)?).servers;
     let first = asked.get(..faros.len()).unwrap_or_default();
-    Ok(faros.iter().all(|ip| first.contains(ip)))
+    Ok(Some(faros.iter().all(|ip| first.contains(ip))))
 }
 
 /// What its settings say, without the links: its own servers, and the

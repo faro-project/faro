@@ -76,8 +76,11 @@ struct Computer {
     /// its list.
     runs: u64,
     since: u64,
-    /// So many times more it can't be seen which run it is.
-    between_runs: u32,
+    /// Asked so many times more which run it is, it is restarted: then there is
+    /// none the next so many times.
+    between_runs: (u32, u32),
+    /// What that restart does.
+    restarts: Option<fn(&mut Computer)>,
     list_at: u64,
     /// It lists only this, whatever its files say: it reads others.
     lists: Option<String>,
@@ -388,9 +391,16 @@ impl DnsOs for Fake {
     }
     fn resolveds_run(&self) -> io::Result<Option<Run>> {
         let mut c = self.get();
-        if c.between_runs > 0 {
-            c.between_runs -= 1;
-            return Ok(None);
+        if c.between_runs.0 > 0 {
+            c.between_runs.0 -= 1;
+        } else {
+            if let Some(restart) = c.restarts.take() {
+                restart(&mut c);
+            }
+            if c.between_runs.1 > 0 {
+                c.between_runs.1 -= 1;
+                return Ok(None);
+            }
         }
         Ok(c.services.resolved.then(|| Run {
             id: format!("run{}", c.runs),
@@ -409,6 +419,7 @@ impl DnsOs for Fake {
         c.waits += 1;
         if c.comes {
             c.off_the_bus = false;
+            c.between_runs = (0, 0);
         }
         Ok(c.comes)
     }

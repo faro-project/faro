@@ -114,7 +114,9 @@
 //! another time, not because it was asked for one.
 //!
 //! One that isn't known may have started just now, so where there is a bus it
-//! is waited for, a few seconds and once.
+//! is waited for, a few seconds and once. And it may be restarted in the middle
+//! of a look: what is known of the run that the look began with says nothing of
+//! the next one, neither for nor against it, so the look begins again.
 //!
 //! | On the bus | Drop-in | Known to have read it | Who takes every name | Faro says | and does |
 //! |---|---|---|---|---|---|
@@ -706,7 +708,7 @@ struct Memory {
     /// What it said of delegates, if it was heard: as [`Note::no_delegates`].
     no_delegates: Option<Option<String>>,
     /// The run that was waited for and didn't come to the bus.
-    waited_for: Option<Option<String>>,
+    waited_for: Option<String>,
     /// It was restarted because it couldn't be asked, and hasn't been heard
     /// since.
     restarted_unheard: bool,
@@ -889,16 +891,17 @@ impl<O: DnsOs> LinuxSystemDns<O> {
         faros: &[IpAddr],
         note: Option<&Note>,
     ) -> Result<(State, bool, bool), DnsError> {
-        const MOST_WAITS: usize = 5;
+        /// It is looked at again so often, if it is restarted meanwhile.
+        const MOST_AGAIN: usize = 5;
         let reading = |e| os_err("reading what systemd-resolved asks", e);
-        let mut waits = 0;
+        let (mut again, mut waited_for_none) = (0, false);
         loop {
             let delegates = self.may_know_delegates(note);
             // Before its own words: they are of this run or a later one.
             let now = unheard::now(&*self.os, delegates);
             let silent = match self.os.resolved() {
                 Ok(Some(state)) => {
-                    self.heard(&state, faros, now.ok(), delegates);
+                    self.heard(&state, faros, now.ok().map(|n| n.reading), delegates);
                     return Ok((state, true, true));
                 }
                 Ok(None) => false,
@@ -914,27 +917,35 @@ impl<O: DnsOs> LinuxSystemDns<O> {
             };
             let known = [read.as_ref(), note.and_then(|n| n.read.as_ref())];
             // It may only just have started.
-            let new = !known.iter().flatten().any(|r| r.run == now.run);
-            if note.is_some()
-                && new
-                && !silent
-                && waited_for.as_ref() != Some(&now.run)
-                && waits < MOST_WAITS
-            {
-                waits += 1;
-                match self.os.resolved_comes() {
-                    Ok(true) => {}
-                    Ok(false) => self.memory().waited_for = Some(now.run),
-                    Err(e) => {
-                        tracing::warn!(error = %e, "dns: can't wait for systemd-resolved");
-                        self.memory().waited_for = Some(now.run);
-                    }
+            let new = !known.iter().flatten().any(|r| r.run == now.reading.run);
+            let waited = match now.id {
+                Some(_) => waited_for == now.id,
+                // Between two runs. That says nothing of the next time, so it
+                // isn't remembered.
+                None => waited_for_none,
+            };
+            if note.is_some() && new && !silent && !waited && again < MOST_AGAIN {
+                again += 1;
+                let comes = self.os.resolved_comes().unwrap_or_else(|e| {
+                    tracing::warn!(error = %e, "dns: can't wait for systemd-resolved");
+                    false
+                });
+                match now.id {
+                    _ if comes => {}
+                    None => waited_for_none = true,
+                    id => self.memory().waited_for = id,
                 }
                 continue;
             }
             let has_read = unheard::has_read(&*self.os, faros, &now, &known).map_err(reading)?;
+            // (It may have taken seconds not to answer: then once more only.)
+            let most = if silent { 1 } else { MOST_AGAIN };
+            if has_read.is_none() && again < most {
+                again += 1;
+                continue;
+            }
             let state = unheard::state(&*self.os, delegates).map_err(reading)?;
-            return Ok((state, false, has_read));
+            return Ok((state, false, has_read.unwrap_or(false)));
         }
     }
 
@@ -1438,6 +1449,7 @@ impl<O: DnsOs> LinuxSystemDns<O> {
         let delegates = self.may_know_delegates(Some(&note));
         let its_settings = || {
             unheard::now(&*self.os, delegates)
+                .map(|now| now.reading)
                 .map_err(|e| os_err("reading systemd-resolved's settings", e))
         };
         let now = its_settings()?;

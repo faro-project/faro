@@ -795,10 +795,15 @@ fn whether_it_has_read_the_file_is_never_guessed() {
     w.os.get().state_fails = false;
 
     // Looked for between two runs; and a run of which nothing is to be seen.
-    for (n, want) in [(1, Some(lo())), (2, Some(lo())), (9, marker())] {
-        w.os.get().between_runs = n;
+    for (n, want) in [
+        (1, Some(lo())),
+        (2, Some(lo())),
+        (9, Some(lo())),
+        (u32::MAX, marker()),
+    ] {
+        w.os.get().between_runs = (0, n);
         assert_eq!(w.servers(), want, "{n}");
-        w.os.get().between_runs = 0;
+        w.os.get().between_runs = (0, 0);
     }
 
     // Told, and it still doesn't list Faro: an error, and not every time a
@@ -948,6 +953,71 @@ fn one_that_just_started_is_waited_for() {
     w.restore();
     w.unheard(true);
     assert_eq!((w.servers(), w.os.get().waits), (None, 2));
+}
+
+/// Somebody restarts it in the middle of a look, at each point of it and for
+/// however long there is no run: no look of a computer where all is well says
+/// otherwise, and none says that all is well of a run that isn't known.
+#[test]
+fn it_is_restarted_during_a_look() {
+    for after in 0..8 {
+        for gone in 0..8 {
+            for comes in [true, false] {
+                let cell = format!("{after} {gone} {comes}");
+                let w = World::resolved();
+                w.point();
+                w.unheard(true);
+                w.os.get().comes = comes;
+                w.os.get().no_bus = !comes;
+                w.os.get().restarts = Some(Computer::resolved_starts);
+                w.os.get().between_runs = (after, gone);
+                let says = w.servers();
+                // The look was over before, or it is another run by now.
+                let met = w.os.get().restarts.is_none();
+                let well = comes || !met;
+                assert_eq!(says, if well { Some(lo()) } else { marker() }, "{cell}");
+                // (Three questions are asked of a run that is known.)
+                assert_eq!(met, after < 3, "{cell}");
+                // The next look begins with nothing of that.
+                w.os.get().between_runs = (0, 0);
+                w.os.get().restarts = None;
+                assert_eq!(w.servers(), says, "{cell}");
+                assert_eq!(w.reads(), 1, "{cell}");
+
+                // It reads another file then, which goes again.
+                let w = World::resolved();
+                w.point();
+                w.unheard(true);
+                w.os.get().no_bus = !comes;
+                w.os.get().comes = comes;
+                w.os.get().restarts = Some(|c| {
+                    c.files.insert(ZZZ.into(), file("[Resolve]\nDomains=\n"));
+                    c.resolved_starts();
+                    c.files.remove(ZZZ);
+                });
+                w.os.get().between_runs = (after, gone);
+                let says = w.servers();
+                let met = w.os.get().restarts.is_none();
+                assert_eq!(says, if met { marker() } else { Some(lo()) }, "{cell}");
+                assert_eq!(w.filters(), !met, "{cell}");
+            }
+        }
+    }
+}
+
+/// Looked at between two runs, and none came for as long as was waited: that
+/// isn't held against the next one.
+#[test]
+fn none_came_and_the_next_one_is_waited_for_all_the_same() {
+    let w = World::resolved();
+    w.point();
+    w.unheard(true);
+    w.os.get().between_runs = (0, u32::MAX);
+    assert_eq!((w.servers(), w.os.get().waits), (marker(), 1));
+    w.os.get().comes = true;
+    w.os.get().resolved_starts();
+    w.os.get().between_runs = (0, 100);
+    assert_eq!((w.servers(), w.os.get().waits), (Some(lo()), 2));
 }
 
 /// A systemd-resolved before 258 doesn't read the delegates' files, which it
