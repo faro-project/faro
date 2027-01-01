@@ -862,7 +862,7 @@ fn one_slow_name_moves_nobody_for_good() {
             "refuses: {refuses}. After a slow name 10 of 10 found; it was asked {} times",
             second()
         );
-        // It is known by now, or a second later, that the first is there.
+        // The first has answered since, so it is in doubt no more.
         std::thread::sleep(Duration::from_millis(1_100));
         r.quick(1);
         r.filtered(FIRST);
@@ -894,6 +894,18 @@ fn a_silent_server_and_one_that_refuses_stop_no_lookup() {
         !user(&format!("getent hosts wait.{ALLOWED}")).is_empty()
     });
     println!("found again after {:?}", start.elapsed());
+    // Until the silent one has let four seconds pass, it has half a second for
+    // each question before the next is asked, and `getent hosts` has two.
+    for n in 0.. {
+        if start.elapsed() > Duration::from_secs(5) {
+            break;
+        }
+        let one = Instant::now();
+        let found = user(&format!("getent hosts soon{n}.{ALLOWED}"));
+        let took = one.elapsed();
+        println!("{took:?} at first");
+        assert!(found.contains(PAGE) && took < Duration::from_secs(2));
+    }
     r.quick(10);
     for i in 0..3 {
         user(&format!("getent hosts slower{i}.{ALLOWED}"));
@@ -924,8 +936,8 @@ fn after_a_server_that_refuses_the_next_is_never_given_up() {
         until("known", || {
             f.asks() == all.iter().map(|a| ip(a)).collect::<Vec<_>>()
         });
-        // Until a silent one in between is given up, each lookup has half a
-        // second there first.
+        // Until a silent one in between has let four seconds pass, each
+        // lookup has half a second there first.
         for n in 0..5 {
             let start = Instant::now();
             let found = user(&format!("getent hosts first{i}{n}.{ALLOWED}"));
