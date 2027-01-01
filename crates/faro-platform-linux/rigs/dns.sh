@@ -11,13 +11,16 @@
 #   sudo rigs/dns.sh resolved [NAME...]  the real systemd-resolved, with
 #                                        systemd-networkd, and Chrome
 #   sudo rigs/dns.sh nm-resolved [NAME...]   the same with NetworkManager
+#   sudo rigs/dns.sh nm [NAME...]        NetworkManager without
+#                                        systemd-resolved, and Chrome
+#   sudo rigs/dns.sh all                 these four, one after another
 #   sudo rigs/dns.sh vm [noble]          [::1]:53, in the virtual machine of
 #                                        vm.sh (`vm.sh fetch noble` first)
 #
 # (With NAMEs only the tests with one of them in their name.)
 #
 # Each test has a sandbox.sh of its own, so each begins with a computer that
-# nothing has touched; those with systemd-resolved have a systemd in it
+# nothing has touched; all but the plain ones have a systemd in it
 # (systemd.sh). Before that they are all started outside it, as
 # `nobody`, where every one must refuse. The packages are NOT installed on this
 # computer, where they would change its DNS: `fetch` downloads them to RIG_DEBS
@@ -29,6 +32,9 @@
 # socket units (`*.socket`, systemd 258 and later), if they are there too, are
 # started: whoever connects to one of those starts systemd-resolved.
 #
+# RIG_NM: the same for NetworkManager: `NetworkManager`, its `lib` and its
+# `plugins`, put at /usr/lib/faro-rig-nm, and `unit.conf`.
+#
 # CARGO: the command to build the tests with (default: cargo). RIG_LOG: a
 # folder for what each test says (default: shown if it fails).
 set -u
@@ -36,11 +42,14 @@ RIGS=$(cd "$(dirname "$0")" && pwd)
 # What the test called $1 wants of them, in the order to install it.
 packages_for() {
     local resolved="libbpf1 iproute2 libmaxminddb0 liblmdb0 bind9-libs bind9-host bind9-dnsutils systemd-resolved libnss-resolve"
+    local nm="libnm0 libndp0 libteamdctl0 libnewt0.52 network-manager"
+    # Ubuntu's alone wants this.
+    ! ls "$debs"/libnetplan1_*.deb > /dev/null 2>&1 || nm="libnetplan1 $nm"
     case $1 in
+        *nm::resolved_*) echo "$resolved" "$nm" ;;
+        *nm::*) echo libbpf1 iproute2 "$nm" ;;
         *resolved::nm_*)
-            # Ubuntu's alone wants this.
-            ! ls "$debs"/libnetplan1_*.deb > /dev/null 2>&1 || resolved+=" libnetplan1"
-            echo "$resolved" libnm0 libndp0 libteamdctl0 libnewt0.52 network-manager
+            echo "$resolved" "$nm"
             ;;
         *resolved::*) echo "$resolved" ;;
         *nscd*) echo nscd ;;
@@ -56,11 +65,14 @@ if [ "${1:-}" = --inside ]; then
     test=$2 debs=$3 name=$4
     mkdir -p "$R/log"
     # Ubuntu's NetworkManager leaves cables alone, unless this is here.
-    case $name in *::nm_*)
+    case $name in *::nm_* | *::nm::*)
         mkdir -p /etc/NetworkManager/conf.d
         : > /etc/NetworkManager/conf.d/10-globally-managed-devices.conf
         # (Of the package netplan.io. Its unit names it.)
         mkdir -p /usr/lib/netplan
+        # Ubuntu's alone is told to leave DNS to systemd-resolved, wherever that
+        # is.
+        case $name in *::nm::*) : > /etc/NetworkManager/conf.d/10-dns-resolved.conf ;; esac
         ;;
     esac
     for p in $(packages_for "$name"); do
@@ -81,6 +93,15 @@ if [ "${1:-}" = --inside ]; then
         fi
         echo "systemd-resolved is another: $(cat "$RIG_RESOLVED/unit.conf")"
     fi
+    if [ -n "${RIG_NM:-}" ]; then
+        cp -r "$RIG_NM" /usr/lib/faro-rig-nm || exit 1
+        its=$(dirname "$(dirname "$(ls /usr/lib/*/NetworkManager/*/libnm-wwan.so /usr/lib/*/NetworkManager/*/libnm-device-plugin-wifi.so 2> /dev/null | head -1)")")
+        rm -rf "$its" && cp -r /usr/lib/faro-rig-nm/plugins "$its" || exit 1
+        mkdir -p /etc/systemd/system/NetworkManager.service.d
+        cp "$RIG_NM/unit.conf" /etc/systemd/system/NetworkManager.service.d/
+        systemctl daemon-reload
+        echo "NetworkManager is another: $(cat "$RIG_NM/unit.conf")"
+    fi
     exec "$test" --exact "$name" --ignored --nocapture
 fi
 
@@ -93,6 +114,16 @@ part=${1:-plain}
 if [ "$part" = fetch ]; then
     exec "$RIGS/dns-packages.sh" "$debs"
 fi
+if [ "$part" = all ]; then
+    bad=()
+    for p in plain resolved nm-resolved nm; do
+        start=$SECONDS
+        "$0" "$p" || bad+=("$p")
+        echo "$p: $(((SECONDS - start + 30) / 60)) minutes"
+    done
+    [ ${#bad[@]} = 0 ] || fail "failed: ${bad[*]}"
+    exit
+fi
 built=$(cd "$REPO" && ${CARGO:-cargo} test -p faro-service --lib --no-run 2>&1)
 test=$(sed -n 's/.*Executable.*src\/lib.rs (\(.*\)).*/\1/p' <<< "$built")
 [ -n "$test" ] || { echo "$built" >&2; exit 1; }
@@ -101,7 +132,7 @@ all=$("$test" --list --ignored "$MODULE" | sed -n 's/: test$//p')
 [ -n "$all" ] || fail "no test called $MODULE"
 
 case $part in
-    plain | resolved | nm-resolved) ;;
+    plain | resolved | nm-resolved | nm) ;;
     vm)
         VM_PROGRAMS=getent "$RIGS/vm.sh" "${1:-noble}" "$test" --exact "${MODULE}both_addresses_answer" --ignored --nocapture
         exit
@@ -120,13 +151,16 @@ echo "ok: outside the sandbox all $(wc -l <<< "$all") refuse"
 case $debs/ in /tmp/*) inside=/run/host$debs ;; *) inside=$debs ;; esac
 RIG_RESOLVED=${RIG_RESOLVED:+$(realpath -e "$RIG_RESOLVED")} || exit 1
 case $RIG_RESOLVED/ in /tmp/*) RIG_RESOLVED=/run/host$RIG_RESOLVED ;; esac
-export RIG_RESOLVED RIG_PASS=RIG_RESOLVED
+RIG_NM=${RIG_NM:+$(realpath -e "$RIG_NM")} || exit 1
+case $RIG_NM/ in /tmp/*) RIG_NM=/run/host$RIG_NM ;; esac
+export RIG_RESOLVED RIG_NM RIG_PASS="RIG_RESOLVED RIG_NM"
 failed=() ran=0
 for name in $all; do
     short=${name#"$MODULE"}
     case $short in
         # The vm's; and one that another starts, to kill it.
         both_addresses_answer | resolved::to_be_killed) continue ;;
+        nm::*) its=nm boot="bash $RIGS/systemd.sh" ;;
         resolved::nm_*) its=nm-resolved boot="bash $RIGS/systemd.sh" ;;
         resolved::*) its=resolved boot="bash $RIGS/systemd.sh" ;;
         *) its=plain boot= ;;

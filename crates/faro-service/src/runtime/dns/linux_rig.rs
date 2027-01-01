@@ -31,6 +31,7 @@ use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::Instant;
 
+mod nm;
 mod resolved;
 
 #[path = "../../../../faro-platform-linux/tests/common/guard.rs"]
@@ -76,7 +77,12 @@ fn now() -> String {
     } else {
         String::new()
     };
-    format!("resolv.conf:\n{file}\n{resolved}")
+    let nm = if Path::new("/run/NetworkManager").exists() {
+        run("busctl", &["introspect", nm::NM, nm::DNS_MANAGER])
+    } else {
+        String::new()
+    };
+    format!("resolv.conf:\n{file}\n{resolved}{nm}")
 }
 
 fn run(program: &str, args: &[&str]) -> String {
@@ -147,11 +153,13 @@ fn name_in(question: &[u8]) -> (String, usize) {
     (labels.join(".").to_lowercase(), at + 1)
 }
 
-/// Every name is at `page`, but for those under the network's own suffix:
+/// Every name is at `page`, but for those under a network's own suffix:
 /// after a refusal glibc looks there too (`blocked.example.home.example`).
 fn answer(question: &[u8], page: Ipv4Addr) -> Vec<u8> {
     let (name, end) = name_in(question);
-    let nothing = name.ends_with(".home.example");
+    let nothing = [".home.example", ".cafe.example", ".corp.example"]
+        .iter()
+        .any(|suffix| name.ends_with(suffix));
     let for_a = !nothing && question[end..end + 2] == [0, 1];
     let mut a = question[..end + 4].to_vec();
     a[2..4].copy_from_slice(&[0x81, if nothing { 0x83 } else { 0x80 }]);

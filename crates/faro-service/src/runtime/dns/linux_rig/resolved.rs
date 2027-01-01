@@ -17,7 +17,7 @@ const NETWORK: &str = "/etc/systemd/network/10-eth0.network";
 const NM_CONNECTION: &str = "/etc/NetworkManager/system-connections/home.nmconnection";
 
 /// A command that must succeed.
-fn ok(program: &str, args: &[&str]) -> String {
+pub(super) fn ok(program: &str, args: &[&str]) -> String {
     let out = Command::new(program).args(args).output().unwrap();
     let said = format!(
         "{}{}",
@@ -32,7 +32,7 @@ fn ok(program: &str, args: &[&str]) -> String {
     said
 }
 
-fn systemctl(what: &str, unit: &str) {
+pub(super) fn systemctl(what: &str, unit: &str) {
     ok("systemctl", &[what, unit]);
 }
 
@@ -50,7 +50,7 @@ fn status() -> String {
     lines.collect::<Vec<_>>().join("\n")
 }
 
-fn whole() -> bool {
+pub(super) fn whole() -> bool {
     LinuxSystemDns::of_this_computer(Path::new(STATE))
         .look()
         .is_ok_and(|l| l.in_place == InPlace::Whole)
@@ -162,14 +162,14 @@ impl Rig {
 
 /// What the page says in the real Chrome, as it is installed: secure DNS on
 /// automatic.
-fn chrome(name: &str) -> String {
+pub(super) fn chrome(name: &str) -> String {
     user(&format!(
         "d=$(mktemp -d) && HOME=$d timeout 60 google-chrome --headless=new --no-proxy-server \
          --no-first-run --user-data-dir=$d/profile --dump-dom http://{name}/ 2>&1; echo \"ended: $?\"; rm -rf $d"
     ))
 }
 
-fn in_chrome(r: &Rig) {
+pub(super) fn in_chrome(r: &Rig) {
     r.log.lock().unwrap().clear();
     let page = chrome(BLOCKED);
     assert!(!page.contains("the page of"), "{page}");
@@ -182,7 +182,7 @@ fn in_chrome(r: &Rig) {
     println!("Chrome: refused ({why}), and opened");
 }
 
-fn dns_changed(f: &Faro) -> usize {
+pub(super) fn dns_changed(f: &Faro) -> usize {
     let said = f.said();
     let reported = said.iter().filter(|s| !s.starts_with("restored"));
     reported.filter(|s| s.contains("DnsChanged")).count()
@@ -1088,7 +1088,7 @@ fn tunnel() -> std::fs::File {
     held
 }
 
-fn hold_tun(name: &str) -> std::fs::File {
+pub(super) fn hold_tun(name: &str) -> std::fs::File {
     use std::os::fd::AsRawFd as _;
     let f = std::fs::File::options()
         .read(true)
