@@ -64,7 +64,8 @@
 //! [`MAX_QUERY`] bytes, so an app flooding the tunnel can't make it hold
 //! more than 2 MiB of them. Its `Debug` output never shows one.
 //! (Under [`Failover::InOrder`] each is held four times; a name and its answer
-//! stay for as long as another resolver still has the query, some seconds; and
+//! stay for as long as another resolver still has the query, and for
+//! [`UDP_TIMEOUT_MS`] where the name was looked up twice; and
 //! a name that failed while it was looked up twice, for some
 //! [`SHUT_MS`](crate::failover::SHUT_MS) after that.)
 

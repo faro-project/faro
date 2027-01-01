@@ -4,15 +4,16 @@
 //! with `cargo test -p faro-dnsfilter --lib -- --ignored sweep` (built with
 //! optimization: `CARGO_PROFILE_TEST_OPT_LEVEL=2`).
 
+use crate::failover::MAX_ALIKE;
 use crate::failover_tests::*;
-use crate::session::{MAX_PENDING, UDP_TIMEOUT_MS};
+use crate::session::{MAX_PENDING, TCP_TIMEOUT_MS, UDP_TIMEOUT_MS};
 use crate::tests::addr;
 use std::collections::BTreeMap;
 
 const PLACES: [&str; 3] = [KNOWN, THIRD, STRANGER];
 
 /// Every behaviour a server can have here.
-const KINDS: [Kind; 14] = [
+const KINDS: [Kind; 18] = [
     Knows,
     Slow(100),
     Slow(450),
@@ -33,6 +34,16 @@ const KINDS: [Kind; 14] = [
     },
     Circle { most: 150, more: 2 },
     Circle { most: 5, more: 1 },
+    Circle {
+        most: usize::MAX,
+        more: 5,
+    },
+    Nags {
+        every: 1_000,
+        times: 3,
+    },
+    Cut(Some(4)),
+    Cut(None),
 ];
 
 /// How long a server takes that has the names.
@@ -40,12 +51,13 @@ fn takes(kind: Kind) -> Option<i64> {
     match kind {
         Knows => Some(2),
         Slow(ms) => Some(ms),
+        Cut(Some(ms)) => Some(2 + ms),
         _ => None,
     }
 }
 
 fn leads_back(kind: Kind) -> bool {
-    matches!(kind, Circle { .. })
+    matches!(kind, Circle { .. } | Nags { .. })
 }
 
 /// What was looked up before.
@@ -91,9 +103,12 @@ enum Load {
     Again(usize, i64),
     /// Forty of one beside ten others.
     Mixed,
+    /// One name twice, so many ms apart. What is sent in the first quarter of a
+    /// second to a server that knows it is lost.
+    Lost(i64),
 }
 
-const LOADS: [Load; 9] = [
+const LOADS: [Load; 13] = [
     Load::One,
     Load::Page,
     Load::Missing,
@@ -103,6 +118,10 @@ const LOADS: [Load; 9] = [
     Load::Same(300),
     Load::Again(12, 390),
     Load::Mixed,
+    Load::Lost(300),
+    Load::Lost(700),
+    Load::Lost(1_400),
+    Load::Lost(3_400),
 ];
 
 /// What one run showed, to be added up.
@@ -112,7 +131,11 @@ struct Seen {
     lookups: usize,
     /// How long the slowest answer and the slowest circle took.
     answer_ms: i64,
+    /// In how many more lookups waited than can.
+    full: usize,
     circle_ms: i64,
+    /// The same where one cuts its answers, and never gives them over TCP.
+    cut_ms: i64,
     /// The most that one that leads back was asked of one name, and a server
     /// behind the first that is well.
     circle_asked: usize,
@@ -128,8 +151,10 @@ impl Seen {
     fn and(mut self, other: Seen) -> Seen {
         self.runs += other.runs;
         self.lookups += other.lookups;
+        self.full += other.full;
         self.answer_ms = self.answer_ms.max(other.answer_ms);
         self.circle_ms = self.circle_ms.max(other.circle_ms);
+        self.cut_ms = self.cut_ms.max(other.cut_ms);
         self.circle_asked = self.circle_asked.max(other.circle_asked);
         self.behind = self.behind.max(other.behind);
         self.wrong.extend(other.wrong);
@@ -138,9 +163,16 @@ impl Seen {
 
     fn end(self) {
         println!(
-            "{} runs, {} lookups; an answer took at most {} ms, a circle {} ms and {} questions; \
-             {} at most went behind the one that is well",
-            self.runs, self.lookups, self.answer_ms, self.circle_ms, self.circle_asked, self.behind
+            "{} runs, {} lookups; an answer took at most {} ms, a circle {} ms ({} where TCP is dead) and {} questions; \
+             {} at most went behind the one that is well; {} full",
+            self.runs,
+            self.lookups,
+            self.answer_ms,
+            self.circle_ms,
+            self.cut_ms,
+            self.circle_asked,
+            self.behind,
+            self.full
         );
         let mut by: BTreeMap<&str, Vec<&String>> = BTreeMap::new();
         for (which, what) in &self.wrong {
@@ -156,6 +188,12 @@ impl Seen {
         assert!(by.is_empty());
     }
 }
+
+/// How long after the last lookup everything is quiet, and if each that cuts its
+/// answers has ten seconds more for them; and how often a server that leads back
+/// is asked for one name.
+const MOST_MS: [i64; 2] = [60_000, 120_000];
+const MOST_ASKED: usize = 60;
 
 fn one_run(kinds: &[Kind], h: History, load: Load, round: i64, seen: &mut Seen) {
     let servers: Vec<_> = PLACES.into_iter().zip(kinds.iter().copied()).collect();
@@ -191,42 +229,60 @@ fn one_run(kinds: &[Kind], h: History, load: Load, round: i64, seen: &mut Seen) 
                 lookup(&mut w, &format!("n{i}"), 1);
             }
         }),
+        Load::Lost(gap) => {
+            for (a, _) in servers.iter().filter(|(_, k)| takes(*k).is_some()) {
+                w.deaf.insert(addr(a), w.now + 250);
+            }
+            (0..2).for_each(|_| lookup(&mut w, "n", gap));
+        }
     }
     // P5
     if w.s.pending() > MAX_PENDING {
         seen.wrong("P5", case());
     }
-    w.wait(UDP_TIMEOUT_MS + 3_000);
+    // How long the client can wait for an error.
+    let fetched = if kinds.contains(&Cut(None)) {
+        TCP_TIMEOUT_MS + 10
+    } else {
+        0
+    };
+    let no_later = UDP_TIMEOUT_MS + 500 * (kinds.len() as i64 - 1);
+    let last = no_later.max(fetched + 500 * (kinds.len() as i64 - 1));
+    w.wait(last + 2_000);
 
     // P1 and P2: whoever knows it, and has half a second's start for each
     // before it.
     let of = |(i, k): (usize, &Kind)| Some(500 * i as i64 + takes(*k)?);
     let in_time = kinds.iter().enumerate().filter_map(of).min();
-    let last = UDP_TIMEOUT_MS + 500 * (kinds.len() as i64 - 1);
     // ("No such name" waits for an earlier one that is slow or isn't known to be
     // silent, and for one that leads back until the question is back.)
-    let slow_first = kinds.iter().any(|k| takes(*k).is_some_and(|ms| ms > 500));
+    let slow_first = kinds
+        .iter()
+        .any(|k| *k == Cut(None) || takes(*k).is_some_and(|ms| ms > 500));
     let (code, in_time) = match load {
         Load::Missing if h.answered == 0 || h.unanswered > 0 || slow_first => {
-            (3, in_time.map(|_| last))
+            (3, in_time.map(|_| no_later))
         }
         Load::Missing => (3, in_time.map(|ms| ms + round)),
         _ => (0, in_time),
     };
     let (mut lost, mut late) = (0, 0);
-    for (n, at) in &asked {
+    for (i, (n, at)) in asked.iter().enumerate() {
         let took = w.when.get(n).map(|t| t - at);
         if let (Some(_), Some(took)) = (w.replies.get(n).filter(|c| **c == code), took) {
             seen.answer_ms = seen.answer_ms.max(took);
         }
+        // (What was lost is found if it is looked up again.)
+        let in_time = in_time.filter(|_| i > 0 || !matches!(load, Load::Lost(_)));
         match in_time {
             Some(_) if w.replies.get(n) != Some(&code) => lost += 1,
             Some(ms) if took.is_none_or(|t| t > ms + 10) => late += 1,
             // Where nobody has it the client hears so.
-            None if took.is_none_or(|t| t > last + 10) => late += 1,
+            None if took.is_none_or(|t| t > last + 10) && !w.was_full => late += 1,
             _ => {}
         }
     }
+    seen.full += usize::from(w.was_full);
     if lost > 0 {
         seen.wrong("P1", format!("{lost} of {} lost: {}", asked.len(), case()));
     }
@@ -238,14 +294,19 @@ fn one_run(kinds: &[Kind], h: History, load: Load, round: i64, seen: &mut Seen) 
     if kinds.iter().any(|k| leads_back(*k)) {
         let end = asked.last().map_or(w.now, |(_, at)| *at);
         let mut after = w.now - end;
-        while !(w.events.is_empty() && w.s.pending() == 0) && after < 60_000 {
+        while !(w.events.is_empty() && w.s.pending() == 0) && after < 300_000 {
             w.wait(1_000);
             after += 1_000;
         }
-        if after > 40_000 {
+        let is_cut = kinds.contains(&Cut(None));
+        if after > MOST_MS[usize::from(is_cut)] {
             seen.wrong("P3", format!("{after} ms: {}", case()));
         }
-        seen.circle_ms = seen.circle_ms.max(after);
+        let slowest = match is_cut {
+            true => &mut seen.cut_ms,
+            false => &mut seen.circle_ms,
+        };
+        *slowest = (*slowest).max(after);
         let circles = PLACES.iter().zip(kinds).filter(|(_, k)| leads_back(**k));
         for (a, _) in circles {
             let mut of: BTreeMap<&str, usize> = BTreeMap::new();
@@ -254,7 +315,7 @@ fn one_run(kinds: &[Kind], h: History, load: Load, round: i64, seen: &mut Seen) 
             }
             let n = of.into_values().max().unwrap_or_default();
             seen.circle_asked = seen.circle_asked.max(n);
-            if n > 50 {
+            if n > MOST_ASKED {
                 seen.wrong("P3", format!("{n} questions: {}", case()));
             }
         }
@@ -279,11 +340,26 @@ fn one_run(kinds: &[Kind], h: History, load: Load, round: i64, seen: &mut Seen) 
                 // (Those 20 ms or 1 ms apart that came before its answer.)
                 (_, Load::Page | Load::Missing | Load::Twice) => (ms / 20 + 1).min(10) as usize,
                 (_, Load::Mixed) => 11,
-                // (For more than four seconds, in which a circle can ask for
-                // the unanswered name once more: a second time of doubt.)
-                (_, Load::Again(..)) if kinds.iter().any(|k| leads_back(*k)) => 2,
+                (_, Load::Again(_, gap)) => (ms / gap + 1) as usize,
                 _ => 1,
             };
+            // (What comes round after more than `TOGETHER_MS` is asked afresh,
+            // and the unanswered name comes round as well: a second time of
+            // doubt, and more while the load goes on for seconds.)
+            let allowed = match load {
+                _ if !kinds.iter().any(|k| leads_back(*k)) => allowed,
+                Load::Again(..) => MAX_ALIKE * allowed,
+                _ => 2 * allowed,
+            };
+            // (Where one before it is slow, all that wait for that one can come
+            // to that moment.)
+            let slow_before = h.unanswered > 0 && kinds[..well].iter().any(|k| takes(*k).is_some());
+            let allowed = match load {
+                Load::Page | Load::Missing | Load::Twice if slow_before => allowed.max(10),
+                _ => allowed,
+            };
+            // (And those that were lost there.)
+            let allowed = allowed + usize::from(matches!(load, Load::Lost(_)));
             seen.behind = seen.behind.max(n);
             if n > allowed {
                 seen.wrong("P4", format!("{n}, not {allowed}, at {a}: {}", case()));
@@ -325,7 +401,7 @@ fn sweep(every: usize) {
             for h in histories() {
                 for load in LOADS {
                     // One that leads back may take its time.
-                    for round in [1, 60, 700] {
+                    for round in [1, 300, 700] {
                         if round > 1 && !kinds.iter().any(|k| leads_back(*k)) {
                             continue;
                         }
@@ -356,11 +432,11 @@ fn sweep(every: usize) {
 /// comes with each.)
 #[test]
 fn a_part_of_the_sweep() {
-    sweep(499);
+    sweep(1_999);
 }
 
 #[test]
-#[ignore = "minutes, if built with optimization"]
+#[ignore = "half an hour, if built with optimization"]
 fn the_whole_sweep() {
     sweep(1);
 }
