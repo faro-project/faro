@@ -7,6 +7,7 @@
 //! Where systemd isn't on the bus, `systemctl` tells it ([`super::systemctl`]).
 
 use super::bus::{ask, ask_for, connect, NETWORK_MANAGER, RESOLVED};
+use super::nm_bus;
 use super::resolved::{Domain, Link, OverTls, Server, State, Told};
 use super::systemctl::{self, is_moving, START_LIMIT, UNIT};
 use crate::tamper;
@@ -36,14 +37,14 @@ const RESTART_LIMIT: Duration = Duration::from_secs(25);
 const BUS_LIMIT: Duration = Duration::from_secs(5);
 const POLL: Duration = Duration::from_millis(30);
 
-type Dict = HashMap<String, OwnedValue>;
+pub(super) type Dict = HashMap<String, OwnedValue>;
 /// The interface, the kind of address, the address, the port, the name in its
 /// certificate.
 type ServerEx = (i32, i32, Vec<u8>, u16, String);
 type LinksServerEx = (i32, Vec<u8>, u16, String);
 
 /// A method called without starting whoever has the name.
-async fn call<B, R>(
+pub(super) async fn call<B, R>(
     conn: &zbus::Connection,
     to: &str,
     path: &str,
@@ -68,7 +69,7 @@ where
     answer.ok_or_else(|| zbus::Error::Failure("no answer".into()))
 }
 
-async fn properties(
+pub(super) async fn properties(
     conn: &zbus::Connection,
     to: &str,
     path: &str,
@@ -84,7 +85,7 @@ async fn has_owner(conn: &zbus::Connection, name: &str) -> zbus::Result<bool> {
 }
 
 /// D-Bus' names for "it isn't there (any more)".
-fn is_gone(e: &zbus::Error) -> bool {
+pub(super) fn is_gone(e: &zbus::Error) -> bool {
     let named = |name: &str| {
         [
             "org.freedesktop.DBus.Error.ServiceUnknown",
@@ -108,7 +109,7 @@ fn is_gone(e: &zbus::Error) -> bool {
     }
 }
 
-fn get<T: TryFrom<OwnedValue>>(from: &mut Dict, key: &str) -> Option<T> {
+pub(super) fn get<T: TryFrom<OwnedValue>>(from: &mut Dict, key: &str) -> Option<T> {
     from.remove(key).and_then(|v| T::try_from(v).ok())
 }
 
@@ -660,6 +661,16 @@ async fn signals(address: Option<&str>) -> zbus::Result<(zbus::Connection, zbus:
         .member("PropertiesChanged")?
         .build();
     dbus.add_match_rule(properties).await?;
+    for (interface, _) in nm_bus::MATTER {
+        let properties = zbus::MatchRule::builder()
+            .msg_type(zbus::message::Type::Signal)
+            .sender(NETWORK_MANAGER)?
+            .interface("org.freedesktop.DBus.Properties")?
+            .member("PropertiesChanged")?
+            .arg(0, interface)?
+            .build();
+        dbus.add_match_rule(properties).await?;
+    }
     for name in [RESOLVED, NETWORK_MANAGER] {
         let owner = zbus::MatchRule::builder()
             .msg_type(zbus::message::Type::Signal)
@@ -683,14 +694,16 @@ fn matters(m: &zbus::Message) -> bool {
         }
         Some("PropertiesChanged") => {
             let body = m.body();
-            let Ok((_, now, others)) =
+            let Ok((whose, now, others)) =
                 body.deserialize::<(&str, HashMap<&str, zbus::zvariant::Value<'_>>, Vec<&str>)>()
             else {
                 return true;
             };
-            now.keys()
-                .chain(&others)
-                .any(|k| !k.starts_with("CurrentDNSServer") && *k != "LLMNRHostname")
+            let mut keys = now.keys().chain(&others);
+            if let Some((_, matter)) = nm_bus::MATTER.iter().find(|(i, _)| *i == whose) {
+                return keys.any(|k| matter.contains(k));
+            }
+            keys.any(|k| !k.starts_with("CurrentDNSServer") && *k != "LLMNRHostname")
         }
         _ => false,
     }

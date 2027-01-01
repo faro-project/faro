@@ -7,7 +7,7 @@ use super::resolved::{Domain, Link, State, Told};
 use super::resolved_bus::{self, BusWatch};
 use super::unheard::{Run, RUNS};
 use super::watch::FileWatch;
-use super::{bus, nscd, DnsOs, Entry, LinuxSystemDns, What, WhatToWatch};
+use super::{bus, nm, nm_bus, nscd, DnsOs, Entry, LinuxSystemDns, What, WhatToWatch};
 use faro_platform::dns::{DnsChanged, DnsWatch};
 use std::collections::BTreeSet;
 use std::ffi::{CStr, CString};
@@ -466,6 +466,14 @@ impl DnsOs for RealOs {
 
     fn set_link_domains(&self, link: u32, domains: &[Domain]) -> io::Result<()> {
         resolved_bus::set_link_domains(self.bus()?, link, domains)
+    }
+
+    fn network_manager(&self) -> io::Result<Option<nm::State>> {
+        self.bus().map_or(Ok(None), nm_bus::state)
+    }
+
+    fn network_manager_reads_again(&self) -> io::Result<bool> {
+        self.bus().map_or(Ok(false), nm_bus::read_again)
     }
 
     fn watch(&self, what: WhatToWatch, changed: DnsChanged) -> io::Result<Box<dyn DnsWatch>> {

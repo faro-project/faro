@@ -7,7 +7,7 @@
 //! |---|---|
 //! | `about` | What `/etc/resolv.conf` was: `kind=file`, `kind=link` (with `target=`, its own words) or `kind=none`, and `mode=` (octal), `uid=`, `gid=` |
 //! | `resolv.conf` | Its content, byte for byte, if it was a file |
-//! | `pointed` | Faro's own note: `servers=`, the addresses this computer was pointed at, `network=`, the servers the network had, and `since=`, those that a rewrite nobody signed named since |
+//! | `pointed` | Faro's own note: `servers=`, the addresses this computer was pointed at, `network=`, the servers the network had, `since=`, those that a rewrite nobody signed named since, and `networkmanager=`: `dropin` if NetworkManager has Faro's drop-in, `dropin-and-folder` if Faro made the folder for it as well, or `no` |
 //! | `resolved` | The same for systemd-resolved, there while Faro's drop-in is: [`Note`] |
 //!
 //! The first three are there only if `/etc/resolv.conf` itself was changed.
@@ -41,6 +41,10 @@ impl<T> Kept<T> {
     }
 }
 
+const NM: &str = "networkmanager";
+const DROPIN: &str = "dropin";
+const DROPIN_AND_FOLDER: &str = "dropin-and-folder";
+
 /// The note `pointed`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Pointed {
@@ -49,6 +53,9 @@ pub struct Pointed {
     /// Named since by a rewrite of `/etc/resolv.conf` that no known program
     /// signed: asked if the others fail, but nobody's original.
     pub since: Vec<IpAddr>,
+    /// NetworkManager was given Faro's drop-in, and Faro made its folder.
+    pub dropin: bool,
+    pub made_folder: bool,
 }
 
 /// The folder and its files.
@@ -149,6 +156,8 @@ impl Store {
                         servers,
                         network: list("network").unwrap_or_default(),
                         since: list("since").unwrap_or_default(),
+                        dropin: value(&t, NM).is_some_and(|v| v.starts_with(DROPIN)),
+                        made_folder: value(&t, NM) == Some(DROPIN_AND_FOLDER),
                     }),
                     _ => Kept::Broken,
                 }
@@ -162,10 +171,15 @@ impl Store {
     pub fn keep_pointed(&self, os: &dyn DnsOs, pointed: &Pointed) -> io::Result<()> {
         os.make_folder(&self.folder, 0o700)?;
         let text = format!(
-            "servers={}\nnetwork={}\nsince={}\n",
+            "servers={}\nnetwork={}\nsince={}\n{NM}={}\n",
             conf::words(&pointed.servers),
             conf::words(&pointed.network),
-            conf::words(&pointed.since)
+            conf::words(&pointed.since),
+            match (pointed.dropin, pointed.made_folder) {
+                (false, _) => "no",
+                (true, false) => DROPIN,
+                (true, true) => DROPIN_AND_FOLDER,
+            }
         );
         os.put(&self.pointed, &What::File(text.into_bytes()), 0o600, None)
     }

@@ -100,8 +100,9 @@ pub const AGENT_SOCKET: &str = "/run/faro/agent.sock";
 pub const RESOLV_CONF: &str = "/etc/resolv.conf";
 /// Which modules glibc asks for a name, before and beside `resolv.conf`.
 pub const NSSWITCH_CONF: &str = "/etc/nsswitch.conf";
-/// Faro's drop-in for NetworkManager. Not written yet.
-pub const NM_DROPIN: &str = "/etc/NetworkManager/conf.d/90-faro.conf";
+/// Faro's drop-in for NetworkManager. Read after a member's own
+/// (`dns-servers.conf`), whose servers would count else.
+pub const NM_DROPIN: &str = "/etc/NetworkManager/conf.d/zz-faro.conf";
 /// Faro's drop-in for systemd-resolved. Read after a member's own
 /// (`dns_servers.conf`), or its servers would only be added to them.
 pub const RESOLVED_DROPIN: &str = "/etc/systemd/resolved.conf.d/zz-faro.conf";

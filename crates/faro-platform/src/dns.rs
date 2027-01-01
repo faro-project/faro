@@ -13,7 +13,7 @@
 //! | [`DnsTarget`] | a network service in `SCPreferences` | the NRPT rule for `.` (one target), or each adapter (fallback, spike K3) | always one, `linux-dns`, whichever program answers lookups |
 //! | [`DnsTarget::servers`] | its manual DNS servers | the rule's servers, or the adapter's static ones | the resolver's addresses while pointed, else none |
 //! | [`DnsTarget::automatic`] | DHCP's servers, from the dynamic store | the adapters' DNS, in metric order | the network's: those of systemd-resolved's links, or as `/etc/resolv.conf` had them before Faro or has them behind its link |
-//! | [`SystemDns::set`] | `SCPreferences` commit and apply | write or delete the NRPT rule, or `SetInterfaceDnsSettings` | a drop-in for systemd-resolved, or `/etc/resolv.conf` replaced; and back (NetworkManager is not built yet) |
+//! | [`SystemDns::set`] | `SCPreferences` commit and apply | write or delete the NRPT rule, or `SetInterfaceDnsSettings` | a drop-in for systemd-resolved or NetworkManager, or `/etc/resolv.conf` replaced; and back |
 //! | [`SystemDns::watch`] | an `SCDynamicStore` notification | `RegNotifyChangeKeyValue` and `NotifyIpInterfaceChange` | inotify on the files' folders, systemd-resolved's D-Bus signals |
 //! | [`SystemDns::flush_cache`] | `dscacheutil -flushcache`, `killall -HUP mDNSResponder` | `DnsFlushResolverCache` | systemd-resolved's cache and nscd's, where they run |
 //! | [`DohFirewall`] | a `pf` anchor under `com.apple/faro` | WFP filters in a dynamic session | an nftables table that the service owns |

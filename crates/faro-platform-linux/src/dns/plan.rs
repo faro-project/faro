@@ -10,7 +10,7 @@
 //! NetworkManager comes last although it is on most desktops. Its setting for
 //! every network (global DNS) reaches no lookup where it hands DNS over to
 //! systemd-resolved, as on Ubuntu and Fedora: seen with 1.46.0 (BLOCKING.md
-//! §10a).
+//! §10a). It is told where it writes the file itself ([`nm_writes`]).
 
 use super::conf::Writer;
 use std::net::{IpAddr, Ipv4Addr};
@@ -102,26 +102,29 @@ pub fn mechanisms(
             return all;
         }
     }
-    all.push(for_the_file(services, origin));
+    all.push(for_the_file(services));
     all
 }
 
 /// The mechanism that changes what `/etc/resolv.conf` names.
-pub fn for_the_file(services: &Services, origin: &Origin) -> Mechanism {
-    // NetworkManager writes the file only in this mode, and leaves a link of
-    // somebody else's alone in this way of writing.
-    let nm_writes = services.network_manager.as_ref().is_some_and(|nm| {
-        let link_elsewhere =
-            origin.target.is_some() && origin.writer != Some(Writer::NetworkManager);
-        nm.mode == "default"
-            && nm.rc_manager != "unmanaged"
-            && !(link_elsewhere && nm.rc_manager == "symlink")
-    });
-    if nm_writes {
+pub fn for_the_file(services: &Services) -> Mechanism {
+    if nm_writes(services) {
         Mechanism::NetworkManager
     } else {
         Mechanism::File
     }
+}
+
+/// Whether NetworkManager writes `/etc/resolv.conf` itself: with its words for
+/// the two ways to do so. With `dnsmasq` in place of `default` it has a resolver
+/// of its own; otherwise it leaves the file to another program, or to nobody.
+///
+/// Also if the file was a link of somebody else's, which it leaves alone: with
+/// Faro's file in its place there is no link, and it would write there.
+pub fn nm_writes(services: &Services) -> bool {
+    services.network_manager.as_ref().is_some_and(|nm| {
+        nm.mode == "default" && ["symlink", "file"].contains(&nm.rc_manager.as_str())
+    })
 }
 
 #[cfg(test)]
@@ -270,6 +273,33 @@ mod tests {
                 false,
                 "default symlink",
                 "/etc/mine",
+                "192.168.1.1",
+                "files dns",
+                &[Nm],
+            ),
+            (
+                "NetworkManager hands over to resolvconf",
+                false,
+                "default resolvconf",
+                "/run/resolvconf/resolv.conf",
+                "192.168.1.1",
+                "files dns",
+                &[File],
+            ),
+            (
+                "NetworkManager with a resolver of its own",
+                false,
+                "dnsmasq symlink",
+                "",
+                "127.0.0.1",
+                "files dns",
+                &[File],
+            ),
+            (
+                "NetworkManager can't change the file",
+                false,
+                "default immutable",
+                "",
                 "192.168.1.1",
                 "files dns",
                 &[File],
