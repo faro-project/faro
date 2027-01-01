@@ -1125,10 +1125,7 @@ fn two_circles(circles: &[(usize, u32)], for_ms: i64) {
 }
 
 /// Two to four servers of any kind and speed, one of which works, and names
-/// that fail between the others: nothing is lost but in the first seconds, when
-/// each silent server is asked for the first time. (But where the first of all
-/// leads back here and never refuses, each name goes round until the table is
-/// full, and one now and then is lost.)
+/// that fail between the others: nothing is lost.
 #[test]
 fn whatever_the_servers_are_what_one_knows_is_found() {
     whatever_the_servers_are(60);
@@ -1148,7 +1145,7 @@ fn whatever_the_servers_are(lists: usize) {
         x ^= x << 17;
         (x % n as u64) as usize
     };
-    let (mut wrong, mut first_leads_back, mut lost) = (Vec::new(), 0, (0, 0));
+    let mut wrong = Vec::new();
     for _ in 0..lists {
         let n = 2 + below(3);
         let mut kinds = vec![Knows; n];
@@ -1181,19 +1178,8 @@ fn whatever_the_servers_are(lists: usize) {
             w.wait(gap);
         }
         w.wait(5_000);
-        let all = known.len();
         known.retain(|(_, n)| w.replies.get(n) != Some(&0));
-        if matches!(
-            servers[0].1,
-            Circle {
-                most: usize::MAX,
-                ..
-            }
-        ) {
-            assert!(known.len() <= 4, "{servers:?} {latency} ms: {known:?}");
-            first_leads_back += 1;
-            lost = (lost.0 + known.len(), lost.1 + all);
-        } else if let Some((i, n)) = known.first() {
+        if let Some((i, n)) = known.first() {
             wrong.push(format!(
                 "{servers:?} {latency} ms: {} lost, n{i} first ({:?}): {:?}",
                 known.len(),
@@ -1202,7 +1188,6 @@ fn whatever_the_servers_are(lists: usize) {
             ));
         }
     }
-    println!("{lost:?} names lost in {first_leads_back} lists whose first leads back here");
     none(wrong);
 }
 

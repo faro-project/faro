@@ -14,7 +14,7 @@
 //!    are listened to.** The next one gets it as soon as the one before failed
 //!    it (an error, or it can't be reached), said nothing for [`PATIENCE_MS`],
 //!    or was in doubt to begin with. Each has
-//!    [`UDP_TIMEOUT_MS`](crate::session::UDP_TIMEOUT_MS) for its answer from
+//!    [`UDP_TIMEOUT_MS`] for its answer from
 //!    when it got the question.
 //! 3. **The first proper answer is the client's**: an address, or "no such
 //!    name". The second waits for an earlier resolver that has the question too
@@ -46,7 +46,7 @@
 //!   back here has the name and answers within `UDP_TIMEOUT_MS`, the client gets
 //!   it: whatever the others do, whatever was looked up before, and however many
 //!   lookups come at once. Not so:
-//!   * beyond [`MAX_PENDING`](crate::session::MAX_PENDING) lookups waiting at a
+//!   * beyond [`MAX_PENDING`] lookups waiting at a
 //!     time, where the oldest is dropped without a word (a name that goes in a
 //!     circle counts twice);
 //!   * where two disagree. "No such name" from one is an answer, though another
@@ -66,7 +66,7 @@
 //!   within `UDP_TIMEOUT_MS`, and `PATIENCE_MS` for each but the first; "no such
 //!   name" can take as long too, while an earlier one is silent and that isn't
 //!   known yet. (An answer that is cut and fetched again over TCP comes on top,
-//!   with at most [`TCP_TIMEOUT_MS`](crate::session::TCP_TIMEOUT_MS).)
+//!   with at most [`TCP_TIMEOUT_MS`].)
 //! * **P3. A circle ends.** A name that somebody else answers makes one round. A
 //!   name that nobody answers is asked of the circle again only as often as
 //!   somebody asks again after the error, and not after the third time: in the
