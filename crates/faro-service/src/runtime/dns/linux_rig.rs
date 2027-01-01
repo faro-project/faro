@@ -548,7 +548,8 @@ fn write(path: &str, text: &str) {
     std::fs::write(path, text).unwrap();
 }
 
-/// As a careful program does it.
+/// As a careful program does it. So the keeper can't read half of it, in which
+/// case the resolver hears of a new server only at the keeper's next look.
 fn replace(path: &str, text: &str) {
     let new = format!("{path}.new");
     std::fs::write(&new, text).unwrap();
@@ -817,7 +818,7 @@ fn a_vpn_that_leads_back_to_faro_stops_no_lookup() {
     net::address("lo", ip("100.100.100.1"), 24).unwrap();
     let hidden = "100.100.100.100";
     let asked = forwarder_to_faro(hidden, usize::MAX, 0);
-    write(RESOLV, &format!("nameserver {hidden}\n"));
+    replace(RESOLV, &format!("nameserver {hidden}\n"));
     until("put right", faros_file);
     until("known", || f.asks() == [ip(FIRST), ip(hidden)]);
     r.quick(10);
@@ -1226,7 +1227,7 @@ fn a_circle_ends_where_tcp_is_dead() {
     net::address("lo", ip("100.100.100.1"), 24).unwrap();
     let hidden = "100.100.100.100";
     let asked = forwarder_to_faro(hidden, 150, 2);
-    write(RESOLV, &format!("nameserver {hidden}\n"));
+    replace(RESOLV, &format!("nameserver {hidden}\n"));
     until("put right", faros_file);
     until("known", || f.asks() == [ip(FIRST), ip(hidden)]);
     r.quick(3);
@@ -1263,7 +1264,7 @@ fn a_circle_with_a_limit_of_its_own_ends() {
     net::address("lo", ip("100.100.100.1"), 24).unwrap();
     let hidden = "100.100.100.100";
     let asked = forwarder_to_faro(hidden, 150, 0);
-    write(RESOLV, &format!("nameserver {hidden}\n"));
+    replace(RESOLV, &format!("nameserver {hidden}\n"));
     until("put right", faros_file);
     until("known", || f.asks() == [ip(FIRST), ip(hidden)]);
     r.quick(10);
