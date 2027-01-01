@@ -201,7 +201,7 @@ jobs:
       domains_manifest_sha256: ${{ steps.domains.outputs.sha256 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, 2026-11-15
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, 2026-11-15
         with:
           toolchain: stable
           targets: aarch64-apple-darwin, x86_64-apple-darwin
@@ -322,7 +322,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - shell: powershell
         run: Add-Content $env:GITHUB_PATH 'C:\Program Files\Git\bin'
-      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, 2026-11-15
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, 2026-11-15
         with:
           toolchain: stable
       - name: Signing configuration
@@ -438,7 +438,7 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, 2026-11-15
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, 2026-11-15
         with:
           toolchain: stable
       - name: Build the domain list
@@ -584,11 +584,11 @@ jobs:
           packages: "platform-tools platforms;android-35 build-tools;35.0.0 ndk;30.0.16248370"
       - name: Point the build at the NDK
         run: echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/30.0.16248370" >> "$GITHUB_ENV"
-      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, 2026-11-15
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, 2026-11-15
         with:
           toolchain: stable
           targets: aarch64-linux-android, x86_64-linux-android
-      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+      - uses: taiki-e/install-action@72c3ce8c13229c05980c8b8d810f42bc12148908 # v2.91.12
         with:
           tool: cargo-ndk
       # For the Kotlin bindings' generator, which build-android.sh builds for
@@ -605,7 +605,7 @@ jobs:
           path: ${{ runner.temp }}/model
       - name: Build the domain list
         run: crates/faro-android/build-domains.sh "$RUNNER_TEMP/domains"
-      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
       - name: Build the debug APK
         working-directory: apps/android
         run: ./gradlew --no-daemon -Pfaro.modelDir="$RUNNER_TEMP/model/model" -Pfaro.domainsDir="$RUNNER_TEMP/domains" :app:assembleDebug
@@ -660,7 +660,7 @@ jobs:
             libpipewire-0.3-dev libclang-dev libssl-dev binutils unzip python3
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: echo "::warning title=DEVELOPMENT LINUX PACKAGES::Dry run. The .deb, .rpm and Arch package are unsigned development builds with a throwaway package key, and they never update themselves. Only for a test machine, or a tester who has been told so (docs/DEVELOPMENT.md, Development builds for testers)."
-      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, 2026-11-15
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, 2026-11-15
         with:
           toolchain: stable
       # No build cache: a release builds from clean sources.
@@ -752,7 +752,7 @@ jobs:
         run: Add-Content $env:GITHUB_PATH 'C:\Program Files\Git\bin'
       - shell: bash
         run: echo "::warning title=UNSIGNED FARO ALLY::Dry run. Faro Ally ($BUNDLE) is an unsigned development build. Never give it to anyone as a release."
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
       # The app's pages come from web/ (FARO_TARGET=app, into web/build-app).
@@ -764,7 +764,7 @@ jobs:
         run: |
           npm ci
           npx vite build
-      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, 2026-11-15
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, 2026-11-15
         with:
           toolchain: stable
       - name: Build Faro Ally
@@ -816,7 +816,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: echo "::warning title=DEVELOPMENT FARO ALLY APK::Dry run. Faro Ally's APK is a development build signed with a throwaway key. Never give it to anyone as a release."
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
       - name: Build the pages
@@ -839,7 +839,7 @@ jobs:
         run: |
           echo "NDK_HOME=$ANDROID_HOME/ndk/30.0.16248370" >> "$GITHUB_ENV"
           echo "$ANDROID_HOME/build-tools/35.0.0" >> "$GITHUB_PATH"
-      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, 2026-11-15
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, 2026-11-15
         with:
           toolchain: stable
           targets: aarch64-linux-android, x86_64-linux-android
@@ -903,7 +903,7 @@ jobs:
             libayatana-appindicator3-dev rpm cpio dpkg-dev
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: echo "::warning title=DEVELOPMENT FARO ALLY PACKAGES::Dry run. Faro Ally's .deb and .rpm are development builds. Never give them to anyone as a release."
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
       - name: Build the pages
@@ -913,7 +913,7 @@ jobs:
         run: |
           npm ci
           npx vite build
-      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, 2026-11-15
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, 2026-11-15
         with:
           toolchain: stable
       - name: Build Faro Ally

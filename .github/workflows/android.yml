@@ -119,12 +119,12 @@ jobs:
           packages: "platform-tools platforms;android-35 build-tools;35.0.0 ndk;30.0.16248370"
       - name: Point the build at the NDK
         run: echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/30.0.16248370" >> "$GITHUB_ENV"
-      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, 2026-11-15
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, 2026-11-15
         with:
           toolchain: stable
           targets: aarch64-linux-android, x86_64-linux-android
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+      - uses: taiki-e/install-action@72c3ce8c13229c05980c8b8d810f42bc12148908 # v2.91.12
         with:
           tool: cargo-ndk
       # Only for what is built for this runner, never for the app: on a Linux
@@ -154,7 +154,7 @@ jobs:
         run: crates/faro-android/build-domains.sh "$RUNNER_TEMP/domains"
       # The committed wrapper pins Gradle 8.10.2 by checksum; setup-gradle
       # also validates the wrapper jar and caches Gradle's downloads.
-      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
       - name: Unit tests and a debug APK
         working-directory: apps/android
         run: ./gradlew --no-daemon -Pfaro.modelDir="$RUNNER_TEMP/models" -Pfaro.domainsDir="$RUNNER_TEMP/domains" :app:recordPaparazziDebug :app:assembleDebug
