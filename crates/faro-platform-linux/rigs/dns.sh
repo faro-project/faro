@@ -7,7 +7,7 @@
 #
 #   sudo rigs/dns.sh fetch               once: the packages (dns-packages.sh)
 #   sudo rigs/dns.sh [plain [NAME...]]   where nothing but a file says whom to
-#                                        ask: about fourteen minutes
+#                                        ask: about seventeen minutes
 #   sudo rigs/dns.sh resolved [NAME...]  the real systemd-resolved, with
 #                                        systemd-networkd, and Chrome
 #   sudo rigs/dns.sh nm-resolved [NAME...]   the same with NetworkManager

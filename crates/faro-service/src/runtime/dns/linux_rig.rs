@@ -174,9 +174,15 @@ fn error(question: &[u8], code: u8) -> Vec<u8> {
 /// Answer names at `at`, on this thread's network, until the process ends.
 /// [`FIRST`] says nothing to a name that begins with `slow`, and fails one that
 /// begins with `broken`, as for a name whose own servers are down. Nobody says
-/// anything to one that begins with `slower`, but who refuses everything.
+/// anything to one that begins with `slower`, but who refuses everything. An
+/// answer to one that begins with `cut` is cut, and over TCP nothing comes.
 fn dns_server(at: IpAddr, page: Ipv4Addr, log: Log) {
     let s = UdpSocket::bind((at, 53)).unwrap();
+    let tcp = TcpListener::bind((at, 53)).unwrap();
+    std::thread::spawn(move || {
+        let all: Vec<_> = tcp.incoming().collect();
+        drop(all);
+    });
     std::thread::spawn(move || {
         let mut buf = [0u8; 4096];
         while let Ok((n, from)) = s.recv_from(&mut buf) {
@@ -185,6 +191,7 @@ fn dns_server(at: IpAddr, page: Ipv4Addr, log: Log) {
             }
             let name = name_in(&buf[..n]).0;
             let first = at == ip(FIRST);
+            let cut = name.starts_with("cut");
             let slow = first && name.starts_with("slow") || name.starts_with("slower");
             let code = if REFUSING.lock().unwrap().contains(&at) {
                 5
@@ -199,10 +206,11 @@ fn dns_server(at: IpAddr, page: Ipv4Addr, log: Log) {
                 by_faro: ours(from.port()),
             });
             if !slow || code == 5 {
-                let a = match code {
+                let mut a = match code {
                     0 => answer(&buf[..n], page),
                     code => error(&buf[..n], code),
                 };
+                a[2] |= u8::from(cut && code == 0) << 1;
                 let (s, ms) = (s.try_clone().unwrap(), LATENCY.load(Ordering::Relaxed));
                 let send = move || _ = s.send_to(&a, from);
                 if ms == 0 {
@@ -738,8 +746,9 @@ fn servers_out_of_reach_stop_no_lookup() {
 
 /// A DNS server on this computer that passes what it is asked on to whoever
 /// `resolv.conf` names, so to Faro, as VPN clients have one. Says how often it
-/// was asked. It refuses when `most` wait.
-fn forwarder_to_faro(at: &str, most: usize) -> Arc<AtomicU32> {
+/// was asked. It refuses when `most` wait, and asks `again` so often after an
+/// error.
+fn forwarder_to_faro(at: &str, most: usize, again: u32) -> Arc<AtomicU32> {
     let near = Arc::new(UdpSocket::bind((at, 53)).unwrap());
     let far = Arc::new(UdpSocket::bind("0.0.0.0:0").unwrap());
     let asked = Arc::new(AtomicU32::new(0));
@@ -751,12 +760,14 @@ fn forwarder_to_faro(at: &str, most: usize) -> Arc<AtomicU32> {
             let id = n.fetch_add(1, Ordering::Relaxed) as u16;
             let mut waiting = w.lock().unwrap();
             // Nobody waits longer than that.
-            waiting.retain(|_, (_, _, since): &mut (_, _, Instant)| since.elapsed().as_secs() < 5);
+            waiting.retain(|_, (_, _, since, _): &mut (_, _, Instant, u32)| {
+                since.elapsed().as_secs() < if again > 0 { 60 } else { 5 }
+            });
             if waiting.len() >= most {
                 let _ = s.send_to(&error(&m[..len], 5), from);
                 continue;
             }
-            waiting.insert(id, (from, [m[0], m[1]], Instant::now()));
+            waiting.insert(id, (from, [m[0], m[1]], Instant::now(), again));
             drop(waiting);
             m[..2].copy_from_slice(&id.to_be_bytes());
             let _ = up.send_to(&m[..len], "127.0.0.1:53");
@@ -766,7 +777,15 @@ fn forwarder_to_faro(at: &str, most: usize) -> Arc<AtomicU32> {
         let mut m = [0u8; 4096];
         while let Ok(len) = far.recv(&mut m) {
             let id = u16::from_be_bytes([m[0], m[1]]);
-            if let Some((to, theirs, _)) = waiting.lock().unwrap().remove(&id) {
+            let mut waiting = waiting.lock().unwrap();
+            let is_error = ![0, 3].contains(&(m[3] & 15));
+            let more = waiting.get(&id).map_or(0, |w| w.3);
+            if is_error && more > 0 {
+                waiting.entry(id).and_modify(|w| w.3 -= 1);
+                let end = name_in(&m[..len]).1 + 4;
+                m[2..4].copy_from_slice(&[1, 0]);
+                let _ = far.send_to(&m[..end], "127.0.0.1:53");
+            } else if let Some((to, theirs, _, _)) = waiting.remove(&id) {
                 m[..2].copy_from_slice(&theirs);
                 let _ = near.send_to(&m[..len], to);
             }
@@ -785,7 +804,7 @@ fn a_vpn_that_leads_back_to_faro_stops_no_lookup() {
     // On an interface of this computer: never asked.
     let own = "10.9.9.9";
     net::address("eth0", ip(own), 24).unwrap();
-    let asked = forwarder_to_faro(own, usize::MAX);
+    let asked = forwarder_to_faro(own, usize::MAX, 0);
     write(RESOLV, &format!("nameserver {own}\n"));
     until("put right", faros_file);
     r.quick(10);
@@ -797,7 +816,7 @@ fn a_vpn_that_leads_back_to_faro_stops_no_lookup() {
     // server is silent, and what comes of it ends as soon as that is back.
     net::address("lo", ip("100.100.100.1"), 24).unwrap();
     let hidden = "100.100.100.100";
-    let asked = forwarder_to_faro(hidden, usize::MAX);
+    let asked = forwarder_to_faro(hidden, usize::MAX, 0);
     write(RESOLV, &format!("nameserver {hidden}\n"));
     until("put right", faros_file);
     until("known", || f.asks() == [ip(FIRST), ip(hidden)]);
@@ -1085,7 +1104,104 @@ fn slow_answers_after_a_quiet_minute_are_waited_for() {
     r.end(f);
 }
 
-/// The same with a forwarder that leads back to Faro and refuses at a limit
+/// What is sent to the server that works is lost for a quarter of a second,
+/// while another refuses, or two say nothing, or there is no other. A program
+/// that asks again finds the name, whenever that is.
+#[test]
+#[ignore = "run by rigs/dns.sh"]
+fn a_lost_question_is_asked_again() {
+    let r = Rig::new();
+    for (what, others) in [
+        ("alone", &[][..]),
+        ("refuses", &[SECOND]),
+        ("silent", &[SECOND, THIRD]),
+    ] {
+        REFUSING.lock().unwrap().clear();
+        SILENT.lock().unwrap().clear();
+        match what {
+            "refuses" => _ = REFUSING.lock().unwrap().insert(ip(SECOND)),
+            _ => SILENT.lock().unwrap().extend(others.iter().map(|a| ip(a))),
+        }
+        let all = std::iter::once(&FIRST).chain(others);
+        let lines: String = all.clone().map(|a| format!("nameserver {a}\n")).collect();
+        write(RESOLV, &format!("# by hand\n{lines}"));
+        let f = r.pointed();
+        f.time_passes();
+        let all: Vec<IpAddr> = all.map(|a| ip(a)).collect();
+        until("known", || f.asks() == all);
+        r.quick(5);
+        let lost = |script: &str| {
+            SILENT.lock().unwrap().insert(ip(FIRST));
+            let back = std::thread::spawn(|| {
+                std::thread::sleep(Duration::from_millis(250));
+                SILENT.lock().unwrap().remove(&ip(FIRST));
+            });
+            let start = Instant::now();
+            let found = user(script);
+            back.join().unwrap();
+            (found.contains(PAGE), start.elapsed().as_millis())
+        };
+        // Another program, after the first one was stopped.
+        for ms in [400, 700, 900, 1_200] {
+            let secs = f64::from(ms) / 1000.0;
+            let look = format!("getent ahostsv4 lost{what}{ms}.{ALLOWED}");
+            let (found, took) = lost(&format!(
+                "export RES_OPTIONS=attempts:1; timeout {secs} {look}; {look}"
+            ));
+            println!("{what}: asked again after {ms} ms: {found}, after {took} ms in all");
+            assert!(found && took < u128::from(ms + 500_u32));
+            r.quick(2);
+        }
+        // glibc by itself.
+        let (found, took) = lost(&format!(
+            "RES_OPTIONS='timeout:1 attempts:2' getent ahostsv4 lost{what}.{ALLOWED}"
+        ));
+        println!("{what}: glibc with timeout:1: {found}, after {took} ms");
+        assert!(found && took < 1_500);
+        r.end(f);
+    }
+}
+
+/// The network's server cuts its answer to a name and can't be reached over
+/// TCP, and behind it is a forwarder that leads back to Faro and asks again
+/// twice after an error. Each lookup takes ten seconds then; it ends all the
+/// same, and other names are found meanwhile.
+#[test]
+#[ignore = "run by rigs/dns.sh"]
+fn a_circle_ends_where_tcp_is_dead() {
+    let r = Rig::new();
+    write(RESOLV, &by("hand", FIRST));
+    let f = r.pointed();
+    f.time_passes();
+    net::address("lo", ip("100.100.100.1"), 24).unwrap();
+    let hidden = "100.100.100.100";
+    let asked = forwarder_to_faro(hidden, 150, 2);
+    write(RESOLV, &format!("nameserver {hidden}\n"));
+    until("put right", faros_file);
+    until("known", || f.asks() == [ip(FIRST), ip(hidden)]);
+    r.quick(3);
+    let start = Instant::now();
+    assert_eq!(user(&format!("getent ahostsv4 cut.{ALLOWED}")), "");
+    // (Longer than a question is kept from a server.)
+    let (mut rounds, mut last) = (0, start);
+    while last.elapsed() < Duration::from_secs(45) {
+        let now = asked.load(Ordering::Relaxed);
+        if now != rounds {
+            (rounds, last) = (now, Instant::now());
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(150),
+            "{rounds} rounds"
+        );
+        r.quick(1);
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    println!("over after {:?} and {rounds} rounds", last - start);
+    assert!((1..100).contains(&rounds));
+    r.end(f);
+}
+
+/// A slow name with a forwarder that leads back to Faro and refuses at a limit
 /// of its own, as dnsmasq does.
 #[test]
 #[ignore = "run by rigs/dns.sh"]
@@ -1096,7 +1212,7 @@ fn a_circle_with_a_limit_of_its_own_ends() {
     f.time_passes();
     net::address("lo", ip("100.100.100.1"), 24).unwrap();
     let hidden = "100.100.100.100";
-    let asked = forwarder_to_faro(hidden, 150);
+    let asked = forwarder_to_faro(hidden, 150, 0);
     write(RESOLV, &format!("nameserver {hidden}\n"));
     until("put right", faros_file);
     until("known", || f.asks() == [ip(FIRST), ip(hidden)]);
