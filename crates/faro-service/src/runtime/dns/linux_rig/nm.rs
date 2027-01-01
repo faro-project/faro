@@ -505,3 +505,72 @@ fn resolved_is_started_and_stopped_beside_it() {
     r.end_with_nm(f, FIRST);
     assert!(!resolveds.exists());
 }
+
+/// Another program has systemd-resolved's address, so Faro's file stands where
+/// the link to systemd-resolved was. A NetworkManager that is started then
+/// finds no such link and is in mode `default`; but it gives the file to
+/// `resolvconf`, which is systemd-resolved's own.
+#[test]
+#[ignore = "run by rigs/dns.sh"]
+fn resolved_has_lost_its_address() {
+    const STUB: &str = "/run/systemd/resolve/stub-resolv.conf";
+    let link = || {
+        let _ = std::fs::remove_file(RESOLV);
+        std::os::unix::fs::symlink(STUB, RESOLV).unwrap();
+    };
+    let mode = || {
+        ok(
+            "busctl",
+            &[
+                "get-property",
+                NM,
+                DNS_MANAGER,
+                &format!("{NM}.DnsManager"),
+                "Mode",
+            ],
+        )
+    };
+    let mut r = plugged_in();
+    r.suffix_is_the_networks = true;
+    link();
+    systemctl("restart", "systemd-resolved");
+    systemctl("restart", "NetworkManager");
+    up("home");
+    until("connected", || {
+        user(&format!("getent hosts first.{ALLOWED}")).contains(PAGE)
+    });
+    assert!(mode().contains("systemd-resolved"), "{}", mode());
+    let f = r.pointed_with_nm();
+    assert!(!Path::new(DROPIN).exists());
+    systemctl("stop", "systemd-resolved");
+    dns_server(ip("127.0.0.53"), PAGE.parse().unwrap(), r.log.clone());
+    until("its own file", || faros_file() && whole());
+    systemctl("start", "systemd-resolved");
+    r.suffix_is_the_networks = false;
+    r.filtered(FIRST);
+    f.later(660_000);
+    for _ in 0..2 {
+        systemctl("restart", "NetworkManager");
+        up("home");
+        until("still so", whole);
+        println!("its mode: {}{}", mode(), now());
+        f.quiet();
+        r.filtered(FIRST);
+    }
+    // And the bus with it, after which systemd-resolved isn't there.
+    systemctl("restart", "dbus.service");
+    systemctl("restart", "NetworkManager");
+    up("home");
+    until("still so", whole);
+    println!("its mode: {}{}", mode(), now());
+    f.quiet();
+    r.filtered(FIRST);
+    systemctl("restart", "systemd-resolved");
+    f.quiet();
+    r.filtered(FIRST);
+    r.end(f);
+    assert!(!Path::new(DROPIN).exists());
+    println!("{}", now());
+    assert!(!resolv_conf().contains("127.0.0.1\n"), "{}", now());
+    assert!(user(&format!("getent hosts {BLOCKED}")).contains(PAGE));
+}
