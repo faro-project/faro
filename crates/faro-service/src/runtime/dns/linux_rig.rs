@@ -1162,6 +1162,56 @@ fn a_lost_question_is_asked_again() {
     }
 }
 
+/// Three programs ask for one name while the network's server takes 400 ms for
+/// it: at once, after 300 ms and after 500. What is sent for the second is lost,
+/// so that one hears an error after four seconds. The third comes when the
+/// answer to the first is there, and gets it at once.
+#[test]
+#[ignore = "run by rigs/dns.sh"]
+fn an_answer_that_is_there_comes_before_a_lost_question() {
+    let r = Rig::new();
+    write(RESOLV, &by("hand", FIRST));
+    let f = r.pointed();
+    f.time_passes();
+    r.quick(3);
+    LATENCY.store(400, Ordering::Relaxed);
+    for round in 0..3 {
+        let name = format!("between{round}.{ALLOWED}");
+        r.log.lock().unwrap().clear();
+        let (log, of) = (r.log.clone(), name.clone());
+        let is_deaf = std::thread::spawn(move || {
+            until("asked", || log.lock().unwrap().iter().any(|a| a.name == of));
+            std::thread::sleep(Duration::from_millis(200));
+            SILENT.lock().unwrap().insert(ip(FIRST));
+            std::thread::sleep(Duration::from_millis(220));
+            SILENT.lock().unwrap().remove(&ip(FIRST));
+        });
+        let look = |which: u32| {
+            format!(
+                "(s=$(date +%s%N); getent ahostsv4 {name} > /dev/null; echo {which} $? $((($(date +%s%N) - s) / 1000000))) &"
+            )
+        };
+        let said = user(&format!(
+            "export RES_OPTIONS=attempts:1; {} sleep 0.3; {} sleep 0.2; {} wait",
+            look(1),
+            look(2),
+            look(3)
+        ));
+        is_deaf.join().unwrap();
+        let mut all: Vec<Vec<u32>> = said
+            .lines()
+            .map(|l| l.split(' ').map(|n| n.parse().unwrap()).collect())
+            .collect();
+        all.sort();
+        println!("round {round}: (which, error, ms) {all:?}");
+        let of = |i: usize| (all[i][1] == 0, all[i][2]);
+        assert!(of(0).0 && of(0).1 < 1_000);
+        assert!(!of(1).0, "it was to be lost");
+        assert!(of(2).0 && of(2).1 < 300, "{}", now());
+    }
+    r.end(f);
+}
+
 /// The network's server cuts its answer to a name and can't be reached over
 /// TCP, and behind it is a forwarder that leads back to Faro and asks again
 /// twice after an error. Each lookup takes ten seconds then; it ends all the
