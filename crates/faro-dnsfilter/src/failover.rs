@@ -6,10 +6,12 @@
 //!
 //! 1. **One question, asked together, is asked once.** Lookups that are the
 //!    same and come within [`TOGETHER_MS`] of the first share what is in flight,
-//!    and its answer. A later one is asked afresh: what was sent for the first
-//!    may be lost. One that comes after the answer gets that answer, while some
-//!    resolver still has the question, and for [`UDP_TIMEOUT_MS`] after
-//!    the answer if the question came again meanwhile.
+//!    and what becomes of it. A later one is asked afresh, since what was sent
+//!    for the first may be lost, and then shares with those that come within
+//!    `TOGETHER_MS` of it. One that comes after an answer gets that at once,
+//!    whatever was asked afresh since: while some resolver still has the
+//!    question that was answered, and for [`UDP_TIMEOUT_MS`] after the answer if
+//!    the question came again before it.
 //! 2. **The resolvers have the question one after another, and all that had it
 //!    are listened to.** The next one gets it as soon as the one before failed
 //!    it (an error, or it can't be reached), gave no answer for [`PATIENCE_MS`],
@@ -41,7 +43,7 @@
 //! # What it holds
 //!
 //! Each is checked for every list of two and of three resolvers of eighteen
-//! kinds, with twenty-five histories and thirteen loads (`failover_sweep.rs`).
+//! kinds, with twenty-five histories and sixteen loads (`failover_sweep.rs`).
 //!
 //! * **P1. What one of them knows is found.** If a resolver that doesn't lead
 //!   back here has the name and answers within `UDP_TIMEOUT_MS`, the client gets
@@ -62,17 +64,23 @@
 //!     be found there, and with several such resolvers that much after the last
 //!     of them was found out;
 //!   * a question that is lost, or that comes to a resolver just before it is
-//!     back, isn't sent there again for the same lookup. The same lookup made
-//!     again is sent, if it comes more than `TOGETHER_MS` after the first; but a
-//!     fifth, while four such are in flight ([`MAX_ALIKE`]), shares the last
-//!     (one that came round from a circle counts among them).
+//!     back. It isn't sent there again, and the lookups that share it fail with
+//!     it: also where an earlier question of the same is answered while they
+//!     wait. The same lookup made again gets that answer if there is one, and
+//!     else is sent, if it comes more than `TOGETHER_MS` after the last that
+//!     was; but a fifth, while four such are in flight ([`MAX_ALIKE`]), shares
+//!     the last (one that came round from a circle counts among them).
 //! * **P2. In a bounded time**: that resolver's own, and at most `PATIENCE_MS`
 //!   for each one before it in the list. Where none has it the client hears so
 //!   within `UDP_TIMEOUT_MS`, and `PATIENCE_MS` for each but the first; "no such
 //!   name" can take as long too, while an earlier one is silent and that isn't
-//!   known yet. (An answer that is cut and fetched again over TCP comes on top,
-//!   with at most [`TCP_TIMEOUT_MS`]; also where nobody has the name and that
-//!   one never comes.)
+//!   known yet. Longer only where rule 5 kept a resolver from the name and lets
+//!   it in while the lookup is in flight: that one then has all its
+//!   `UDP_TIMEOUT_MS` from there. So an error can take twice as long, and never
+//!   longer than `UDP_TIMEOUT_MS` for each resolver in the list. (An answer that
+//!   is cut and fetched again over TCP comes on top, with at most
+//!   [`TCP_TIMEOUT_MS`]; also where nobody has the name and that one never
+//!   comes.)
 //! * **P3. A circle ends.** A name that somebody else answers goes round until
 //!   that answer is there. A name that nobody answers is asked of the circle
 //!   again only as often as somebody asks again, and no more once it failed
@@ -129,8 +137,8 @@ pub enum Failover {
 /// How long a resolver has a question to itself before the next one gets it
 /// too.
 pub const PATIENCE_MS: i64 = 500;
-/// Lookups of the same no further apart than this are one question. Programs
-/// that got no answer ask again later than this.
+/// Lookups of the same that come no later than this after one that was sent
+/// share its question. Programs that got no answer ask again later than this.
 pub const TOGETHER_MS: i64 = 250;
 /// Most times that one question is in flight at once: asked afresh, or in
 /// another form (EDNS options, flags). Beyond that a lookup shares the last,
@@ -144,7 +152,8 @@ pub const MAX_ROUNDS: u32 = 3;
 pub const SHUT_MS: i64 = 20_000;
 /// The longest that a question is in flight: the last resolver of a full list
 /// gets it, its answer comes at the last moment and is cut, and nothing comes
-/// over TCP.
+/// over TCP. (But for one that a resolver is let in to meanwhile. Until
+/// [`SHUT_MS`] have passed that is only one that is back from a silence.)
 pub const LONGEST_MS: i64 =
     PATIENCE_MS * (MAX_UPSTREAMS as i64 - 1) + UDP_TIMEOUT_MS + TCP_TIMEOUT_MS;
 const _: () = assert!(LONGEST_MS < SHUT_MS);
@@ -442,19 +451,25 @@ impl<R> InOrder<R> {
             query: query.to_vec(),
         };
         let (form, question) = form(query);
-        let (mut alike, mut last, mut same) = (0, None, None);
+        let (mut alike, mut last) = (0, None);
+        let (mut answered, mut young) = (None, None);
         for (i, a) in self.asks.iter_mut().enumerate() {
             if a.question() != &form[question.clone()] {
                 continue;
             }
             a.came_again = true;
             (alike, last) = (alike + 1, Some(i));
-            if a.form == form
-                && (a.answered_ms.is_some() || !overdue(a.began_ms, now_ms, TOGETHER_MS))
-            {
-                same = Some(i);
+            if a.form != form {
+                continue;
+            }
+            if a.answered_ms.is_some() {
+                answered = Some(i);
+            } else if !overdue(a.began_ms, now_ms, TOGETHER_MS) {
+                young = Some(i);
             }
         }
+        // (An answer first: what was sent for the young one may be lost.)
+        let same = answered.or(young);
         let same = same.or(last.filter(|_| alike >= MAX_ALIKE));
         match same.and_then(|i| self.asks.get_mut(i)) {
             Some(a) => a.waiters.push(waiter),

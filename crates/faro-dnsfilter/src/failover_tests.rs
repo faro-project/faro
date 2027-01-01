@@ -1,7 +1,9 @@
 //! [`Failover::InOrder`], against servers of every kind in a time of their
 //! own: the session sees exactly what a computer's resolver would.
 
-use crate::failover::{MAX_ALIKE, MAX_HELD, MAX_ROUNDS, PATIENCE_MS, ROUND_MS, SHUT_MS};
+use crate::failover::{
+    MAX_ALIKE, MAX_HELD, MAX_ROUNDS, PATIENCE_MS, ROUND_MS, SHUT_MS, TOGETHER_MS,
+};
 use crate::session::{MAX_PENDING, UDP_TIMEOUT_MS};
 use crate::tests::{addr, ask, engine_for, response, rr, PTR_Q};
 use crate::*;
@@ -90,6 +92,8 @@ pub(crate) struct World {
     pub(crate) n: u64,
     /// What each server was asked, by its first label.
     pub(crate) asked: Vec<(SocketAddr, String)>,
+    /// The same with the time, and never cleared.
+    pub(crate) sent: Vec<(i64, SocketAddr, String)>,
     pub(crate) rounds: Vec<Round>,
     pub(crate) replies: BTreeMap<usize, u8>,
     /// When each came.
@@ -114,6 +118,7 @@ impl World {
             events: BTreeMap::new(),
             n: 0,
             asked: Vec::new(),
+            sent: Vec::new(),
             rounds: Vec::new(),
             replies: BTreeMap::new(),
             when: BTreeMap::new(),
@@ -156,6 +161,7 @@ impl World {
                         continue;
                     }
                     self.asked.push((server, first.clone()));
+                    self.sent.push((self.now, server, first.clone()));
                     if self
                         .deaf
                         .get(&server)
@@ -324,6 +330,18 @@ impl World {
         self.lookups += 1;
         self.query(Client::Person(self.lookups), &ask(&format!("{name}.test")));
         self.lookups
+    }
+
+    /// Whether in this time a server was asked for `name` that hadn't been when
+    /// its turn was: it had been kept from it until then.
+    pub(crate) fn was_let_in(&self, name: &str, from: i64, until: i64) -> bool {
+        let turn = from + PATIENCE_MS * (self.kinds.len() as i64 - 1) + 10;
+        let asked = |server: &SocketAddr, at: std::ops::Range<i64>| {
+            let mut all = self.sent.iter();
+            all.any(|(t, s, n)| at.contains(t) && s == server && n == name)
+        };
+        let mut servers = self.kinds.keys();
+        servers.any(|s| !asked(s, from - TOGETHER_MS..turn) && asked(s, turn..until))
     }
 
     /// Nothing is in flight. After how many seconds, at most a minute.
@@ -1512,6 +1530,201 @@ fn what_was_lost_is_found_when_it_is_asked_again() {
             }
         }
     }
+    none(wrong);
+}
+
+/// Three programs ask for one name, and what is sent for the second is lost. The
+/// third comes when the first has its answer, and gets that.
+#[test]
+fn a_kept_answer_comes_before_a_question_that_may_be_lost() {
+    for (servers, second, third) in [
+        (vec![(KNOWN, Slow(400))], 300, 500),
+        (vec![(KNOWN, Slow(300)), (STRANGER, Silent)], 260, 400),
+        (vec![(KNOWN, Silent), (STRANGER, Slow(400))], 800, 950),
+    ] {
+        let mut w = World::new(&servers);
+        w.ask("n");
+        w.wait(second);
+        for (a, _) in &servers {
+            w.deaf.insert(addr(a), w.now + 1);
+        }
+        w.ask("n");
+        w.wait(third - second);
+        let n = w.ask("n");
+        assert_eq!(w.replies.get(&n), Some(&0), "{servers:?}");
+        assert_eq!(w.when.get(&n), Some(&w.now));
+        // And so does a fourth, when the second one's time is nearly up.
+        w.wait(3_000);
+        assert_eq!(w.lookup("n"), Some(0));
+    }
+}
+
+/// One name asked two to four times at random, by programs that ask once, and
+/// what is sent to the servers that know it is lost for a moment. A lookup
+/// fails only with a question of its own: the one that it began, or that of a
+/// lookup less than `TOGETHER_MS` before it. Never while an answer is held.
+#[test]
+fn a_lookup_fails_only_with_its_own_question() {
+    only_with_its_own_question(1_000);
+}
+
+#[test]
+#[ignore = "about a minute, if built with optimization"]
+fn a_lookup_fails_only_with_its_own_question_for_longer() {
+    only_with_its_own_question(1_000_000);
+}
+
+fn only_with_its_own_question(cases: usize) {
+    let mut x = 11_235_813_213u64;
+    let mut below = move |n: usize| {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        (x % n as u64) as usize
+    };
+    let (mut wrong, mut lost, mut held) = (Vec::new(), 0, 0);
+    for _ in 0..cases {
+        let slow = Slow([2, 100, 300, 400, 450, 700, 1_500, 3_000][below(8)]);
+        let mut kinds = vec![slow];
+        for _ in 0..below(3) {
+            let kind = [Silent, Refuses, Fails, NoRoute, Slow(300), Slow(900)][below(6)];
+            kinds.insert(below(kinds.len() + 1), kind);
+        }
+        let all = [KNOWN, THIRD, STRANGER];
+        let servers: Vec<_> = all.into_iter().zip(kinds).collect();
+        let knows = |(_, k): &&(&str, Kind)| matches!(k, Slow(_));
+        let in_time = servers
+            .iter()
+            .enumerate()
+            .filter_map(|(i, (_, k))| match k {
+                Slow(ms) => Some(PATIENCE_MS * i as i64 + ms + 10),
+                _ => None,
+            });
+        let in_time = in_time.min().unwrap();
+        let mut w = World::new(&servers);
+        let tries = 2 + below(3);
+        let which = below(tries);
+        let (mut asked, mut deaf) = (Vec::new(), 0..0);
+        for i in 0..tries {
+            if i == which {
+                deaf = w.now..w.now + 1 + below(300) as i64;
+                for (a, _) in servers.iter().filter(knows) {
+                    w.deaf.insert(addr(a), deaf.end);
+                }
+            }
+            let (n, at) = (w.ask("n"), w.now);
+            // Another was answered before, and this one or an earlier one came
+            // meanwhile: that answer is held for it.
+            let is_held = asked.iter().enumerate().any(|(i, (n, _))| {
+                let when = w.when.get(n).filter(|when| at - **when <= UDP_TIMEOUT_MS);
+                let code = w.replies.get(n) == Some(&0);
+                when.is_some_and(|when| {
+                    code && asked[i + 1..].iter().any(|(_, at)| at < when) && *when < at
+                })
+            });
+            if is_held {
+                held += 1;
+                if w.when.get(&n) != Some(&at) {
+                    wrong.push(format!(
+                        "{servers:?} {asked:?} then {at}, {deaf:?}: not at once"
+                    ));
+                }
+            }
+            asked.push((n, at));
+            w.wait([below(260), below(1_000), below(4_500)][below(3)] as i64);
+        }
+        w.wait(9_000);
+        for (i, (n, at)) in asked.iter().enumerate() {
+            let took = w.when.get(n).map(|t| t - at);
+            if w.replies.get(n) == Some(&0) && took.is_some_and(|t| t <= in_time) {
+                continue;
+            }
+            lost += 1;
+            // What it shares was sent to those that know it in this time.
+            let from = match i {
+                0 => *at,
+                _ => at - TOGETHER_MS,
+            };
+            let to = at + PATIENCE_MS * (servers.len() as i64 - 1) + 10;
+            if deaf.end <= from || to < deaf.start {
+                wrong.push(format!("{servers:?} {asked:?} {deaf:?}: {n} {took:?}"));
+            }
+        }
+    }
+    println!("{held} came while an answer was held; {lost} failed or were late");
+    assert!(held > 0 && lost > 0);
+    none(wrong);
+}
+
+/// A name that nobody answers, asked again and again at any time. It fails in
+/// the usual time, or a server was let in again meanwhile and had its own; and
+/// that is never longer than the time of all of them, one after another.
+#[test]
+fn a_name_that_nobody_answers_fails_in_its_time() {
+    it_fails_in_its_time(150);
+}
+
+#[test]
+#[ignore = "about a minute, if built with optimization"]
+fn a_name_that_nobody_answers_fails_in_its_time_for_longer() {
+    it_fails_in_its_time(100_000);
+}
+
+fn it_fails_in_its_time(lists: usize) {
+    let mut x = 31_415_926_535u64;
+    let mut below = move |n: usize| {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        (x % n as u64) as usize
+    };
+    let (mut wrong, mut longest, mut let_in) = (Vec::new(), 0, 0);
+    for _ in 0..lists {
+        let all = [KNOWN, THIRD, STRANGER];
+        let mut servers = Vec::new();
+        for a in &all[..1 + below(3)] {
+            let circle = Circle {
+                most: [5, 150, usize::MAX][below(3)],
+                more: below(6) as u32,
+            };
+            let nags = Nags {
+                every: 1_000,
+                times: 3,
+            };
+            let kind = [Knows, Slow(700), Silent, Refuses, NoRoute, circle, nags][below(7)];
+            servers.push((*a, kind));
+        }
+        let mut w = World::new(&servers);
+        w.round = [1, 300, 700][below(3)];
+        let gap = [0, 300, 1_000, 2_000, 4_100][below(5)];
+        let more = [1, 400, 2_500][below(3)];
+        let mut asked = Vec::new();
+        for i in 0..40 {
+            asked.push((w.ask("slow"), w.now));
+            w.wait(gap + below(more) as i64);
+            // (So that one that was silent is well again.)
+            if below(10) == 0 {
+                w.ask(&format!("n{i}"));
+            }
+        }
+        let n = servers.len() as i64;
+        w.wait(n * (UDP_TIMEOUT_MS + 1));
+        let usual = UDP_TIMEOUT_MS + PATIENCE_MS * (n - 1) + 10;
+        for (n_of, at) in asked {
+            let Some(when) = w.when.get(&n_of).copied() else {
+                wrong.push(format!("{servers:?}: never"));
+                continue;
+            };
+            longest = longest.max(when - at);
+            if when - at > usual {
+                let_in += 1;
+                if when - at > n * (UDP_TIMEOUT_MS + 1) || !w.was_let_in("slow", at, when) {
+                    wrong.push(format!("{servers:?}: {} ms", when - at));
+                }
+            }
+        }
+    }
+    println!("{longest} ms at most; {let_in} longer than usual");
     none(wrong);
 }
 
