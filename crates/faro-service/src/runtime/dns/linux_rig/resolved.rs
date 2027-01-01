@@ -544,7 +544,8 @@ fn it_runs_and_is_not_on_the_bus() {
                 })
             })
             .collect();
-        for _ in 0..20 {
+        // (One look in some thousands meets the worst moment.)
+        for _ in 0..60 {
             restart_resolved();
             std::thread::sleep(Duration::from_millis(300));
         }
