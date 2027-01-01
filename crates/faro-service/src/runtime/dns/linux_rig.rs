@@ -982,6 +982,97 @@ fn a_page_after_a_slow_name_is_found_at_once() {
     r.end(f);
 }
 
+/// A shell's line: each of `names` at once, by a program that asks once (glibc
+/// asks twice by itself, which hides a name that was lost). It says how many
+/// milliseconds each took that was found.
+fn at_once(names: impl Iterator<Item = String>) -> Vec<u32> {
+    let all: String = names
+        .map(|name| {
+            format!(
+                "(s=$(date +%s%N); getent ahostsv4 {name} > /dev/null && echo $((($(date +%s%N) - s) / 1000000))) & "
+            )
+        })
+        .collect();
+    let took = user(&format!("export RES_OPTIONS=attempts:1; {all} wait"));
+    let mut took: Vec<u32> = took.lines().map(|l| l.trim().parse().unwrap()).collect();
+    took.sort_unstable();
+    took
+}
+
+/// One name looked up by eighty programs at once, as parallel downloads do it,
+/// while the first server refuses, says nothing, or can't be reached.
+#[test]
+#[ignore = "run by rigs/dns.sh"]
+fn many_lookups_of_one_name_are_all_found() {
+    let r = Rig::new();
+    let away = "2001:db8::53";
+    LATENCY.store(200, Ordering::Relaxed);
+    for (what, first) in [("refuses", FIRST), ("is silent", FIRST), ("is away", away)] {
+        REFUSING.lock().unwrap().clear();
+        SILENT.lock().unwrap().clear();
+        match what {
+            "refuses" => _ = REFUSING.lock().unwrap().insert(ip(FIRST)),
+            "is silent" => _ = SILENT.lock().unwrap().insert(ip(FIRST)),
+            _ => {}
+        }
+        write(
+            RESOLV,
+            &format!("# by hand\nnameserver {first}\nnameserver {SECOND}\n"),
+        );
+        let f = r.pointed();
+        f.time_passes();
+        until("known", || f.asks() == [ip(first), ip(SECOND)]);
+        for round in 0..3 {
+            let name = format!("same{}{round}.{ALLOWED}", what.replace(' ', ""));
+            r.log.lock().unwrap().clear();
+            let took = at_once((0..80).map(|_| name.clone()));
+            let asked = r.asked().iter().filter(|a| a.server == ip(SECOND)).count();
+            println!(
+                "the first {what}: {} of 80 found, in at most {:?} ms; the second was asked {asked} times",
+                took.len(),
+                took.last()
+            );
+            assert!(took.len() == 80 && took[79] < 3_000, "{took:?}\n{}", now());
+        }
+        r.end(f);
+    }
+}
+
+/// The first server refuses, the second takes its time. Nothing is looked up for
+/// a minute, then a name that nobody answers, and then a page's.
+#[test]
+#[ignore = "run by rigs/dns.sh"]
+fn slow_answers_after_a_quiet_minute_are_waited_for() {
+    let r = Rig::new();
+    REFUSING.lock().unwrap().insert(ip(FIRST));
+    write(
+        RESOLV,
+        &format!("# by hand\nnameserver {FIRST}\nnameserver {SECOND}\n"),
+    );
+    let f = r.pointed();
+    f.time_passes();
+    until("known", || f.asks() == [ip(FIRST), ip(SECOND)]);
+    for ms in [700, 1_500] {
+        LATENCY.store(0, Ordering::Relaxed);
+        r.quick(5);
+        std::thread::sleep(Duration::from_secs(61));
+        let slow = at_once([format!("slower{ms}.{ALLOWED}")].into_iter());
+        assert_eq!(slow, Vec::<u32>::new());
+        LATENCY.store(ms, Ordering::Relaxed);
+        let took = at_once((0..10).map(|i| format!("late{ms}x{i}.{ALLOWED}")));
+        println!(
+            "answers after {ms} ms: {} of 10 found, in {took:?} ms",
+            took.len()
+        );
+        assert!(
+            took.len() == 10 && took[9] < ms + 1_000,
+            "{took:?}\n{}",
+            now()
+        );
+    }
+    r.end(f);
+}
+
 /// The same with a forwarder that leads back to Faro and refuses at a limit
 /// of its own, as dnsmasq does.
 #[test]
