@@ -84,10 +84,11 @@
 //! * **P3. A circle ends.** A name that somebody else answers goes round until
 //!   that answer is there. A name that nobody answers is asked of the circle
 //!   again only as often as somebody asks again, and no more once it failed
-//!   three times in a row. In the sweep all was quiet
+//!   three times in a row, until `SHUT_MS` later. In the sweep all was quiet
 //!   54 s after the last lookup, 92 s with a resolver that cuts its
 //!   answers and never gives them over TCP; and one name had been asked 53
-//!   times at most. It costs
+//!   times at most, or 161 where it was looked up forty times in three minutes.
+//!   It costs
 //!   other names nothing but time, where the circle stands before the one that
 //!   knows them: `PATIENCE_MS`, for the names of the first moment, once in
 //!   `ROUND_MS` and after a name that nobody answers; for a "no such name" each
