@@ -1,28 +1,33 @@
 //! [`Failover::InOrder`], against servers of every kind in a time of their
 //! own: the session sees exactly what a computer's resolver would.
 
-use crate::failover::{MAX_ALIKE, MAX_FAILED, RETRY_MS, SHUT_MS};
+use crate::failover::{MAX_ALIKE, MAX_HELD, MAX_ROUNDS, PATIENCE_MS, ROUND_MS, SHUT_MS};
 use crate::session::{MAX_PENDING, UDP_TIMEOUT_MS};
 use crate::tests::{addr, ask, engine_for, response, rr, PTR_Q};
 use crate::*;
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
 
-const KNOWN: &str = "192.168.1.1:53";
-const STRANGER: &str = "192.168.1.2:53";
-const THIRD: &str = "192.168.1.3:53";
+pub(crate) const KNOWN: &str = "192.168.1.1:53";
+pub(crate) const STRANGER: &str = "192.168.1.2:53";
+pub(crate) const THIRD: &str = "192.168.1.3:53";
 const T0: i64 = 1_700_000_000_000;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-enum Kind {
+pub(crate) enum Kind {
     /// Knows every name, but those that begin with `private`.
     Answers,
     /// The same with those, and a name that begins with `slow` or `broken`
-    /// gets no answer or an error, as if its own servers were down. The answer
+    /// gets no answer or an error, as if its own servers were down. There is no
+    /// name that begins with `none`. The answer
     /// to one with `long` in it is cut over UDP.
     Knows,
+    /// The same, but it takes so many ms for each answer.
+    Slow(i64),
     Silent,
     Refuses,
+    /// `SERVFAIL` to everything.
+    Fails,
     /// Nothing can be sent there.
     NoRoute,
     /// Asks the session itself. Refuses when so many wait, and asks as often
@@ -32,17 +37,17 @@ enum Kind {
         more: u32,
     },
 }
-use Kind::*;
+pub(crate) use Kind::*;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-enum Client {
+pub(crate) enum Client {
     /// The person's lookup with this number.
     Person(usize),
     /// A round of a [`Circle`] at this server.
     Round(usize),
 }
 
-enum Ev {
+pub(crate) enum Ev {
     /// The server's answer to this message, whose sender it goes back to.
     Answer(SocketAddr, Vec<u8>),
     /// The same over TCP.
@@ -52,30 +57,35 @@ enum Ev {
 }
 
 /// A lookup that waits at a circle.
-struct Round {
+pub(crate) struct Round {
     server: SocketAddr,
     question: Vec<u8>,
     more: u32,
-    done: bool,
+    pub(crate) done: bool,
 }
 
-struct World {
-    s: MessageSession<Client>,
-    kinds: BTreeMap<SocketAddr, Kind>,
-    now: i64,
+pub(crate) struct World {
+    pub(crate) s: MessageSession<Client>,
+    pub(crate) kinds: BTreeMap<SocketAddr, Kind>,
+    pub(crate) now: i64,
     /// How long a server takes for its answer.
-    latency: i64,
-    events: BTreeMap<(i64, u64), Ev>,
-    n: u64,
+    pub(crate) latency: i64,
+    /// How long one that leads back takes to ask the session, and to hand on
+    /// what it heard.
+    pub(crate) round: i64,
+    pub(crate) events: BTreeMap<(i64, u64), Ev>,
+    pub(crate) n: u64,
     /// What each server was asked, by its first label.
-    asked: Vec<(SocketAddr, String)>,
-    rounds: Vec<Round>,
-    replies: BTreeMap<usize, u8>,
-    lookups: usize,
+    pub(crate) asked: Vec<(SocketAddr, String)>,
+    pub(crate) rounds: Vec<Round>,
+    pub(crate) replies: BTreeMap<usize, u8>,
+    /// When each came.
+    pub(crate) when: BTreeMap<usize, i64>,
+    pub(crate) lookups: usize,
 }
 
 impl World {
-    fn new(servers: &[(&str, Kind)]) -> World {
+    pub(crate) fn new(servers: &[(&str, Kind)]) -> World {
         let mut s = MessageSession::new(engine_for(FilterConfig::default()), 7);
         s.set_failover(Failover::InOrder);
         s.set_upstreams(servers.iter().map(|(a, _)| addr(a)));
@@ -84,25 +94,27 @@ impl World {
             kinds: servers.iter().map(|(a, k)| (addr(a), *k)).collect(),
             now: T0,
             latency: 2,
+            round: 1,
             events: BTreeMap::new(),
             n: 0,
             asked: Vec::new(),
             rounds: Vec::new(),
             replies: BTreeMap::new(),
+            when: BTreeMap::new(),
             lookups: 0,
         }
     }
 
-    fn is(&mut self, server: &str, kind: Kind) {
+    pub(crate) fn is(&mut self, server: &str, kind: Kind) {
         self.kinds.insert(addr(server), kind);
     }
 
-    fn at(&mut self, ms: i64, ev: Ev) {
+    pub(crate) fn at(&mut self, ms: i64, ev: Ev) {
         self.n += 1;
         self.events.insert((self.now + ms, self.n), ev);
     }
 
-    fn act(&mut self, mut step: MessageStep<Client>) {
+    pub(crate) fn act(&mut self, mut step: MessageStep<Client>) {
         loop {
             match step {
                 FramedStep::Reply(r) => {
@@ -110,6 +122,7 @@ impl World {
                     match r.client {
                         Client::Person(n) => {
                             assert_eq!(self.replies.insert(n, code), None, "answered twice");
+                            self.when.insert(n, self.now);
                         }
                         Client::Round(n) => self.back(n, code),
                     }
@@ -129,10 +142,12 @@ impl World {
                     let code = match kind {
                         Silent | NoRoute => None,
                         Refuses => Some(5),
-                        Knows if first.starts_with("slow") => None,
-                        Knows if first.starts_with("broken") => Some(2),
+                        Fails => Some(2),
+                        Knows | Slow(_) if first.starts_with("slow") => None,
+                        Knows | Slow(_) if first.starts_with("broken") => Some(2),
+                        Knows | Slow(_) if first.starts_with("none") => Some(3),
                         Answers if first.starts_with("private") => Some(3),
-                        Answers | Knows => Some(0),
+                        Answers | Knows | Slow(_) => Some(0),
                         Circle { most, more } => {
                             let waiting = self.rounds.iter().filter(|r| !r.done).count();
                             if waiting < most {
@@ -142,7 +157,7 @@ impl World {
                                     more,
                                     done: false,
                                 });
-                                self.at(1, Ev::Round(self.rounds.len() - 1));
+                                self.at(self.round, Ev::Round(self.rounds.len() - 1));
                                 None
                             } else {
                                 Some(5)
@@ -154,7 +169,11 @@ impl World {
                         if kind == Knows && first.contains("long") {
                             answer[2] |= 0x02;
                         }
-                        self.at(self.latency, Ev::Answer(server, answer));
+                        let takes = match kind {
+                            Slow(ms) => ms,
+                            _ => self.latency,
+                        };
+                        self.at(takes, Ev::Answer(server, answer));
                     }
                     return;
                 }
@@ -170,32 +189,32 @@ impl World {
     }
 
     /// A circle hears what came of its round.
-    fn back(&mut self, n: usize, code: u8) {
+    pub(crate) fn back(&mut self, n: usize, code: u8) {
         let r = &mut self.rounds[n];
-        if code != 0 && r.more > 0 {
+        if ![0, 3].contains(&code) && r.more > 0 {
             r.more -= 1;
-            self.at(1, Ev::Round(n));
+            self.at(self.round, Ev::Round(n));
             return;
         }
         r.done = true;
         let (server, answer) = (r.server, with(&r.question, code));
-        self.at(1, Ev::Answer(server, answer));
+        self.at(self.round, Ev::Answer(server, answer));
     }
 
-    fn query(&mut self, client: Client, q: &[u8]) {
+    pub(crate) fn query(&mut self, client: Client, q: &[u8]) {
         let step = self.s.query(client, q, self.now, true);
         self.act(step);
         self.next_steps();
     }
 
-    fn next_steps(&mut self) {
+    pub(crate) fn next_steps(&mut self) {
         while let Some(step) = self.s.next_step(self.now) {
             self.act(step);
         }
     }
 
     /// So much time passes, with what happens in it.
-    fn wait(&mut self, ms: i64) {
+    pub(crate) fn wait(&mut self, ms: i64) {
         let end = self.now + ms;
         while end - self.now > 1_000 {
             self.pass(self.now + 1_000);
@@ -203,7 +222,7 @@ impl World {
         self.pass(end);
     }
 
-    fn pass(&mut self, end: i64) {
+    pub(crate) fn pass(&mut self, end: i64) {
         loop {
             // As the resolver does: something comes, or the session has
             // something to do.
@@ -240,14 +259,14 @@ impl World {
         self.next_steps();
     }
 
-    fn ask(&mut self, name: &str) -> usize {
+    pub(crate) fn ask(&mut self, name: &str) -> usize {
         self.lookups += 1;
         self.query(Client::Person(self.lookups), &ask(&format!("{name}.test")));
         self.lookups
     }
 
     /// Nothing is in flight. After how many seconds, at most a minute.
-    fn until_quiet(&mut self) -> usize {
+    pub(crate) fn until_quiet(&mut self) -> usize {
         let mut s = 0;
         while !(self.events.is_empty() && self.s.pending() == 0) && s < 60 {
             self.wait(1_000);
@@ -257,32 +276,33 @@ impl World {
     }
 
     /// What the person hears within half a second.
-    fn lookup(&mut self, name: &str) -> Option<u8> {
+    pub(crate) fn lookup(&mut self, name: &str) -> Option<u8> {
         let n = self.ask(name);
         self.wait(500);
         self.replies.get(&n).copied()
     }
 
-    /// Ten names, each found at once. Who was asked, in how many questions.
-    fn ten(&mut self) -> BTreeMap<SocketAddr, usize> {
+    /// Ten names, each found at once. Who was asked for them, in how many
+    /// questions.
+    pub(crate) fn ten(&mut self) -> BTreeMap<SocketAddr, usize> {
         self.asked.clear();
         for i in 0..10 {
             assert_eq!(self.lookup(&format!("n{i}")), Some(0), "n{i}");
         }
         let mut n = BTreeMap::new();
-        for (server, _) in &self.asked {
+        for (server, _) in self.asked.iter().filter(|(_, name)| name.starts_with('n')) {
             *n.entry(*server).or_default() += 1;
         }
         n
     }
 
-    fn only(&mut self, server: &str) {
+    pub(crate) fn only(&mut self, server: &str) {
         assert_eq!(self.ten(), BTreeMap::from([(addr(server), 10)]));
     }
 
     /// A name whose lookup nobody answers, as glibc has it: twice, five
     /// seconds each.
-    fn slow(&mut self) {
+    pub(crate) fn slow(&mut self) {
         for _ in 0..2 {
             self.ask("slow");
             self.wait(5_000);
@@ -362,20 +382,32 @@ fn a_strangers_no_isnt_believed_while_the_known_one_may_be_back() {
     assert_eq!(w.lookup("private"), Some(3));
 }
 
+/// The known one is slow, but not in doubt: it is heard for all its time.
+#[test]
+fn a_strangers_no_isnt_believed_while_the_known_one_is_slow() {
+    for before in [0, 15] {
+        let mut w = World::new(&[(KNOWN, Slow(3_900)), (STRANGER, Answers)]);
+        for i in 0..before {
+            w.ask(&format!("w{i}"));
+            w.wait(1_000);
+        }
+        let n = w.ask("private");
+        w.wait(3_910);
+        assert_eq!(w.replies.get(&n), Some(&0));
+    }
+}
+
 #[test]
 fn the_known_one_is_asked_again_when_it_is_back() {
     let mut w = World::new(&[(KNOWN, Silent), (STRANGER, Answers)]);
     assert_eq!(w.lookup("a"), None);
     w.wait(4_000);
-    // In the first seconds each has a copy at the first; then, at two in a
-    // second, every other.
-    assert_eq!(w.ten()[&addr(STRANGER)], 10);
+    // Both have each.
     for _ in 0..3 {
         let asked = w.ten();
-        assert_eq!((asked[&addr(STRANGER)], asked[&addr(KNOWN)]), (10, 5));
+        assert_eq!((asked[&addr(STRANGER)], asked[&addr(KNOWN)]), (10, 10));
     }
     w.is(KNOWN, Knows);
-    w.wait(RETRY_MS);
     assert_eq!(w.lookup("a"), Some(0));
     w.only(KNOWN);
 }
@@ -391,40 +423,22 @@ fn an_error_goes_on_to_the_next() {
     assert_eq!(w.lookup("broken"), Some(2));
     assert_eq!(w.asked.len(), 2, "each once");
     w.only(KNOWN);
-    // One that says nothing isn't waited for long, whether that is known yet
-    // or not. (But it is asked: it may be the only one that knows the name.)
+    // One that says nothing may be the only one that knows it, and slow: the
+    // error is believed once its time is up.
     let mut w = World::new(&[(KNOWN, Knows), (STRANGER, Silent)]);
     w.only(KNOWN);
     for _ in 0..3 {
         let n = w.ask("broken");
-        w.wait(490);
+        w.wait(UDP_TIMEOUT_MS);
         assert_eq!(w.replies.get(&n), None);
-        w.wait(20);
+        w.wait(10);
         assert_eq!(w.replies.get(&n), Some(&2));
-        w.wait(4_000);
         w.only(KNOWN);
     }
     // It is back, and knows the name.
     w.is(STRANGER, Answers);
     assert_eq!(w.lookup("broken"), Some(0));
     w.only(KNOWN);
-    // Before anybody has answered properly an error isn't believed so soon.
-    let mut w = World::new(&[(KNOWN, Refuses), (STRANGER, Silent)]);
-    let n = w.ask("a");
-    w.wait(3_900);
-    assert_eq!(w.replies.get(&n), None);
-    w.wait(200);
-    assert_eq!(w.replies.get(&n), Some(&5));
-    // One that is gone has the lookup too before the error is believed.
-    let mut w = World::new(&[(KNOWN, Silent), (STRANGER, Knows), (THIRD, Refuses)]);
-    w.ask("a");
-    w.wait(4_001);
-    w.ask("b");
-    w.wait(4_001);
-    assert_eq!(w.lookup("c"), Some(0));
-    assert_eq!(w.lookup("broken"), None);
-    w.wait(10);
-    assert_eq!(w.replies.values().last(), Some(&2));
 }
 
 #[test]
@@ -435,7 +449,7 @@ fn a_known_one_out_of_reach_and_another_silent() {
     w.ten();
     // The silent one is back, though the first still isn't.
     w.is(THIRD, Knows);
-    w.wait(RETRY_MS);
+    w.wait(1_000);
     assert_eq!(w.lookup("a"), Some(0));
     w.only(THIRD);
     w.is(KNOWN, Knows);
@@ -455,7 +469,7 @@ fn after_all_were_silent_the_first_is_the_first_again() {
         w.is(a, Knows);
     }
     w.ask("a");
-    w.wait(RETRY_MS);
+    w.wait(1_000);
     w.ten();
     w.only(KNOWN);
 }
@@ -468,9 +482,13 @@ fn a_circle_ends_whoever_begins_it() {
             println!("{circle:?}");
             // By an error of the known one.
             let mut w = World::new(&[(KNOWN, Knows), (STRANGER, circle)]);
-            assert_eq!(w.lookup("broken"), Some(2));
+            // (Its own question waits for itself, so for all its time.)
+            let n = w.ask("broken");
+            w.wait(UDP_TIMEOUT_MS + 10);
+            assert_eq!(w.replies.get(&n), Some(&2));
+            w.wait(20_000);
             let there = w.asked.iter().filter(|(s, _)| *s == addr(STRANGER));
-            assert!(there.count() <= MAX_ALIKE * (more as usize + 1));
+            assert!(there.count() <= MAX_ROUNDS as usize);
             assert_eq!(w.s.pending(), 0);
             w.only(KNOWN);
             // The known one is gone. Many names at once, more than would each
@@ -483,12 +501,12 @@ fn a_circle_ends_whoever_begins_it() {
             for i in 0..100 {
                 w.ask(&format!("m{i}"));
             }
-            w.wait(20_000);
+            w.wait(30_000);
             assert!(w.events.is_empty(), "it is over");
             assert_eq!(w.s.pending(), 0);
             w.is(KNOWN, Knows);
             w.ask("a");
-            w.wait(RETRY_MS);
+            w.wait(1_000);
             w.ten();
             w.only(KNOWN);
         }
@@ -520,10 +538,10 @@ fn a_circle_among_several_ends() {
                 w.ask(&format!("{name}{i}"));
                 w.wait(1_130);
             }
-            w.wait(10_000);
+            w.wait(30_000);
             println!("{servers:?} {names:?}: {} asked", w.asked.len());
             assert!(w.events.is_empty() && w.s.pending() == 0, "it is over");
-            assert!(w.asked.len() < 10 * MAX_PENDING);
+            assert!(w.asked.len() < 20 * names.len());
         }
     }
 }
@@ -540,13 +558,11 @@ fn a_circle_through_the_only_one_ends() {
             },
         )]);
         w.ask("a");
-        w.wait(10_000);
+        w.wait(30_000);
         assert!(w.events.is_empty() && w.s.pending() == 0);
         println!("{more}: {} rounds", w.asked.len());
-        assert!(w.asked.len() < 10 * MAX_PENDING, "{}", w.asked.len());
+        assert!(w.asked.len() <= MAX_ROUNDS as usize);
         w.is(KNOWN, Knows);
-        w.ask("a");
-        w.wait(5_000);
         w.only(KNOWN);
     }
 }
@@ -565,45 +581,177 @@ fn many_lookups_at_once_are_no_circle() {
     assert!(w.s.pending() <= MAX_PENDING);
 }
 
-/// What is kept besides of an allowed name goes with the lookup, and never
-/// shows.
+/// What is kept of an allowed name goes soon after the lookup, and never shows.
 #[test]
 fn nothing_is_kept_or_shown() {
-    let mut w = World::new(&[(KNOWN, Silent), (STRANGER, Silent), (THIRD, Refuses)]);
-    w.ask("a");
-    w.wait(4_001);
+    let circle = Circle {
+        most: usize::MAX,
+        more: 2,
+    };
+    let mut w = World::new(&[(KNOWN, Silent), (STRANGER, circle), (THIRD, Refuses)]);
+    let nothing = "waiting: 0, asks: 0, held: 0, rounds: 0";
+    assert!(format!("{:?}", w.s).contains(nothing));
+    w.ask("secretmarker");
+    w.wait(6_000);
     for _ in 0..MAX_PENDING + 10 {
         w.ask("secretmarker");
     }
     let shown = format!("{:?}", w.s);
-    assert!(!shown.contains("again: 0") && !shown.contains("failed: 0"));
+    assert!(!shown.contains("waiting: 0") && !shown.contains("rounds: 0"));
     assert!(!shown.contains("secretmarker"), "{shown}");
-    w.wait(20_000);
-    let shown = format!("{:?}", w.s);
-    for none in ["pending: {}", "again: 0", "failed: 0"] {
-        assert!(shown.contains(none), "{shown}");
-    }
+    assert_eq!(w.s.pending(), MAX_PENDING);
+    w.wait(40_000);
+    assert!(format!("{:?}", w.s).contains(nothing), "{:?}", w.s);
 }
 
-/// Many errors at once, each kept back for a server that says nothing.
+/// An answer is held for as long as a resolver still has the question, and no
+/// more of them than said.
 #[test]
-fn no_more_is_kept_than_said() {
-    let mut w = World::new(&[(KNOWN, Knows), (STRANGER, Silent)]);
-    w.only(KNOWN);
-    w.replies.clear();
-    for i in 0..5 {
-        for n in 0..300 {
-            w.ask(&format!("broken{i}x{n}"));
+fn no_more_is_held_than_said() {
+    let (known, stranger) = (addr(KNOWN), addr(STRANGER));
+    let mut s = MessageSession::new(engine_for(FilterConfig::default()), 7);
+    s.set_failover(Failover::InOrder);
+    s.set_upstreams([known, stranger]);
+    for i in 0..100 {
+        s.query(Client::Person(i), &ask(&format!("n{i}.test")), T0, true);
+        let now = T0 + PATIENCE_MS + 1;
+        let mut replied = false;
+        while let Some(step) = s.next_step(now) {
+            match step {
+                FramedStep::Send { server, payload } if server == stranger => {
+                    let mut a = with(&payload, 0);
+                    a.resize(40_000, 0);
+                    s.answer(server, &a, false, now, true);
+                }
+                FramedStep::Reply(_) => replied = true,
+                _ => {}
+            }
         }
-        w.wait(700);
+        assert!(replied, "n{i}");
     }
-    let shown = format!("{:?}", w.s);
-    let kept = shown.split("again: ").nth(1).unwrap();
-    let kept: usize = kept.split(',').next().unwrap().parse().unwrap();
-    assert_eq!(kept, MAX_PENDING);
-    assert!(w.replies.len() == 1500 && w.replies.values().all(|c| *c == 2));
-    w.wait(5_000);
-    w.only(KNOWN);
+    let shown = format!("{s:?}");
+    let held = shown.split("held: ").nth(1).unwrap();
+    let held: usize = held.split(',').next().unwrap().parse().unwrap();
+    assert!(held > MAX_HELD - 40_000 && held <= MAX_HELD, "{held}");
+}
+
+/// Lookups that share an answer each get it with their own id and their own
+/// letters, whenever they came; and never as the direct reply to the query,
+/// which a caller takes for the filter's.
+#[test]
+fn a_shared_answer_is_each_ones_own() {
+    let (known, stranger) = (addr(KNOWN), addr(STRANGER));
+    let mut s = MessageSession::new(engine_for(FilterConfig::default()), 7);
+    s.set_failover(Failover::InOrder);
+    s.set_upstreams([known, stranger]);
+    let names = ["Gone.Test", "gone.test", "GONE.test"];
+    let query = |i: usize| {
+        let mut q = ask(names[i]);
+        q[..2].copy_from_slice(&(100 + i as u16).to_be_bytes());
+        q
+    };
+    let waits = FramedStep::Nothing(Skipped::Waits);
+    for i in [0, 1] {
+        assert_eq!(s.query(Client::Person(i), &query(i), T0, true), waits);
+    }
+    let Some(FramedStep::Send { server, .. }) = s.next_step(T0) else {
+        panic!();
+    };
+    assert_eq!((server, s.next_step(T0)), (known, None), "one question");
+    let now = T0 + PATIENCE_MS + 1;
+    let Some(FramedStep::Send { server, payload }) = s.next_step(now) else {
+        panic!();
+    };
+    assert_eq!(server, stranger);
+    assert_eq!(
+        s.answer(stranger, &with(&payload, 3), false, now, true),
+        waits
+    );
+    // The known one still has the question, so one who comes now gets it too.
+    assert_eq!(s.query(Client::Person(2), &query(2), now, true), waits);
+    for i in 0..3 {
+        let Some(FramedStep::Reply(r)) = s.next_step(now) else {
+            panic!();
+        };
+        let q = query(i);
+        assert_eq!(r.client, Client::Person(i));
+        assert_eq!((&r.message[..2], r.message[3] & 15), (&q[..2], 3));
+        assert_eq!(r.message[12..12 + 11], q[12..12 + 11]);
+    }
+    assert_eq!(s.next_step(now), None);
+    // And then not any more.
+    let late = T0 + UDP_TIMEOUT_MS + 1;
+    assert_eq!(s.query(Client::Person(2), &query(2), late, true), waits);
+    assert!(matches!(
+        s.next_step(late),
+        Some(FramedStep::Send { server, .. }) if server == known
+    ));
+}
+
+/// A circle that writes the message anew each time ends as well, and asks no
+/// more often than said.
+#[test]
+fn a_circle_that_changes_the_message_ends() {
+    let mut s = MessageSession::new(engine_for(FilterConfig::default()), 7);
+    s.set_failover(Failover::InOrder);
+    s.set_upstreams([addr(KNOWN)]);
+    let (mut asked, mut replies) = (0, 0);
+    let mut q = ask("a.test");
+    for round in 0..3_000 {
+        s.query(Client::Round(round), &q, T0 + round as i64, true);
+        while let Some(step) = s.next_step(T0 + round as i64) {
+            match step {
+                FramedStep::Send { payload, .. } => {
+                    asked += 1;
+                    q = payload;
+                    // (The recursion it asks for, and what it says of itself.)
+                    q[2] ^= round as u8 & 1;
+                    q[3] = round as u8 & 0x70;
+                }
+                FramedStep::Reply(_) => replies += 1,
+                _ => {}
+            }
+        }
+    }
+    assert!(asked <= MAX_ALIKE && replies == 0, "{asked} {replies}");
+}
+
+/// One that comes long after another of the same has a whole lookup of its own,
+/// not the rest of that one's.
+#[test]
+fn a_later_lookup_has_all_its_time() {
+    let mut w = World::new(&[(KNOWN, Silent)]);
+    w.ask("a");
+    w.wait(UDP_TIMEOUT_MS - 100);
+    w.is(KNOWN, Slow(3_000));
+    let n = w.ask("a");
+    w.wait(3_010);
+    assert_eq!(w.replies.get(&n), Some(&0));
+}
+
+/// The first leads back here. That costs one name half a second, and then
+/// nothing for a minute; also where others fail or are silent.
+#[test]
+fn a_first_one_that_leads_back_costs_half_a_second_a_minute() {
+    let circle = Circle {
+        most: usize::MAX,
+        more: 2,
+    };
+    for servers in [
+        vec![(KNOWN, circle), (STRANGER, Knows)],
+        vec![(KNOWN, circle), (THIRD, Refuses), (STRANGER, Knows)],
+    ] {
+        let mut w = World::new(&servers);
+        for _ in 0..3 {
+            for i in 0..50 {
+                let (n, at) = (w.ask(&format!("n{i}")), w.now);
+                w.wait(1_000);
+                let most = if i == 0 { PATIENCE_MS + 10 } else { 10 };
+                assert!(w.when[&n] - at <= most, "{i}");
+            }
+            w.wait(ROUND_MS);
+        }
+    }
 }
 
 #[test]
@@ -792,7 +940,7 @@ fn a_strangers_no_isnt_believed_while_the_known_one_is_asked() {
         }
         w.is(STRANGER, Answers);
         assert_eq!(w.lookup("private"), Some(0), "{slow}");
-        w.wait(RETRY_MS);
+        w.wait(1_000);
         w.ten();
         w.only(KNOWN);
     }
@@ -1123,35 +1271,43 @@ fn whatever_changes_one_that_works_is_found_and_the_first_gone_back_to() {
     none(wrong);
 }
 
-/// A name that fails again and again could be a slow circle, so it isn't asked
-/// for a while now and then. No other name is held back, and it is asked again
-/// after that, and at once where one it hasn't failed at has it.
+/// A name that nobody answers and that comes again each time could go round, so
+/// the silent one isn't asked it for a while. No other name is held back, and
+/// neither is one that fails with an error, or that is looked up by one alone.
 #[test]
-fn a_name_that_fails_again_and_again_is_let_be_for_a_while() {
-    let mut w = World::new(&[(KNOWN, Knows)]);
-    w.only(KNOWN);
-    for _ in 0..MAX_FAILED {
-        assert_eq!(w.lookup("broken"), Some(2));
-    }
-    w.asked.clear();
-    assert_eq!(w.lookup("broken"), Some(2));
-    assert_eq!(w.asked, [], "not asked");
-    w.only(KNOWN);
-    w.wait(SHUT_MS);
-    w.asked.clear();
-    assert_eq!(w.lookup("broken"), Some(2));
-    assert_eq!(w.asked.len(), 1);
-    // With longer in between, or a proper answer, it is never held back.
-    for _ in 0..2 * MAX_FAILED {
-        w.wait(SHUT_MS);
+fn a_name_that_comes_again_in_vain_is_let_be_for_a_while() {
+    let mut w = World::new(&[(KNOWN, Silent)]);
+    let twice = |w: &mut World| {
         w.asked.clear();
-        w.lookup("broken");
-        assert_eq!(w.asked.len(), 1);
+        let ns = [w.ask("same"), w.ask("same")];
+        w.wait(UDP_TIMEOUT_MS + 10);
+        let found = ns.iter().filter(|n| w.replies.get(n) == Some(&0)).count();
+        (w.asked.len(), found)
+    };
+    for _ in 0..MAX_ROUNDS {
+        assert_eq!(twice(&mut w), (1, 0));
     }
-    // Refused by the first, it is found at the second each time.
-    let mut w = World::new(&[(KNOWN, Refuses), (STRANGER, Knows)]);
-    for _ in 0..3 * MAX_FAILED {
-        assert_eq!(w.lookup("same"), Some(0));
+    assert_eq!(twice(&mut w), (0, 0), "not asked");
+    // It is back: for another name, and with that for this one.
+    w.is(KNOWN, Knows);
+    assert_eq!(twice(&mut w), (0, 0));
+    assert_eq!(w.lookup("other"), Some(0));
+    assert_eq!(twice(&mut w), (1, 2));
+    // Or after some time.
+    w.is(KNOWN, Silent);
+    for _ in 0..MAX_ROUNDS {
+        twice(&mut w);
+    }
+    w.is(KNOWN, Knows);
+    w.wait(SHUT_MS);
+    assert_eq!(twice(&mut w), (1, 2));
+    for name in ["broken", "slow"] {
+        for _ in 0..3 * MAX_ROUNDS {
+            w.asked.clear();
+            w.ask(name);
+            w.wait(UDP_TIMEOUT_MS + 10);
+            assert_eq!(w.asked.len(), 1);
+        }
     }
 }
 

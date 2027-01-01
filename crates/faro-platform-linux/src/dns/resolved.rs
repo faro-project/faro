@@ -454,9 +454,9 @@ pub struct Around<'a> {
 /// would ask for any name, a VPN's first (only it knows its names); the global
 /// ones; those of a `resolv.conf` of somebody else's.
 ///
-/// Faro's resolver asks them in this order (`faro_dnsfilter::failover`): one
-/// that is silent is passed over until it answers again, and an error goes on
-/// to the next. "No such name" is the answer, whoever gives it, so nothing may
+/// Faro's resolver asks them in this order (`faro_dnsfilter::failover`): the
+/// next one when one failed a name or left it alone for half a second. "No such
+/// name" is the answer, whoever gives it, so nothing may
 /// be in the list that doesn't know every name as well as the others. The
 /// servers of a link that is asked for its own domains only, and resolved's
 /// public ones for want of any, are given only if there is nothing else; and

@@ -15,9 +15,10 @@
 //! * **Upstreams** come from the keeper (the system's own servers from
 //!   before Faro) and are reached from sockets of the resolver's own, bound
 //!   to the wildcard address, never through `127.0.0.1`.
-//! * **Which upstream is asked** is [`FAILOVER`]: on Linux the first that
-//!   answers, in order, since the last ones may be named by a stranger there
-//!   (`faro_platform_linux::dns`); on a Mac and on Windows one stays until it
+//! * **Which upstream is asked** is [`FAILOVER`]: on Linux one
+//!   after another until one answers, in order, since the last ones may be named
+//!   by a stranger there (`faro_platform_linux::dns`), and a name that several
+//!   programs look up at the same time once for all of them; on a Mac and on Windows one stays until it
 //!   is silent.
 //! * **The filter** is rebuilt with `FilterOptions::EXACT` whenever the
 //!   effective block list or the domain bundle changes: a computer blocks

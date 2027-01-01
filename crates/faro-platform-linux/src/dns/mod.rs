@@ -49,11 +49,11 @@
 //!   name at all would be found. But they stand behind those in the list, for
 //!   what a stranger names may not work here at all. The resolver keeps to
 //!   the order (`faro_dnsfilter::failover` has the rule): a stranger's server
-//!   gets the lookups that a known one answered with an error, and all of them
-//!   from when a known one left one unanswered (a single slow name is enough)
-//!   until that one answers again, which is tried at once and then every
-//!   second in which something is looked up. An error from any of them goes on
-//!   to every one that hasn't had the lookup. Never an address of this computer itself: such a
+//!   gets the lookups that each known one failed or left alone for half a
+//!   second; and all of them from when a known one left one unanswered (a
+//!   single name that nobody answers is enough, if nothing else is looked up
+//!   meanwhile) until its next answer, for which it is asked along with the
+//!   stranger's each time. Never an address of this computer itself: such a
 //!   client's forwarder may well ask whoever `resolv.conf` names, so Faro, and
 //!   lookups would go round in a circle. One whose address no interface has is
 //!   asked, and the resolver ends the circle.

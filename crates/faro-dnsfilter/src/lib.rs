@@ -100,6 +100,8 @@ pub mod tunnel;
 #[cfg(test)]
 mod answer_tests;
 #[cfg(test)]
+mod failover_sweep;
+#[cfg(test)]
 mod failover_tests;
 #[cfg(test)]
 mod message_tests;
